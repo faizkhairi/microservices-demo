@@ -101,11 +101,16 @@ docker compose up --build
 - **PostgreSQL 16** — Production-grade relational DB
 - **Passport + JWT** — Authentication strategy
 - **BullMQ + Redis** — Job queue for async processing
+- **Kafka (KafkaJS)** — Event streaming bus between services
+- **Elasticsearch** — Full-text search indexing
+- **opossum** — Circuit breaker for downstream call resilience
 - **Nodemailer** — SMTP email sending
 
-### DevOps
+### DevOps & Observability
 - **Docker** — Containerization
-- **Docker Compose** — Multi-container orchestration
+- **Docker Compose** — Multi-container orchestration (17 containers)
+- **Kubernetes + Helm** — Production deployment manifests and chart
+- **Prometheus + Grafana** — Metrics scraping and dashboards
 - **GitHub Actions** — CI/CD pipeline
 - **Mailpit** — Email testing (catches all emails in dev)
 
@@ -180,11 +185,12 @@ npm run test:e2e
 ## 📖 Documentation
 
 - [Architecture Design](./ARCHITECTURE.md) — Detailed system design
-- [API Gateway](./services/api-gateway/README.md) — Routing and authentication
+- [API Gateway](./services/api-gateway/README.md) — Routing, auth, circuit breaker
 - [Auth Service](./services/auth-service/README.md) — JWT authentication
-- [User Service](./services/user-service/README.md) — Profile management
-- [Task Service](./services/task-service/README.md) — Task CRUD + queue
-- [Notification Service](./services/notification-service/README.md) — Email + in-app notifications
+- [User Service](./services/user-service/README.md) — Profile management + Redis cache
+- [Task Service](./services/task-service/README.md) — Task CRUD + BullMQ + Kafka events
+- [Notification Service](./services/notification-service/README.md) — Email + in-app + Kafka consumer
+- [Search Service](./services/search-service/README.md) — Elasticsearch full-text search
 - [Queue Worker](./services/queue-worker/README.md) — Background jobs
 
 ---
@@ -193,14 +199,22 @@ npm run test:e2e
 
 ### Microservices Architecture
 - ✅ **Database per service** — Each service owns its data (no shared DB)
-- ✅ **API Gateway pattern** — Centralized routing, auth, rate limiting
-- ✅ **Service decomposition** — Clear domain boundaries (auth, users, tasks, notifications)
+- ✅ **API Gateway pattern** — Centralized routing, auth, rate limiting, circuit breaking
+- ✅ **Service decomposition** — Clear domain boundaries (auth, users, tasks, notifications, search)
 
 ### Message-Driven Architecture
-- ✅ **BullMQ + Redis** — Async job processing
-- ✅ **Event-driven** — Task creation triggers notification job
+- ✅ **BullMQ + Redis** — Async job processing with retry/DLQ semantics
+- ✅ **Kafka event bus** — `task.created` / `task.updated` / `task.deleted` topic consumed by Notification and Search services independently
 - ✅ **Real-time notifications** — Socket.IO WebSocket gateway pushes in-app alerts on Kafka events
-- ✅ **Decoupled services** — Task Service doesn't directly call Notification Service
+- ✅ **Decoupled services** — Task Service publishes events; it never calls Notification or Search directly
+
+### Search & Caching
+- ✅ **Elasticsearch full-text search** — Search Service indexes tasks via Kafka consumer, exposes `GET /search?q=`
+- ✅ **Redis cache-aside** — User profile reads (60s TTL) and task list reads (30s TTL), invalidated on write
+
+### Resilience
+- ✅ **Circuit breaker (opossum)** — API Gateway trips per-downstream-service circuits on repeated failures, exposes `GET /health/circuit`
+- ✅ **Health checks** — Every service has a `/health` endpoint
 
 ### Security
 - ✅ **JWT authentication** — Stateless auth with 15-minute access tokens
@@ -209,10 +223,15 @@ npm run test:e2e
 - ✅ **Rate limiting** — 100 req/min per IP at API Gateway
 - ✅ **Owner-only access** — Users can only access their own data
 
+### Observability
+- ✅ **Prometheus metrics** — `/metrics` endpoint on API Gateway (request rate, latency histograms)
+- ✅ **Grafana dashboards** — Auto-provisioned datasource + dashboard on container start
+- ✅ **Structured logging** — Correlation-friendly service-scoped loggers
+
 ### DevOps
-- ✅ **Docker Compose** — One-command local environment
-- ✅ **Health checks** — Every service has `/health` endpoint
-- ✅ **Structured logging** — Winston/Pino with correlation IDs
+- ✅ **Docker Compose** — One-command local environment (17 containers)
+- ✅ **Kubernetes manifests** — Deployments, Services, ConfigMap, Secret template, Ingress, HPA in `k8s/`
+- ✅ **Helm chart** — Templated multi-service deploy in `helm/microservices-demo/`
 - ✅ **CI/CD pipeline** — GitHub Actions builds all services
 
 ---
@@ -237,11 +256,20 @@ docker compose -f docker-compose.prod.yml up -d
 
 **Option 2: Kubernetes (EKS/GKE/AKS)**
 ```bash
-# Deploy to Kubernetes
+# Dry-run validation (no cluster required)
+kubectl apply --dry-run=client -f k8s/
+
+# Deploy to a real cluster
+kubectl apply -f k8s/namespace.yaml
 kubectl apply -f k8s/
 
-# Each service runs as a separate deployment
-# RDS for PostgreSQL, ElastiCache for Redis
+# Or via Helm
+helm lint helm/microservices-demo/
+helm install microservices-demo helm/microservices-demo/ -n microservices-demo --create-namespace
+
+# Each service runs as a separate Deployment + Service
+# HPA autoscales api-gateway on CPU/memory (70%/80% thresholds)
+# RDS for PostgreSQL, ElastiCache for Redis in production
 ```
 
 **Frontend Deployment:**
@@ -321,11 +349,14 @@ Try it locally with `examples/websocket-client.html`.
 ## 🎯 What This Demonstrates
 
 ✅ **Microservices expertise** — Service decomposition, API Gateway, database per service
-✅ **Message-driven architecture** — BullMQ job queues for async processing
-✅ **Modern stack mastery** — Nuxt 4, NestJS, Prisma, PostgreSQL, Redis
-✅ **DevOps capabilities** — Docker multi-container orchestration
+✅ **Message-driven architecture** — BullMQ job queues + Kafka event streaming for async processing
+✅ **Search & caching** — Elasticsearch full-text search, Redis cache-aside with invalidation
+✅ **Resilience patterns** — Circuit breaker (opossum) to prevent cascading failures
+✅ **Observability** — Prometheus metrics + Grafana dashboards
+✅ **Modern stack mastery** — Nuxt 4, NestJS, Prisma, PostgreSQL, Redis, Kafka, Elasticsearch
+✅ **DevOps capabilities** — Docker Compose, Kubernetes manifests, Helm chart
 ✅ **Enterprise patterns** — JWT auth, rate limiting, structured logging
-✅ **Scalability** — Each service can scale independently
+✅ **Scalability** — Each service can scale independently, HPA-driven autoscaling
 
 ---
 
