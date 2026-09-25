@@ -1,0 +1,101 @@
+import { SearchService } from './search.service';
+
+describe('SearchService', () => {
+  let service: SearchService;
+  let esService: {
+    indices: { exists: jest.Mock; create: jest.Mock };
+    index: jest.Mock;
+    update: jest.Mock;
+    delete: jest.Mock;
+    search: jest.Mock;
+    cluster: { health: jest.Mock };
+  };
+
+  beforeEach(() => {
+    esService = {
+      indices: { exists: jest.fn(), create: jest.fn() },
+      index: jest.fn().mockResolvedValue({}),
+      update: jest.fn().mockResolvedValue({}),
+      delete: jest.fn().mockResolvedValue({}),
+      search: jest.fn(),
+      cluster: { health: jest.fn() },
+    };
+    service = new SearchService(esService as any);
+  });
+
+  describe('search', () => {
+    it('builds a multi_match query without a userId filter when none is provided', async () => {
+      esService.search.mockResolvedValue({ hits: { total: { value: 2 }, hits: [{ _source: { title: 'a' } }] } });
+
+      await service.search('write tests');
+
+      const call = esService.search.mock.calls[0][0];
+      expect(call.query.bool.must).toEqual([
+        { multi_match: { query: 'write tests', fields: ['title'] } },
+      ]);
+    });
+
+    it('scopes the query to a single user when userId is provided', async () => {
+      esService.search.mockResolvedValue({ hits: { total: { value: 0 }, hits: [] } });
+
+      await service.search('write tests', 'user-1');
+
+      const call = esService.search.mock.calls[0][0];
+      expect(call.query.bool.must).toEqual([
+        { multi_match: { query: 'write tests', fields: ['title'] } },
+        { term: { userId: 'user-1' } },
+      ]);
+    });
+
+    it('maps hits to their _source and reads total.value', async () => {
+      esService.search.mockResolvedValue({
+        hits: {
+          total: { value: 3 },
+          hits: [{ _source: { taskId: 't1' } }, { _source: { taskId: 't2' } }],
+        },
+      });
+
+      const result = await service.search('anything');
+
+      expect(result).toEqual({
+        total: 3,
+        hits: [{ taskId: 't1' }, { taskId: 't2' }],
+      });
+    });
+
+    it('falls back to 0 total when Elasticsearch omits hits.total', async () => {
+      esService.search.mockResolvedValue({ hits: { hits: [] } });
+
+      const result = await service.search('anything');
+
+      expect(result.total).toBe(0);
+    });
+  });
+
+  describe('deleteTask', () => {
+    it('swallows a delete failure (e.g. task was never indexed) instead of throwing', async () => {
+      esService.delete.mockRejectedValue(new Error('404 Not Found'));
+
+      await expect(service.deleteTask('missing-task')).resolves.toBeUndefined();
+    });
+  });
+
+  describe('onModuleInit / ensureIndex', () => {
+    it('creates the tasks index only when it does not already exist', async () => {
+      esService.indices.exists.mockResolvedValue(false);
+
+      await service.onModuleInit();
+
+      expect(esService.indices.create).toHaveBeenCalledTimes(1);
+      expect(esService.indices.create.mock.calls[0][0].index).toBe('tasks');
+    });
+
+    it('does not recreate the index when it already exists', async () => {
+      esService.indices.exists.mockResolvedValue(true);
+
+      await service.onModuleInit();
+
+      expect(esService.indices.create).not.toHaveBeenCalled();
+    });
+  });
+});

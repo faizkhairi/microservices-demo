@@ -7,8 +7,30 @@ on:
     branches: [main]
 
 jobs:
+  build-api-gateway:
+    name: Build & Test API Gateway
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install dependencies
+        working-directory: services/api-gateway
+        run: npm install
+
+      - name: Build
+        working-directory: services/api-gateway
+        run: npm run build
+
+      - name: Test
+        working-directory: services/api-gateway
+        run: npm test -- --ci
+
   build-auth-service:
-    name: Build Auth Service
+    name: Build & Test Auth Service
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -28,9 +50,13 @@ jobs:
       - name: Build
         working-directory: services/auth-service
         run: npm run build
+
+      - name: Test
+        working-directory: services/auth-service
+        run: npm test -- --ci
 
   build-user-service:
-    name: Build User Service
+    name: Build & Test User Service
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -50,9 +76,13 @@ jobs:
       - name: Build
         working-directory: services/user-service
         run: npm run build
+
+      - name: Test
+        working-directory: services/user-service
+        run: npm test -- --ci
 
   build-task-service:
-    name: Build Task Service
+    name: Build & Test Task Service
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -72,9 +102,13 @@ jobs:
       - name: Build
         working-directory: services/task-service
         run: npm run build
+
+      - name: Test
+        working-directory: services/task-service
+        run: npm test -- --ci
 
   build-notification-service:
-    name: Build Notification Service
+    name: Build & Test Notification Service
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -95,8 +129,34 @@ jobs:
         working-directory: services/notification-service
         run: npm run build
 
+      - name: Test
+        working-directory: services/notification-service
+        run: npm test -- --ci
+
+  build-search-service:
+    name: Build & Test Search Service
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install dependencies
+        working-directory: services/search-service
+        run: npm install
+
+      - name: Build
+        working-directory: services/search-service
+        run: npm run build
+
+      - name: Test
+        working-directory: services/search-service
+        run: npm test -- --ci
+
   build-queue-worker:
-    name: Build Queue Worker
+    name: Build & Test Queue Worker
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -112,3 +172,7 @@ jobs:
       - name: Build
         working-directory: services/queue-worker
         run: npm run build
+
+      - name: Test
+        working-directory: services/queue-worker
+        run: npm test -- --ci

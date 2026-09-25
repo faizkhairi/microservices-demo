@@ -2,7 +2,7 @@
 
 ![CI](https://github.com/faizkhairi/microservices-demo/actions/workflows/ci.yml/badge.svg)
 
-**Production-grade microservices platform** demonstrating enterprise architecture patterns with **Nuxt 4 + NestJS**.
+**Reference implementation of microservices patterns** demonstrating enterprise architecture concepts with **Nuxt 4 + NestJS**.
 
 Built by [Faiz Khairi](https://github.com/faizkhairi) to showcase scalable system design, message-driven architecture, and modern DevOps practices.
 
@@ -98,7 +98,7 @@ docker compose up --build
 ### Backend
 - **NestJS** — Enterprise Node.js framework
 - **Prisma ORM** — Type-safe database client
-- **PostgreSQL 16** — Production-grade relational DB
+- **PostgreSQL 16**: Relational database, one instance per service
 - **Passport + JWT** — Authentication strategy
 - **BullMQ + Redis** — Job queue for async processing
 - **Kafka (KafkaJS)** — Event streaming bus between services
@@ -339,7 +339,7 @@ Try it locally with `examples/websocket-client.html`.
 |-----------|--------|
 | **Nuxt 4** | SSR + Vue 3, production-ready, matches boilerplate |
 | **NestJS** | Enterprise-grade, TypeScript-first, modular architecture |
-| **PostgreSQL** | ACID compliance, production-grade, one DB per service |
+| **PostgreSQL** | ACID compliance, one DB per service |
 | **Prisma** | Type-safe ORM, auto-migrations, excellent DX |
 | **BullMQ** | Industry-standard Node.js job queue, Redis-backed |
 | **Docker** | Consistent environments, easy orchestration |
@@ -357,6 +357,49 @@ Try it locally with `examples/websocket-client.html`.
 ✅ **DevOps capabilities** — Docker Compose, Kubernetes manifests, Helm chart
 ✅ **Enterprise patterns** — JWT auth, rate limiting, structured logging
 ✅ **Scalability** — Each service can scale independently, HPA-driven autoscaling
+
+---
+
+## 🔍 Scope and Limitations
+
+This repository is a learning/reference project: it demonstrates microservices
+patterns end to end, but it has not been hardened the way a real production
+deployment would need to be. Treat it as a study of the patterns, not a
+turnkey production system.
+
+**What is tested:** Jest unit tests cover the security- and correctness-sensitive
+logic in each service: auth-service (password hashing, JWT issue/verify, login
+failure paths), api-gateway's circuit breaker (open/fallback/half-open recovery),
+task-service, user-service, and notification-service CRUD with ownership checks,
+queue-worker's job dispatch and retry semantics, and search-service's query
+construction. Trivial passthrough controllers and DTOs are not separately unit
+tested.
+
+**Type safety:** `strictNullChecks` is enabled in every service's `tsconfig.json`
+(see table below). Other `strict` family flags (`strict`, `noImplicitAny`,
+`strictBindCallApply`) remain off across the board.
+
+| Service | strictNullChecks |
+|---------|-------------------|
+| api-gateway | ✅ enabled |
+| auth-service | ✅ enabled |
+| user-service | ✅ enabled |
+| task-service | ✅ enabled |
+| notification-service | ✅ enabled |
+| search-service | ✅ enabled |
+| queue-worker | ✅ enabled |
+
+**What is not hardened:**
+- Secrets management: JWT secrets, DB credentials, and SMTP config are read
+  from plain environment variables with insecure defaults (e.g.
+  `your-secret-key`) as fallbacks. There is no vault/KMS integration.
+- No multi-node deployment testing: the Kubernetes manifests and Helm chart
+  are provided and dry-run validated, but have not been exercised against a
+  real multi-node cluster under load.
+- No load/chaos testing of the circuit breaker, retry, or cache-invalidation
+  paths beyond the unit tests listed above.
+- No end-to-end test suite exercising the full request path across services
+  (frontend E2E tests cover a subset of user flows only).
 
 ---
 
@@ -379,4 +422,4 @@ MIT License — See [LICENSE](./LICENSE) for details.
 
 If you find this project helpful, please give it a star! ⭐
 
-Built with ❤️ to showcase production-grade microservices architecture.
+Built with ❤️ to showcase microservices architecture patterns.

@@ -1,7 +1,7 @@
 # Microservices Demo — Architecture Design
 
 **Tech Stack:** Nuxt 4 + NestJS (7 Services)
-**Purpose:** Production-grade microservices platform demonstrating enterprise architecture patterns
+**Purpose:** Reference implementation of microservices patterns demonstrating enterprise architecture concepts
 **Author:** Faiz Khairi
 **Date:** 2026-02-15
 
@@ -642,7 +642,7 @@ microservices-demo/
 |-------|-----------|-----|
 | **Frontend** | Nuxt 4 | SSR + Vue 3 + modern DX, matches boilerplate |
 | **Backend** | NestJS | Enterprise-grade Node.js framework, TypeScript-first, modular architecture |
-| **Database** | PostgreSQL 16 | Production-grade relational DB, one per service (microservices pattern) |
+| **Database** | PostgreSQL 16 | Relational DB, one per service (microservices pattern) |
 | **ORM** | Prisma | Type-safe, auto-migrations, consistent with boilerplates |
 | **Message Queue** | BullMQ + Redis | Industry-standard job queue for Node.js, used in production projects |
 | **Auth** | JWT (Passport) | Stateless authentication, secure inter-service communication |
