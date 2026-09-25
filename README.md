@@ -337,7 +337,7 @@ Try it locally with `examples/websocket-client.html`.
 
 | Technology | Reason |
 |-----------|--------|
-| **Nuxt 4** | SSR + Vue 3, production-ready, matches boilerplate |
+| **Nuxt 4** | SSR + Vue 3, matches boilerplate |
 | **NestJS** | Enterprise-grade, TypeScript-first, modular architecture |
 | **PostgreSQL** | ACID compliance, one DB per service |
 | **Prisma** | Type-safe ORM, auto-migrations, excellent DX |
