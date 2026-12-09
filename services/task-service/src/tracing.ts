@@ -473,6 +473,14 @@ type ShutdownSignal = (typeof SIGNALS)[number];
  *
  * `sdk` is undefined when tracing is off; the hooks still run.
  *
+ * Accepted limitation: main.ts calls onShutdown() only after NestFactory.create()
+ * returns, because the hook needs the app. A signal that arrives while create()
+ * is still running (module init, Prisma or Kafka connecting) finds no hooks, so
+ * no onModuleDestroy runs: spans are flushed and the process exits 143 or 130,
+ * and the OS drops any half-open connections. Closing a half-built app is not
+ * safe (Nest has no abort for create()), so this is documented rather than
+ * worked around; it affects only the first seconds of a start.
+ *
  * The listeners stay installed (`on`, not `once`) and the `shuttingDown` guard
  * ignores repeats. With `once`, a second identical signal (an impatient
  * Ctrl+C, or an orchestrator that re-sends SIGTERM) would find no listener, hit

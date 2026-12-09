@@ -866,6 +866,22 @@ describe('registerShutdown', () => {
     },
   );
 
+  it('flushes and exits on a signal that arrives before any hook is registered', async () => {
+    // main.ts registers the app close only after NestFactory.create() returns.
+    const proc = makeProc();
+    const sdk = { shutdown: jest.fn().mockResolvedValue(undefined) };
+    const hooks: Array<() => Promise<void>> = [];
+    registerShutdown(sdk, proc, SHUTDOWN_TIMEOUT_MS, hooks);
+
+    proc.emit('SIGTERM');
+    hooks.push(jest.fn().mockResolvedValue(undefined));
+    await settle();
+
+    expect(sdk.shutdown).toHaveBeenCalledTimes(1);
+    expect(hooks[0]).not.toHaveBeenCalled();
+    expect(proc.exit).toHaveBeenCalledWith(143);
+  });
+
   it('still exits when the exporter hangs', async () => {
     jest.useFakeTimers();
     const proc = makeProc();
