@@ -20,11 +20,28 @@ them needs to be undone when a later step fails.
 ## Decision
 
 Write the change and an `outbox_events` row in the same database transaction.
-A relay inside the task service polls the table, claims a batch with
-`SELECT ... FOR UPDATE SKIP LOCKED` so several instances never take the same
-rows, delivers each row to its channel (a Kafka topic or a BullMQ queue),
-and marks it as sent. A row that fails is retried up to a maximum number of
-attempts and then kept for inspection.
+A relay inside the task service polls the table and handles one row at a
+time, each in its own short transaction:
+
+- **Claim.** `SELECT ... FOR UPDATE SKIP LOCKED` takes one due row, so several
+  relay instances never take the same row and a slow publish never holds
+  locks on other rows.
+- **Publish.** The row is delivered to its channel (a Kafka topic or a BullMQ
+  queue) under a per-publish timeout, so a hung broker cannot stall the relay.
+- **Mark sent.** The row is marked as sent in the same transaction.
+- **Backoff.** A row that fails is rescheduled by setting `nextAttemptAt` with
+  an exponential delay, capped, and the relay skips it until then. A failing
+  row therefore does not delay the rows behind it.
+- **Dead letter.** After the maximum number of attempts the row gets `failedAt`
+  and is no longer selected. Dead-lettered rows are kept for inspection.
+- **Replay.** `npm run outbox:replay` clears `failedAt`, so dead-lettered rows
+  are retried by the relay again.
+- **Per-task order.** The relay skips a row while an older unsent row for the
+  same aggregate (the same task) exists and is not dead-lettered. Events for
+  one task therefore leave in order even with several relays, and a
+  dead-lettered row stops blocking the rows after it.
+- **Retention.** Sent rows older than `OUTBOX_RETENTION_HOURS` (default 168,
+  seven days) are purged. Dead-lettered rows are never purged.
 
 Delivery is at-least-once, so consumers must be idempotent:
 
@@ -41,26 +58,22 @@ Delivery is at-least-once, so consumers must be idempotent:
   change announces nothing.
 - Events are delivered after a short delay (the poll interval), not
   synchronously with the request.
-- Consumers see duplicates and must handle them. An upsert is safe against a
-  duplicate but is not safe against events arriving out of order for the same
-  task; this decision does not add ordering guarantees across retries.
-- The outbox table grows and needs a clean-up policy for sent rows.
-- The behaviour that depends on a real database (row claiming under
-  concurrent relays, rollback of the business write together with the outbox
-  row) needs an integration test against PostgreSQL; unit tests with mocked
-  clients cannot demonstrate it.
+- Consumers see duplicates and must handle them. The relay keeps the order of
+  events per task, but a retry after a publish that succeeded without being
+  recorded sends the same event again.
+- The outbox table is bounded by the retention purge, not by consumption.
+  Dead-lettered rows stay until someone replays or deletes them, so they need
+  monitoring.
 
 ## Known limitations
 
-- **Poison row.** A row that keeps failing is retried in place, so it delays
-  the later rows of its batch until its attempts are used up. The usual
-  remedy is a dead-letter step: after the maximum number of attempts, mark
-  the row as failed and stop selecting it, so it no longer blocks the rows
-  behind it and stays available for inspection and manual replay.
-- **Out-of-order events.** Search upserts handle a duplicate event but not an
-  older event arriving after a newer one for the same task, which would
-  overwrite newer data. The usual remedy is a version or `updatedAt` guard on
-  the upsert, so an event older than the stored document is ignored.
+- **No integration test against a live PostgreSQL in CI.** The behaviour that
+  depends on a real database (row claiming under concurrent relays, rollback
+  of the business write together with the outbox row, the per-task ordering
+  check) is covered with mocked clients only, which cannot demonstrate it.
+- **At-least-once delivery.** A row can be published twice, for example when
+  the process stops after a successful publish and before the row is marked
+  as sent. Consumers must deduplicate, as described above.
 
 ## Alternatives
 
