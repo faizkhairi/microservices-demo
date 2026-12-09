@@ -70,8 +70,12 @@ API Gateway (NestJS) — Routing, Auth, Rate Limiting, Circuit Breaker
 git clone https://github.com/faizkhairi/microservices-demo.git
 cd microservices-demo
 
-# Copy environment variables (required: compose fails without JWT_SECRET in .env)
+# Copy environment variables
 cp .env.example .env
+
+# Set JWT_SECRET in .env (required, 32+ characters; compose fails without it).
+# Generate a value, then paste it after JWT_SECRET=
+openssl rand -base64 48
 
 # Start all services with Docker Compose
 docker compose up --build
@@ -394,8 +398,9 @@ tested.
 
 **What is not hardened:**
 - Secrets management: JWT secrets, DB credentials, and SMTP config are read
-  from plain environment variables with insecure defaults (e.g.
-  `your-secret-key`) as fallbacks. There is no vault/KMS integration.
+  from plain environment variables. `JWT_SECRET` has no fallback: services
+  refuse to start without a value of 32 or more characters. There is no
+  vault/KMS integration.
 - No multi-node deployment testing: the Kubernetes manifests and Helm chart
   are provided and dry-run validated, but have not been exercised against a
   real multi-node cluster under load.
