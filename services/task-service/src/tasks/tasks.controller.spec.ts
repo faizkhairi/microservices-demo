@@ -1,0 +1,78 @@
+import * as http from 'http';
+import { AddressInfo } from 'net';
+import { INestApplication } from '@nestjs/common';
+import { JwtModule, JwtService } from '@nestjs/jwt';
+import { PassportModule } from '@nestjs/passport';
+import { Test } from '@nestjs/testing';
+import { getJwtSecret } from '../auth/jwt-secret';
+import { JwtStrategy } from '../auth/jwt.strategy';
+import { TasksController } from './tasks.controller';
+import { TasksService } from './tasks.service';
+
+/**
+ * Drives the real controller and the real JWT strategy over HTTP.
+ * (supertest is not a dependency of this package, so node:http is used.)
+ */
+describe('TasksController authentication', () => {
+  let app: INestApplication;
+  let port: number;
+  let jwt: JwtService;
+  let findAll: jest.Mock;
+
+  beforeAll(async () => {
+    findAll = jest.fn().mockResolvedValue({ data: [] });
+    const moduleRef = await Test.createTestingModule({
+      imports: [PassportModule, JwtModule.register({ secret: getJwtSecret() })],
+      controllers: [TasksController],
+      providers: [JwtStrategy, { provide: TasksService, useValue: { findAll } }],
+    }).compile();
+    app = moduleRef.createNestApplication();
+    await app.listen(0);
+    port = (app.getHttpServer().address() as AddressInfo).port;
+    jwt = moduleRef.get(JwtService);
+  });
+
+  afterAll(async () => {
+    await app.close();
+  });
+
+  beforeEach(() => findAll.mockClear());
+
+  function get(path: string, token?: string): Promise<number> {
+    return new Promise((resolve, reject) => {
+      const req = http.request(
+        {
+          host: '127.0.0.1',
+          port,
+          path,
+          method: 'GET',
+          headers: token ? { authorization: `Bearer ${token}` } : {},
+        },
+        (res) => {
+          res.resume();
+          res.on('end', () => resolve(res.statusCode ?? 0));
+        },
+      );
+      req.on('error', reject);
+      req.end();
+    });
+  }
+
+  it('accepts a user access token (sub and email, no typ)', async () => {
+    const token = jwt.sign({ sub: 'u1', email: 'u1@example.com' });
+
+    expect(await get('/tasks', token)).toBe(200);
+    expect(findAll).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects a request without a token', async () => {
+    expect(await get('/tasks')).toBe(401);
+  });
+
+  it('rejects a token signed with HS512 even when the secret is right', async () => {
+    const token = jwt.sign({ sub: 'u1', email: 'u1@example.com' }, { algorithm: 'HS512' });
+
+    expect(await get('/tasks', token)).toBe(401);
+    expect(findAll).not.toHaveBeenCalled();
+  });
+});

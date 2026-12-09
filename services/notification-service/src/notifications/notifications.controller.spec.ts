@@ -113,6 +113,15 @@ describe('NotificationsController authentication', () => {
     expect(create).not.toHaveBeenCalled();
   });
 
+  it('rejects a service token signed with HS512 even when the secret is right', async () => {
+    const token = jwt.sign({ sub: 'queue-worker', typ: 'service' }, { algorithm: 'HS512' });
+
+    const res = await post('/notifications/send', body, { authorization: `Bearer ${token}` });
+
+    expect(res.status).toBe(401);
+    expect(create).not.toHaveBeenCalled();
+  });
+
   it('rejects a user token with 403, so a user cannot notify another user', async () => {
     // The shape auth-service issues: sub and email, no typ claim.
     const userToken = jwt.sign({ sub: 'u2', email: 'u2@b.c' });

@@ -15,6 +15,8 @@ import { getJwtSecret } from '../auth/jwt-secret';
     PassportModule,
     JwtModule.register({
       secret: getJwtSecret(),
+      signOptions: { algorithm: 'HS256' },
+      verifyOptions: { algorithms: ['HS256'] },
     }),
     CacheModule.registerAsync({
       isGlobal: false,

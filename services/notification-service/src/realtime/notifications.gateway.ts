@@ -84,6 +84,7 @@ export class NotificationsGateway
     try {
       const payload = this.jwtService.verify<JwtPayload>(token, {
         secret: getJwtSecret(),
+        algorithms: ['HS256'],
       });
       return payload.sub;
     } catch {

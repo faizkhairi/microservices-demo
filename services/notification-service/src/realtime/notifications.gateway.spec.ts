@@ -79,6 +79,16 @@ describe('NotificationsGateway', () => {
       expect(socket.disconnect).toHaveBeenCalledWith(true);
     });
 
+    it('disconnects the client when the token is signed with HS512 and the right secret', async () => {
+      const token = jwtService.sign({ sub: 'user-5', email: 'user5@example.com' }, { algorithm: 'HS512' });
+      const socket = makeSocket({ auth: { token } });
+
+      await gateway.handleConnection(socket);
+
+      expect(socket.disconnect).toHaveBeenCalledWith(true);
+      expect(socket.join).not.toHaveBeenCalled();
+    });
+
     it('disconnects the client when the token was signed with a different secret', async () => {
       const otherJwt = new JwtService({ secret: 'a-different-secret' });
       const token = otherJwt.sign({ sub: 'user-4', email: 'user4@example.com' });

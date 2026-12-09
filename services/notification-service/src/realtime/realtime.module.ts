@@ -7,6 +7,8 @@ import { getJwtSecret } from '../auth/jwt-secret';
   imports: [
     JwtModule.register({
       secret: getJwtSecret(),
+      signOptions: { algorithm: 'HS256' },
+      verifyOptions: { algorithms: ['HS256'] },
     }),
   ],
   providers: [NotificationsGateway],

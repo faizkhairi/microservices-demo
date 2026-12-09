@@ -15,6 +15,8 @@ import { getJwtSecret } from '../auth/jwt-secret';
     RealtimeModule,
     JwtModule.register({
       secret: getJwtSecret(),
+      signOptions: { algorithm: 'HS256' },
+      verifyOptions: { algorithms: ['HS256'] },
     }),
   ],
   controllers: [NotificationsController, KafkaConsumerController],

@@ -11,7 +11,9 @@ import { getJwtSecret } from './jwt-secret';
     PassportModule,
     JwtModule.register({
       secret: getJwtSecret(),
+      verifyOptions: { algorithms: ['HS256'] },
       signOptions: {
+        algorithm: 'HS256',
         expiresIn: process.env.JWT_EXPIRES_IN || '15m',
       },
     }),
