@@ -107,6 +107,16 @@ describe('runReplayCli', () => {
     });
   });
 
+  describe('--force', () => {
+    it('does not read OUTBOX_RETENTION_HOURS, so a bad value does not abort it (the help says --force skips both checks)', async () => {
+      const { deps, prisma } = makeDeps({ OUTBOX_RETENTION_HOURS: 'soon' }, 500);
+      prisma.outboxEvent.updateMany.mockResolvedValue({ count: 1 });
+
+      await expect(runReplayCli(['evt-1', '--force'], deps)).resolves.toBe(0);
+      expect(prisma.outboxEvent.updateMany).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('--skip-retention', () => {
     it('replays a row older than the window, keeping the ordering check', async () => {
       const { deps, tx, out } = makeDeps({ OUTBOX_RETENTION_HOURS: '24' }, 25);

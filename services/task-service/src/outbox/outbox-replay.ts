@@ -400,7 +400,10 @@ export async function runReplayCli(argv: string[], deps: ReplayCliDeps): Promise
   }
 
   const args = parseReplayArgs(argv);
-  const config = loadReplayConfig(deps.env ?? process.env, { skipRetention: args.skipRetention });
+  const config = loadReplayConfig(deps.env ?? process.env, {
+    // --force skips the retention refusal, so it does not need (or parse) the setting.
+    skipRetention: args.skipRetention || args.force,
+  });
   const prisma = deps.createPrisma();
   try {
     return await runReplay(prisma, args, out, {
