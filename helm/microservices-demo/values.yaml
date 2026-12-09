@@ -5,35 +5,57 @@ image:
   pullPolicy: IfNotPresent
   tag: "latest"
 
+# Per-service settings, mirroring k8s/deployments/:
+#   portEnv      name of the env var that carries the listen port
+#   jwtSecret    read JWT_SECRET from the chart Secret
+#   dbSecretKey  chart Secret key holding this service's DATABASE_URL
+#   env          extra literal env vars
 services:
   apiGateway:
     name: api-gateway
     port: 4000
     replicas: 2
+    portEnv: GATEWAY_PORT
+    jwtSecret: true
+    env:
+      AUTH_SERVICE_URL: "http://auth-service:4001"
+      USER_SERVICE_URL: "http://user-service:4002"
+      TASK_SERVICE_URL: "http://task-service:4003"
+      NOTIFICATION_SERVICE_URL: "http://notification-service:4004"
+      SEARCH_SERVICE_URL: "http://search-service:4005"
   authService:
     name: auth-service
     port: 4001
     replicas: 2
+    portEnv: AUTH_SERVICE_PORT
     jwtSecret: true
+    dbSecretKey: AUTH_DATABASE_URL
   userService:
     name: user-service
     port: 4002
     replicas: 2
+    portEnv: USER_SERVICE_PORT
     jwtSecret: true
+    dbSecretKey: USER_DATABASE_URL
   taskService:
     name: task-service
     port: 4003
     replicas: 2
+    portEnv: TASK_SERVICE_PORT
     jwtSecret: true
+    dbSecretKey: TASK_DATABASE_URL
   notificationService:
     name: notification-service
     port: 4004
     replicas: 1
+    portEnv: NOTIFICATION_SERVICE_PORT
     jwtSecret: true
+    dbSecretKey: NOTIFICATION_DATABASE_URL
   searchService:
     name: search-service
     port: 4005
     replicas: 1
+    portEnv: SEARCH_SERVICE_PORT
 
 ingress:
   enabled: true
@@ -47,6 +69,7 @@ hpa:
   cpuThreshold: 70
   memoryThreshold: 80
 
+# Rendered into the chart ConfigMap and loaded by every service through envFrom.
 config:
   jwtExpiresIn: "15m"
   refreshTokenExpiresIn: "7d"
@@ -54,10 +77,19 @@ config:
   redisPort: "6379"
   kafkaBrokers: "kafka:29092"
   elasticsearchNode: "http://elasticsearch:9200"
+  smtpHost: mailpit
+  smtpPort: "1025"
+  smtpFrom: "noreply@microservices-demo.local"
+  corsOrigin: "http://localhost:3000"
 
-# JWT_SECRET has no default: set it at install time, at least 32 characters:
-#   helm install microservices-demo ./helm/microservices-demo --set secrets.jwtSecret="$(openssl rand -hex 32)"
-# Services marked jwtSecret: true read it from the chart Secret and refuse to start without it.
+# None of these have a default: the chart fails to render until all are set.
+#   jwtSecret          at least 32 characters
+#   *DatabaseUrl       full connection string, contains the DB password
+# Example:
+#   helm install microservices-demo ./helm/microservices-demo -n microservices-demo --create-namespace \
+#     --set secrets.jwtSecret="$(openssl rand -hex 32)" \
+#     --set secrets.authDatabaseUrl="postgresql://USER:PASS@auth-db:5432/auth_db" \
+#     ... (user, task, notification likewise), or pass them with -f a values file kept out of git.
 secrets:
   jwtSecret: ""
   authDatabaseUrl: ""
