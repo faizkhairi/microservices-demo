@@ -381,7 +381,10 @@ export async function runReplay(
         `or could not be matched. Rows tried: ${batchShortfall.attempted.join(', ')}. Check them before re-running.`,
     );
   }
-  return refused.length > 0 || failed.length > 0 || skipped.length > 0 || batchShortfall ? 1 : 0;
+  // A skipped row exists only after an earlier row of its task failed or was
+  // refused, and that row already makes the run exit 1, so skipped needs no
+  // clause of its own (the runReplay specs for skipped rows pin the exit code).
+  return refused.length > 0 || failed.length > 0 || batchShortfall ? 1 : 0;
 }
 
 export interface ReplayCliDeps {
