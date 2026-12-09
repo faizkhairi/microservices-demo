@@ -1,0 +1,137 @@
+import * as http from 'http';
+import { AddressInfo, Socket } from 'net';
+import { rawBody } from './raw-body.middleware';
+
+/**
+ * The middleware on a bare node:http server, so every case runs over a real
+ * socket: aborts, stream errors, oversized bodies and stalled uploads.
+ */
+describe('rawBody middleware', () => {
+  let server: http.Server;
+  let port: number;
+  let options: Parameters<typeof rawBody>[0];
+  /** What reached the handler behind the middleware. */
+  let nextCalls: { err?: unknown; body?: Buffer }[];
+  let requests: http.IncomingMessage[];
+  let responses: http.ServerResponse[];
+  let sockets: Socket[];
+  let uncaught: unknown[];
+  const onUncaught = (err: unknown) => uncaught.push(err);
+
+  beforeEach(async () => {
+    options = {};
+    nextCalls = [];
+    requests = [];
+    responses = [];
+    sockets = [];
+    uncaught = [];
+    process.on('uncaughtException', onUncaught);
+    server = http.createServer((req, res) => {
+      requests.push(req);
+      responses.push(res);
+      rawBody(options)(req as any, res as any, (err?: unknown) => {
+        nextCalls.push({ err, body: (req as any).body });
+        res.end('ok');
+      });
+    });
+    server.on('connection', (socket) => sockets.push(socket));
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    port = (server.address() as AddressInfo).port;
+  });
+
+  afterEach(async () => {
+    process.off('uncaughtException', onUncaught);
+    sockets.forEach((socket) => socket.destroy());
+    await new Promise((resolve) => server.close(resolve));
+  });
+
+  const until = async (condition: () => boolean, ms = 3000) => {
+    const deadline = Date.now() + ms;
+    while (!condition()) {
+      if (Date.now() > deadline) throw new Error('condition not met in time');
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  };
+
+  /** Sends a request; `write` drives the body. Resolves with the answer, or the socket error. */
+  function send(
+    headers: http.OutgoingHttpHeaders,
+    write: (req: http.ClientRequest) => void,
+  ): Promise<{ status: number; body: string } | { error: NodeJS.ErrnoException }> {
+    return new Promise((resolve) => {
+      const req = http.request({ host: '127.0.0.1', port, method: 'POST', path: '/', headers, agent: false }, (res) => {
+        let body = '';
+        res.on('data', (chunk) => (body += chunk));
+        res.on('end', () => resolve({ status: res.statusCode ?? 0, body }));
+      });
+      req.on('error', (error) => resolve({ error }));
+      write(req);
+    });
+  }
+
+  it('hands a complete body to the next handler once', async () => {
+    const res = await send({ 'content-length': 5 }, (req) => req.end('hello'));
+
+    expect(res).toEqual({ status: 200, body: 'ok' });
+    expect(nextCalls).toHaveLength(1);
+    expect(nextCalls[0].body?.toString()).toBe('hello');
+  });
+
+  it('leaves req.body unset for a request without a body', async () => {
+    await send({}, (req) => req.end());
+
+    expect(nextCalls).toHaveLength(1);
+    expect(nextCalls[0].body).toBeUndefined();
+  });
+
+  describe('client that disconnects mid-body', () => {
+    it('does not call next, raises no error and leaves the server usable', async () => {
+      const result = send({ 'content-length': 100 }, (req) => {
+        req.write('0123456789');
+        setTimeout(() => req.destroy(), 50);
+      });
+      await result;
+      await until(() => requests[0].destroyed || requests[0].readableAborted);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+
+      expect(nextCalls).toHaveLength(0);
+      expect(uncaught).toEqual([]);
+      expect(responses[0].writableEnded).toBe(false);
+
+      const again = await send({ 'content-length': 2 }, (req) => req.end('ok'));
+      expect(again).toEqual({ status: 200, body: 'ok' });
+      expect(nextCalls).toHaveLength(1);
+    });
+  });
+
+  describe('stream error mid-body', () => {
+    it('answers 400 once and does not call next', async () => {
+      const result = send({ 'content-length': 100 }, (req) => req.write('0123456789'));
+      await until(() => requests.length === 1);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+
+      requests[0].emit('error', new Error('socket exploded'));
+      const res = (await result) as { status: number; body: string };
+
+      expect(res.status).toBe(400);
+      expect(nextCalls).toHaveLength(0);
+      // A second error, or the end of the body, must not settle it again.
+      requests[0].emit('error', new Error('again'));
+      expect(nextCalls).toHaveLength(0);
+      expect(uncaught).toEqual([]);
+    });
+
+    it('does not call next for an error that follows the 413', async () => {
+      options = { limit: 1000 };
+      const res = (await send({ 'content-length': 2000 }, (req) => req.end(Buffer.alloc(2000, 0x61)))) as {
+        status: number;
+      };
+      expect(res.status).toBe(413);
+
+      requests[0].emit('error', new Error('late'));
+
+      expect(nextCalls).toHaveLength(0);
+      expect(uncaught).toEqual([]);
+    });
+  });
+});

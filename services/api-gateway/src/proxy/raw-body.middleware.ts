@@ -3,6 +3,11 @@ import { NextFunction, Request, Response } from 'express';
 /** Largest request body the gateway will buffer and forward. */
 export const MAX_BODY_BYTES = 1024 * 1024;
 
+export interface RawBodyOptions {
+  /** Largest body in bytes. */
+  limit?: number;
+}
+
 /**
  * Reads the request body into `req.body` as a Buffer without parsing,
  * decoding or decompressing it, so the proxy can forward the exact bytes with
@@ -14,8 +19,13 @@ export const MAX_BODY_BYTES = 1024 * 1024;
  * A request without a body leaves `req.body` undefined. A body over `limit`
  * bytes, whether announced by content-length or counted while streaming,
  * is answered with 413 and is not forwarded.
+ *
+ * The exchange settles exactly once: either `next` is called (body complete),
+ * or an error response is sent, or the client is gone. After that no listener
+ * does anything, so a late error or disconnect cannot reach `next` or write a
+ * second response.
  */
-export function rawBody(limit: number = MAX_BODY_BYTES) {
+export function rawBody({ limit = MAX_BODY_BYTES }: RawBodyOptions = {}) {
   return (req: Request, res: Response, next: NextFunction): void => {
     const announced = Number(req.headers['content-length']);
     const hasBody = announced > 0 || req.headers['transfer-encoding'] !== undefined;
@@ -25,39 +35,67 @@ export function rawBody(limit: number = MAX_BODY_BYTES) {
       return;
     }
 
-    let tooLarge = false;
-    const rejectTooLarge = () => {
-      if (tooLarge) return;
-      tooLarge = true;
-      res
-        .status(413)
-        .set('Connection', 'close')
-        .json({ statusCode: 413, error: 'Payload Too Large', message: 'Request body too large' });
+    let settled = false;
+    let rejected = false;
+    let received = 0;
+    const chunks: Buffer[] = [];
+
+    /** Sends an error response unless one is out already or the client is gone. */
+    const respond = (status: number, error: string, message: string) => {
+      if (res.headersSent || res.writableEnded || res.destroyed || res.socket?.destroyed) return;
+      res.writeHead(status, { 'content-type': 'application/json', connection: 'close' });
+      res.end(JSON.stringify({ statusCode: status, error, message }));
     };
 
-    if (announced > limit) {
-      rejectTooLarge();
-      req.resume(); // discard the rest so the client can finish sending
-      return;
-    }
+    const settle = () => {
+      settled = true;
+      req.off('data', onData);
+      req.off('end', onEnd);
+      req.off('close', onClose);
+    };
 
-    const chunks: Buffer[] = [];
-    let received = 0;
-    req.on('data', (chunk: Buffer) => {
-      if (tooLarge) return;
+    const onData = (chunk: Buffer) => {
       received += chunk.length;
+      if (rejected) return; // discard the rest of an oversized body
       if (received > limit) {
         chunks.length = 0;
-        rejectTooLarge();
+        rejected = true;
+        respond(413, 'Payload Too Large', 'Request body too large');
         return;
       }
       chunks.push(chunk);
-    });
-    req.on('end', () => {
-      if (tooLarge) return;
+    };
+
+    const onEnd = () => {
+      settle();
+      if (rejected) return;
       req.body = Buffer.concat(chunks);
       next();
-    });
-    req.on('error', (err) => next(err));
+    };
+
+    // 'close' follows 'end' on a finished request, but is the only event that
+    // marks a client that left mid-body. Nobody can read a response then.
+    const onClose = () => {
+      if (!settled) settle();
+    };
+
+    // Stays attached for the life of the request: an error event with no
+    // listener would be thrown as an uncaught exception. It only acts while
+    // the body is still being read.
+    const onError = () => {
+      if (settled) return;
+      settle();
+      if (!rejected) respond(400, 'Bad Request', 'Request body could not be read');
+    };
+
+    if (announced > limit) {
+      rejected = true;
+      respond(413, 'Payload Too Large', 'Request body too large');
+    }
+
+    req.on('data', onData);
+    req.on('end', onEnd);
+    req.on('close', onClose);
+    req.on('error', onError);
   };
 }
