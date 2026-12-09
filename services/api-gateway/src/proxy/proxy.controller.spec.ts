@@ -10,12 +10,17 @@ import { HealthModule } from '../health/health.module';
 
 type RequestMock = jest.Mock<ReturnType<HttpService['request']>>;
 
-function makeReq(url: string, method = 'GET', subPath?: string): Request {
+function makeReq(
+  url: string,
+  method = 'GET',
+  subPath?: string,
+  headers: Record<string, string> = { host: 'gateway', authorization: 'Bearer t' },
+): Request {
   return {
     method,
     url,
     params: subPath === undefined ? {} : { 0: subPath },
-    headers: { host: 'gateway', authorization: 'Bearer t' },
+    headers,
     body: undefined,
   } as unknown as Request;
 }
@@ -70,6 +75,37 @@ describe('ProxyController circuit breaking', () => {
     expect(breaker.getStates()).toEqual([
       expect.objectContaining({ name: 'task-service', state: 'closed' }),
     ]);
+  });
+
+  it('does not forward hop-by-hop headers or the client content-length', async () => {
+    request.mockReturnValue(reply(200));
+    const res = makeRes();
+
+    await controller.proxyTasks(
+      makeReq('/api/tasks/abc', 'POST', 'abc', {
+        host: 'gateway',
+        connection: 'keep-alive, x-private',
+        'keep-alive': 'timeout=5',
+        'proxy-authenticate': 'Basic',
+        'proxy-authorization': 'Basic abc',
+        te: 'trailers',
+        trailer: 'x-sum',
+        'transfer-encoding': 'chunked',
+        upgrade: 'websocket',
+        'content-length': '999',
+        'x-private': 'named by the connection header',
+        authorization: 'Bearer t',
+        'content-type': 'application/json',
+        'x-request-id': 'r1',
+      }),
+      res as unknown as Response,
+    );
+
+    expect(request.mock.calls[0][0].headers).toEqual({
+      authorization: 'Bearer t',
+      'content-type': 'application/json',
+      'x-request-id': 'r1',
+    });
   });
 
   it('relays 4xx answers without counting them against the circuit', async () => {

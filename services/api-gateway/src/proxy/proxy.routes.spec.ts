@@ -149,6 +149,54 @@ describe('ProxyController routes over real HTTP', () => {
     });
   });
 
+  it('forwards end-to-end headers but not hop-by-hop ones or content-length', async () => {
+    await new Promise<void>((resolve, reject) => {
+      const body = JSON.stringify({ title: 'a task' });
+      const req = http.request(
+        {
+          host: '127.0.0.1',
+          port,
+          path: '/api/tasks',
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'content-length': Buffer.byteLength(body),
+            authorization: 'Bearer t',
+            connection: 'close',
+            te: 'trailers',
+            upgrade: 'h2c',
+            'keep-alive': 'timeout=5',
+          },
+        },
+        (res) => {
+          res.resume();
+          res.on('end', resolve);
+        },
+      );
+      req.on('error', reject);
+      req.end(body);
+    });
+
+    const headers = request.mock.calls[0][0].headers as Record<string, string>;
+    expect(headers).toEqual(
+      expect.objectContaining({
+        authorization: 'Bearer t',
+        'content-type': 'application/json',
+      }),
+    );
+    for (const name of [
+      'host',
+      'connection',
+      'keep-alive',
+      'te',
+      'upgrade',
+      'content-length',
+      'transfer-encoding',
+    ]) {
+      expect(headers).not.toHaveProperty(name);
+    }
+  });
+
   it.each([
     ['auth', 'http://auth.test'],
     ['users', 'http://user.test'],

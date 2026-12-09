@@ -16,6 +16,40 @@ interface ForwardRequest {
 /** Downstream statuses that mean "unavailable" and count as breaker failures. */
 const BREAKER_FAILURE_STATUSES: ReadonlySet<number> = new Set([502, 503, 504]);
 
+/**
+ * Headers that describe one connection, not the message, so they must not be
+ * forwarded (RFC 9110 section 7.6.1). `host` is set by the HTTP client for the
+ * downstream address. `content-length` goes too because the body is parsed and
+ * serialised again, so the client's length may not match what is sent.
+ */
+const HOP_BY_HOP_HEADERS: ReadonlySet<string> = new Set([
+  'connection',
+  'keep-alive',
+  'proxy-authenticate',
+  'proxy-authorization',
+  'te',
+  'trailer',
+  'transfer-encoding',
+  'upgrade',
+  'host',
+  'content-length',
+]);
+
+/** Copy of `headers` without hop-by-hop headers or any header the `connection` header names. */
+function forwardableHeaders(headers: Record<string, string>): Record<string, string> {
+  const named = new Set(
+    String(headers.connection ?? '')
+      .split(',')
+      .map((token) => token.trim().toLowerCase())
+      .filter(Boolean),
+  );
+  return Object.fromEntries(
+    Object.entries(headers).filter(
+      ([name]) => !HOP_BY_HOP_HEADERS.has(name.toLowerCase()) && !named.has(name.toLowerCase()),
+    ),
+  );
+}
+
 interface Target {
   /** Circuit breaker name, one breaker per downstream service. */
   name: string;
@@ -151,8 +185,7 @@ export class ProxyController {
     const query = req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : '';
     const url = `${target.url}/api/${target.prefix}${subPath ? `/${subPath}` : ''}${query}`;
 
-    // Strip hop-by-hop headers before forwarding
-    const { host, connection, 'transfer-encoding': te, ...forwardHeaders } = req.headers as Record<string, string>;
+    const forwardHeaders = forwardableHeaders(req.headers as Record<string, string>);
 
     // Resolves with the downstream response, or with a 503 fallback when the
     // circuit is open or the call failed without any response.
