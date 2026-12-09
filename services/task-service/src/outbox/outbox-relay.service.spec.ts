@@ -103,6 +103,46 @@ describe('OutboxRelayService', () => {
     });
   });
 
+  describe('event sequence', () => {
+    it('adds the row seq to the Kafka payload as a number, so consumers can version their writes', async () => {
+      // Postgres hands a BIGSERIAL back as a bigint, which JSON cannot carry.
+      feed(row({ seq: 41n }));
+
+      await relay.processBatch();
+
+      expect(kafka.publish).toHaveBeenCalledWith(
+        'task.created',
+        'task-1',
+        { userId: 'u1', taskId: 'task-1', title: 'Write tests', seq: 41 },
+        'evt-1',
+      );
+    });
+
+    it('selects seq in the claim query', async () => {
+      await relay.processBatch();
+
+      expect(claimSql()).toContain('o."seq"');
+      expect(claimSql().split('FROM')[0]).toContain('o."seq"');
+    });
+
+    it('fails the publish, instead of rounding, when seq is beyond the safe integer range', async () => {
+      feed(row({ seq: BigInt(Number.MAX_SAFE_INTEGER) + 1n }));
+
+      await relay.processBatch();
+
+      expect(kafka.publish).not.toHaveBeenCalled();
+      expect(tx.outboxEvent.update.mock.calls[0][0].data.lastError).toMatch(/seq/);
+    });
+
+    it('leaves the payload as it was when a row has no seq', async () => {
+      feed(row());
+
+      await relay.processBatch();
+
+      expect(kafka.publish.mock.calls[0][2]).not.toHaveProperty('seq');
+    });
+  });
+
   it('uses the outbox id as the BullMQ job id so a replay is deduplicated', async () => {
     feed(
       row({ id: 'evt-2', channel: 'BULLMQ', eventType: 'task.created' }),

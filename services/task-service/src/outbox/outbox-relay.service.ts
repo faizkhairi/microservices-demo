@@ -13,8 +13,23 @@ export interface OutboxRow {
   aggregateId: string;
   payload: Record<string, string>;
   attempts: number;
+  /** Per-task publish order (BIGSERIAL). Sent to consumers as a number. */
+  seq?: bigint | number | null;
   /** Trace captured when the row was written (null for older rows). */
   traceContext?: TraceCarrier | null;
+}
+
+/**
+ * JSON cannot carry a bigint, so seq goes out as a number. That is exact up to
+ * 2^53 - 1 (about 9e15 rows); beyond that the publish fails loudly rather than
+ * sending a rounded version that would order events wrongly.
+ */
+export function seqToNumber(seq: bigint | number, rowId: string): number {
+  const value = Number(seq);
+  if (!Number.isSafeInteger(value) || BigInt(value) !== BigInt(seq)) {
+    throw new Error(`Outbox row ${rowId} seq ${String(seq)} is outside the safe integer range`);
+  }
+  return value;
 }
 
 type Outcome = 'none' | 'sent' | 'failed' | 'dead';
@@ -159,7 +174,7 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
         // rollback, which is harmless because only the order is used. Not
         // verified against a live database.
         const [row] = await tx.$queryRaw<OutboxRow[]>`
-          SELECT o."id", o."channel", o."eventType", o."aggregateId", o."payload", o."attempts", o."traceContext"
+          SELECT o."id", o."channel", o."eventType", o."aggregateId", o."payload", o."attempts", o."seq", o."traceContext"
           FROM "outbox_events" o
           WHERE o."sentAt" IS NULL AND o."failedAt" IS NULL
             AND (o."nextAttemptAt" IS NULL OR o."nextAttemptAt" <= now())
@@ -283,7 +298,14 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
     const { userId, taskId, title } = row.payload;
 
     if (row.channel === 'KAFKA') {
-      await this.kafkaProducer.publish(row.eventType, row.aggregateId, row.payload, row.id);
+      // seq lets consumers version their writes, so a late copy of an older
+      // event cannot overwrite a newer one (search-service uses it as the
+      // Elasticsearch external version).
+      const payload =
+        row.seq === undefined || row.seq === null
+          ? row.payload
+          : { ...row.payload, seq: seqToNumber(row.seq, row.id) };
+      await this.kafkaProducer.publish(row.eventType, row.aggregateId, payload, row.id);
       return;
     }
 
