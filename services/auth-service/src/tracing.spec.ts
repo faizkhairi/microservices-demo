@@ -600,6 +600,35 @@ describe('registerShutdown', () => {
     expect(proc.exit).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['SIGTERM', 'SIGINT'])(
+    'ignores a repeated %s while shutdown runs, and keeps its listener installed',
+    async (signal) => {
+      const proc = makeProc();
+      let finishClose: () => void = () => undefined;
+      const hook = jest.fn(() => new Promise<void>((resolve) => (finishClose = resolve)));
+      const sdk = { shutdown: jest.fn().mockResolvedValue(undefined) };
+      registerShutdown(sdk, proc, SHUTDOWN_TIMEOUT_MS, [hook]);
+
+      proc.emit(signal);
+      await settle();
+      // A removed listener is what lets Node's default action kill the process.
+      expect(proc.listenerCount(signal)).toBe(1);
+
+      proc.emit(signal);
+      proc.emit(signal);
+      await settle();
+      expect(proc.exit).not.toHaveBeenCalled();
+
+      finishClose();
+      await settle();
+
+      expect(hook).toHaveBeenCalledTimes(1);
+      expect(sdk.shutdown).toHaveBeenCalledTimes(1);
+      expect(proc.exit).toHaveBeenCalledTimes(1);
+      expect(proc.exit).toHaveBeenCalledWith(signal === 'SIGTERM' ? 143 : 130);
+    },
+  );
+
   it('still exits when the exporter hangs', async () => {
     jest.useFakeTimers();
     const proc = makeProc();

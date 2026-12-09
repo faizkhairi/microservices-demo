@@ -286,11 +286,16 @@ type ShutdownSignal = (typeof SIGNALS)[number];
  *     app failed or timed out. A failed span flush never changes the code.
  *
  * `sdk` is undefined when tracing is off; the hooks still run.
+ *
+ * The listeners stay installed (`on`, not `once`) and the `shuttingDown` guard
+ * ignores repeats. With `once`, a second identical signal (an impatient
+ * Ctrl+C, or an orchestrator that re-sends SIGTERM) would find no listener, hit
+ * Node's default action and kill the process before the close and the flush.
  */
 export function registerShutdown(
   sdk: { shutdown(): Promise<void> } | undefined,
   proc: {
-    once(signal: ShutdownSignal, listener: () => void): unknown;
+    on(signal: ShutdownSignal, listener: () => void): unknown;
     exit(code?: number): unknown;
   } = process,
   timeoutMs: number = SHUTDOWN_TIMEOUT_MS,
@@ -329,7 +334,7 @@ export function registerShutdown(
   };
 
   for (const signal of SIGNALS) {
-    proc.once(signal, () => void handle(signal));
+    proc.on(signal, () => void handle(signal));
   }
 }
 
