@@ -3,7 +3,7 @@ import { OutboxRelayService, OutboxRow } from './outbox-relay.service';
 describe('OutboxRelayService', () => {
   let relay: OutboxRelayService;
   let tx: { $queryRaw: jest.Mock; outboxEvent: { update: jest.Mock } };
-  let prisma: { $transaction: jest.Mock };
+  let prisma: { $transaction: jest.Mock; $executeRaw: jest.Mock };
   let taskQueue: { publishTaskCreated: jest.Mock; publishTaskCompleted: jest.Mock };
   let kafka: { publish: jest.Mock };
 
@@ -30,7 +30,10 @@ describe('OutboxRelayService', () => {
       $queryRaw: jest.fn().mockResolvedValue([]),
       outboxEvent: { update: jest.fn().mockResolvedValue({}) },
     };
-    prisma = { $transaction: jest.fn((cb: (c: typeof tx) => unknown) => cb(tx)) };
+    prisma = {
+      $transaction: jest.fn((cb: (c: typeof tx) => unknown) => cb(tx)),
+      $executeRaw: jest.fn().mockResolvedValue(0),
+    };
     taskQueue = {
       publishTaskCreated: jest.fn().mockResolvedValue(undefined),
       publishTaskCompleted: jest.fn().mockResolvedValue(undefined),

@@ -19,6 +19,11 @@ export interface OutboxRow {
 
 type Outcome = 'none' | 'sent' | 'failed' | 'dead';
 
+const PURGE_INTERVAL_MS = 60 * 60 * 1000;
+const PURGE_BATCH_SIZE = 1000;
+/** Upper bound on batches per purge run, so one run cannot monopolise the database. */
+const MAX_PURGE_BATCHES = 100;
+
 /** Headroom on top of the publish timeout for the claim and the row update. */
 const TRANSACTION_MARGIN_MS = 5000;
 
@@ -41,6 +46,7 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(OutboxRelayService.name);
   private timer?: NodeJS.Timeout;
   private running = false;
+  private lastPurgeAt = 0;
 
   // Retry schedule and dead-letter limit: see outbox-config.ts. A row that has
   // failed `maxAttempts` times is marked failed and is no longer retried; it
@@ -77,9 +83,41 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
       } while (processed === this.config.batchSize);
     } catch (err) {
       this.logger.error(`Outbox poll failed: ${(err as Error).message}`);
+    }
+
+    try {
+      await this.purgeIfDue();
+    } catch (err) {
+      this.logger.error(`Outbox purge failed: ${(err as Error).message}`);
     } finally {
       this.running = false;
     }
+  }
+
+  /**
+   * Deletes sent rows older than `retentionHours`, at most once an hour, in
+   * batches of 1000 so no single statement holds locks for long. Rows that were
+   * dead-lettered are never deleted: they wait for `npm run outbox:replay`.
+   * Returns how many rows were deleted.
+   */
+  async purgeIfDue(now: number = Date.now()): Promise<number> {
+    if (now - this.lastPurgeAt < PURGE_INTERVAL_MS) return 0;
+    this.lastPurgeAt = now;
+
+    const cutoff = new Date(now - this.config.retentionHours * 60 * 60 * 1000);
+    let total = 0;
+    for (let i = 0; i < MAX_PURGE_BATCHES; i++) {
+      const deleted = await this.prisma.$executeRaw`
+        DELETE FROM "outbox_events"
+        WHERE "id" IN (
+          SELECT "id" FROM "outbox_events"
+          WHERE "sentAt" IS NOT NULL AND "failedAt" IS NULL AND "sentAt" < ${cutoff}
+          LIMIT ${PURGE_BATCH_SIZE})`;
+      total += deleted;
+      if (deleted < PURGE_BATCH_SIZE) break;
+    }
+    if (total > 0) this.logger.log(`Purged ${total} sent outbox row(s) older than ${this.config.retentionHours} h`);
+    return total;
   }
 
   /**

@@ -21,6 +21,8 @@ export interface OutboxConfig {
   backoffCapMs: number;
   /** Per-publish timeout. The row transaction timeout is this plus a margin. */
   publishTimeoutMs: number;
+  /** Sent rows older than this are deleted. Dead-lettered rows are kept. */
+  retentionHours: number;
 }
 
 const toInt = (value: string | undefined, fallback: number): number =>
@@ -34,6 +36,7 @@ export function loadOutboxConfig(env: NodeJS.ProcessEnv = process.env): OutboxCo
     backoffBaseMs: toInt(env.OUTBOX_BACKOFF_BASE_MS, 1000),
     backoffCapMs: toInt(env.OUTBOX_BACKOFF_CAP_MS, 300_000),
     publishTimeoutMs: toInt(env.OUTBOX_PUBLISH_TIMEOUT_MS, 5000),
+    retentionHours: toInt(env.OUTBOX_RETENTION_HOURS, 168),
   };
 }
 
