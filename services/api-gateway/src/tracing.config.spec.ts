@@ -1114,6 +1114,79 @@ describe('redactSpan resource attributes', () => {
   });
 });
 
+describe('redactSpan database statements', () => {
+  const redactAttribute = (key: string, value: unknown) => {
+    const span = { name: 'n', attributes: { [key]: value } as Record<string, unknown> };
+    redactSpan(span as never);
+    return span.attributes[key];
+  };
+  const sql = (statement: string) => redactAttribute('db.statement', statement);
+
+  it.each([
+    ["SET reset_token = 'abc123' WHERE id = 1", 'SET reset_token = ? WHERE id = ?'],
+    ["INSERT INTO t (a, b) VALUES ('it''s', 2.5e3)", 'INSERT INTO t (a, b) VALUES (?, ?)'],
+    ["UPDATE u SET pw = 'x''y''z' WHERE n = 0xDEADBEEF", 'UPDATE u SET pw = ? WHERE n = ?'],
+    ["SELECT * FROM u WHERE a = '' AND b = 'a' LIMIT 10 OFFSET 20", 'SELECT * FROM u WHERE a = ? AND b = ? LIMIT ? OFFSET ?'],
+    ["SELECT 'a','b',1,2", 'SELECT ?,?,?,?'],
+    ['SELECT -1, +2, 3.14', 'SELECT -?, +?, ?'],
+  ])('replaces the literals in %s', (statement, expected) => {
+    expect(sql(statement)).toBe(expected);
+  });
+
+  it('keeps placeholders, identifiers and quoted identifiers', () => {
+    for (const statement of [
+      'SELECT "public"."User"."id" FROM "public"."User" WHERE "id" = $1 LIMIT $2 OFFSET $3',
+      'SELECT t2.col1 FROM table_2 t2 WHERE t2.a = ? AND b = :name AND c = @p1 AND d = %s',
+      'SELECT `col1` FROM `t1` WHERE x = ?',
+    ]) {
+      expect(sql(statement)).toBe(statement);
+    }
+  });
+
+  it('replaces an unterminated string through the end of the statement', () => {
+    expect(sql("SELECT 1 WHERE a = 'abc")).toBe('SELECT ? WHERE a = ?');
+  });
+
+  it('replaces escape strings (E\'..\') with backslash escapes, and dollar-quoted strings', () => {
+    expect(sql("SELECT E'it\\'s secret', 1")).toBe('SELECT ?, ?');
+    expect(sql('SELECT $$sec ret$$, $tag$a$b$tag$, $1')).toBe('SELECT ?, ?, $1');
+    expect(sql('SELECT $$never closed')).toBe('SELECT ?');
+  });
+
+  it('treats a backslash as an ordinary character in a plain string', () => {
+    expect(sql("SELECT 'C:\\' , 1")).toBe('SELECT ? , ?');
+  });
+
+  it('covers db.query.text as well, and arrays of statements', () => {
+    expect(redactAttribute('db.query.text', "SELECT 1 WHERE t = 'x'")).toBe('SELECT ? WHERE t = ?');
+    expect(redactAttribute('db.statement', ["SELECT 'a'", 'SELECT 2'])).toEqual(['SELECT ?', 'SELECT ?']);
+  });
+
+  it('leaves the literals of other attributes alone', () => {
+    expect(redactAttribute('app.note', "a = 'abc' and 5")).toBe("a = 'abc' and 5");
+  });
+
+  it('still runs the free-text rules on what remains', () => {
+    expect(sql('SELECT 1 /* Bearer abc123 */')).toBe('SELECT ? /* Bearer REDACTED */');
+  });
+
+  it.each([
+    ['quotes', "'".repeat(16 * 1024)],
+    ['unterminated strings', "x = 'a".repeat(3000)],
+    ['dollar tags', '$a$'.repeat(6000)],
+    ['digits and dots', '1.'.repeat(8 * 1024)],
+    ['double quotes', '"'.repeat(16 * 1024)],
+  ])('finishes in linear time on %s', (_name, text) => {
+    let best = Infinity;
+    for (let i = 0; i < 3; i++) {
+      const start = process.hrtime.bigint();
+      sql(text);
+      best = Math.min(best, Number(process.hrtime.bigint() - start) / 1e6);
+    }
+    expect(best).toBeLessThan(50);
+  });
+});
+
 describe('RedactingSpanExporter failure handling', () => {
   const makeInner = () => ({
     export: jest.fn((_spans: unknown, done: (r: { code: number }) => void) => done({ code: 0 })),

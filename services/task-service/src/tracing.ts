@@ -388,6 +388,70 @@ function isRedactedHeaderAttribute(key: string): boolean {
 const redactWholeValue = (value: unknown): unknown =>
   Array.isArray(value) ? value.map(() => REDACTED) : REDACTED;
 
+// A database statement is sanitized the way the OpenTelemetry database
+// conventions advise: every string literal and every numeric literal becomes
+// `?`. The statement keeps its shape (tables, columns, placeholders) and loses
+// every value, whatever the column is called (`SET reset_token = ? WHERE id = ?`).
+// This is a single left to right scan, so it is linear. It knows: '...' with ''
+// inside, E'...' with backslash escapes, $tag$...$tag$, and numbers (decimal,
+// exponent, hex). Placeholders (`$1`, `?`, `:name`, `@p1`, `%s`), identifiers
+// and "quoted" or `quoted` identifiers are kept. A literal that is not closed
+// runs to the end of the statement.
+const DB_STATEMENT_ATTRIBUTES = new Set(['db.statement', 'db.query.text']);
+const IDENTIFIER_CHAR = /[A-Za-z0-9_$]/;
+const DOLLAR_TAG = /^\$[A-Za-z_]*\$/;
+
+function endOfString(sql: string, open: number, backslashEscapes: boolean): number {
+  let i = open + 1;
+  while (i < sql.length) {
+    const ch = sql[i];
+    if (backslashEscapes && ch === '\\') {
+      i += 2;
+    } else if (ch === "'") {
+      if (sql[i + 1] !== "'") return i + 1;
+      i += 2;
+    } else {
+      i++;
+    }
+  }
+  return sql.length;
+}
+
+function sanitizeSql(sql: string): string {
+  let out = '';
+  let i = 0;
+  while (i < sql.length) {
+    const ch = sql[i];
+    const previous = i > 0 ? sql[i - 1] : '';
+    if (ch === "'") {
+      const escapeString =
+        (previous === 'E' || previous === 'e') && (i < 2 || !IDENTIFIER_CHAR.test(sql[i - 2]));
+      if (escapeString) out = out.slice(0, -1);
+      out += '?';
+      i = endOfString(sql, i, escapeString);
+    } else if (ch === '"' || ch === '`') {
+      const close = sql.indexOf(ch, i + 1);
+      const end = close === -1 ? sql.length : close + 1;
+      out += sql.slice(i, end);
+      i = end;
+    } else if (ch === '$' && !IDENTIFIER_CHAR.test(previous) && DOLLAR_TAG.test(sql.slice(i, i + 66))) {
+      const tag = DOLLAR_TAG.exec(sql.slice(i, i + 66))![0];
+      const close = sql.indexOf(tag, i + tag.length);
+      out += '?';
+      i = close === -1 ? sql.length : close + tag.length;
+    } else if (ch >= '0' && ch <= '9' && !IDENTIFIER_CHAR.test(previous)) {
+      let end = i + 1;
+      while (end < sql.length && /[A-Za-z0-9_.]/.test(sql[end])) end++;
+      out += '?';
+      i = end;
+    } else {
+      out += ch;
+      i++;
+    }
+  }
+  return out;
+}
+
 // URLs are redacted by their structure, not by credential names: every query
 // value is replaced and the names stay, so a secret under a name nobody listed
 // (`?accessToken=`, `?x=`) cannot get through. The userinfo and the fragment
@@ -442,6 +506,7 @@ function redactUrl(url: string): string {
 }
 
 function redactAttributeString(key: string, value: string): string {
+  if (DB_STATEMENT_ATTRIBUTES.has(key)) return redactText(sanitizeSql(value));
   if (QUERY_ATTRIBUTES.has(key)) {
     const lead = value.startsWith('?') ? '?' : '';
     return redactText(`${lead}${redactQueryString(value.slice(lead.length))}`);
