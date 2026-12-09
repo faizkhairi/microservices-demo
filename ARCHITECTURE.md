@@ -91,31 +91,38 @@ API_GATEWAY_URL=http://localhost:4000
 **Tech Stack:**
 - NestJS with Express
 - Proxy to downstream services (@nestjs/axios)
+- Circuit breaker (opossum) and Prometheus metrics (prom-client)
 
 **Features:**
 - Route-based service proxying
-  - `/auth/*` → Auth Service (4001)
-  - `/users/*` → User Service (4002)
-  - `/tasks/*` → Task Service (4003)
-  - `/notifications/*` → Notification Service (4004)
-- The Authorization header is forwarded as is; each downstream service validates it
-- Per-service circuit breaker (opossum), state at `/health/circuit`
+  - `/api/auth/*` → Auth Service (4001)
+  - `/api/users/*` → User Service (4002)
+  - `/api/tasks/*` → Task Service (4003)
+  - `/api/notifications/*` → Notification Service (4004)
+- The gateway does not authenticate. The Authorization header is forwarded as
+  is; each downstream service validates it. Hop-by-hop headers are not
+  forwarded.
+- Per-service circuit breaker (opossum), state at `/health/circuit`. It counts
+  only network errors, timeouts and 502/503/504 answers as failures; any other
+  status, 500 included, is relayed to the client and does not count. It opens
+  when at least half of the calls fail once 10 calls have been seen, answers
+  503 while open, and probes again after 30 seconds. Downstream calls are
+  cancelled after 4.5 seconds, just under the breaker's 5 second timeout.
 - CORS configuration
 - Health check endpoint (`/health`)
 
 **Routing Table:**
 ```typescript
 {
-  '/auth/*': 'http://auth-service:4001',
-  '/users/*': 'http://user-service:4002',
-  '/tasks/*': 'http://task-service:4003',
-  '/notifications/*': 'http://notification-service:4004'
+  '/api/auth/*': 'http://auth-service:4001',
+  '/api/users/*': 'http://user-service:4002',
+  '/api/tasks/*': 'http://task-service:4003',
+  '/api/notifications/*': 'http://notification-service:4004'
 }
 ```
 
 **Environment Variables:**
 ```env
-JWT_SECRET=your-secret-key
 AUTH_SERVICE_URL=http://auth-service:4001
 USER_SERVICE_URL=http://user-service:4002
 TASK_SERVICE_URL=http://task-service:4003
@@ -315,7 +322,7 @@ enum NotificationChannel {
 ```
 
 **API Endpoints:**
-- `POST /notifications/send` — Send notification (internal service-to-service only)
+- `POST /notifications/send`: Create a notification (requires a JWT; the queue worker signs a short-lived one with the shared secret)
 - `GET /notifications` — Get user's notifications (protected)
 - `PATCH /notifications/:id/read` — Mark as read (protected)
 - `DELETE /notifications/:id` — Delete notification (protected)
@@ -323,7 +330,6 @@ enum NotificationChannel {
 **Email Templates:**
 - `task-created.hbs` — Welcome email when user creates first task
 - `task-completed.hbs` — Congratulations email
-- `password-reset.hbs` — Password reset link
 
 **Environment Variables:**
 ```env
@@ -347,24 +353,25 @@ SMTP_PASS=
 - Axios (HTTP client for calling Notification Service)
 
 **Job Queues:**
-1. **`task.created`** — Send welcome notification when user creates first task
-2. **`task.completed`** — Send congratulations notification
-3. **`email.send`** — Generic email sending job
+1. **`task.created`**: Send a notification when a task is created
+2. **`task.completed`**: Send a congratulations notification
+
+Jobs run once: no `attempts` or `backoff` is set, so a job whose notification
+call fails is marked failed and not retried (see
+[ADR 002](./docs/adr/002-bullmq-alongside-kafka.md)).
 
 **Job Processor:**
 ```typescript
 @Processor('task')
-export class TaskProcessor {
-  @Process('task.created')
-  async handleTaskCreated(job: Job<{ userId: string; taskId: string }>) {
-    // Call Notification Service to send email
-    await axios.post('http://notification-service:4004/notifications/send', {
-      userId: job.data.userId,
-      type: 'INFO',
-      channel: 'EMAIL',
-      subject: 'New Task Created',
-      message: `Your task ${job.data.taskId} has been created!`
-    });
+export class TaskProcessor extends WorkerHost {
+  async process(job: Job) {
+    // task.created and task.completed both end in a call like this, with a
+    // short-lived JWT signed with JWT_SECRET in the Authorization header.
+    await axios.post(
+      `${process.env.NOTIFICATION_SERVICE_URL}/notifications/send`,
+      { userId: job.data.userId, type: 'INFO', channel: 'IN_APP', subject: 'New Task Created', message: '...' },
+      { headers: { Authorization: `Bearer ${signServiceToken()}` } },
+    );
   }
 }
 ```
@@ -374,6 +381,7 @@ export class TaskProcessor {
 REDIS_HOST=redis
 REDIS_PORT=6379
 NOTIFICATION_SERVICE_URL=http://notification-service:4004
+JWT_SECRET=your-secret-key
 ```
 
 ---
@@ -544,13 +552,14 @@ microservices-demo/
 │   ├── api-gateway/              # NestJS API Gateway
 │   │   ├── src/
 │   │   │   ├── app.module.ts
-│   │   │   ├── gateway/
-│   │   │   │   ├── gateway.controller.ts
-│   │   │   │   └── gateway.service.ts
-│   │   │   ├── auth/
-│   │   │   │   └── jwt-auth.guard.ts
-│   │   │   └── config/
-│   │   │       └── proxy.config.ts
+│   │   │   ├── main.ts
+│   │   │   ├── health/
+│   │   │   │   ├── health.controller.ts
+│   │   │   │   └── health.module.ts
+│   │   │   └── proxy/
+│   │   │       ├── circuit-breaker.service.ts
+│   │   │       ├── proxy.controller.ts
+│   │   │       └── proxy.module.ts
 │   │   ├── Dockerfile
 │   │   └── package.json
 │   │
@@ -646,7 +655,7 @@ microservices-demo/
 | **Email** | Nodemailer + Mailpit | SMTP-agnostic, Mailpit for dev testing (same as boilerplates) |
 | **UI** | Shadcn-vue + Tailwind | Consistent with boilerplates, production-ready components |
 | **State** | Pinia | Official Vue state management |
-| **Containerization** | Docker + Docker Compose | Multi-service orchestration, production-ready |
+| **Containerization** | Docker + Docker Compose | Multi-service orchestration |
 | **CI/CD** | GitHub Actions | Automated build validation |
 
 ---
@@ -677,11 +686,11 @@ microservices-demo/
 2. POST /tasks → API Gateway
    ↓
 3. API Gateway:
-   - Validates JWT token
-   - Extracts userId from token
+   - Forwards the Authorization header
    - Proxies → Task Service
    ↓
 4. Task Service:
+   - Validates the JWT and extracts userId from it
    - Creates task in task_db
    - Publishes "task.created" job to BullMQ
    - Returns task to frontend
@@ -702,10 +711,11 @@ microservices-demo/
 2. GET /users/:id → API Gateway (with JWT in Authorization header)
    ↓
 3. API Gateway:
-   - Validates JWT token
+   - Forwards the Authorization header
    - Proxies → User Service
    ↓
 4. User Service:
+   - Validates the JWT
    - Verifies ownership (JWT userId === params.id)
    - Queries user_db
    - Returns profile data
@@ -721,7 +731,7 @@ microservices-demo/
 - **JWT tokens** with 15-minute expiration
 - **Refresh tokens** stored in auth_db with 7-day expiration
 - **Bcrypt** password hashing (salt rounds: 10)
-- **Token validation** at API Gateway (all protected routes)
+- **Token validation** in each service that has protected routes, with the shared secret (the gateway does not validate tokens)
 
 ### Authorization
 - **Owner-only access** for user profiles and tasks (JWT userId check)
@@ -730,7 +740,7 @@ microservices-demo/
 ### Inter-Service Communication
 - **JWT propagation** from API Gateway to downstream services
 - Services validate JWT independently (shared secret)
-- **Service-to-service auth** via internal JWT tokens (future enhancement)
+- **Service-to-service auth:** the queue worker has no user token, so it signs a short-lived JWT with the shared secret for its calls to the notification service
 
 ### Rate Limiting
 - Not implemented at the gateway; a throttler would be the usual addition
@@ -777,15 +787,15 @@ docker compose up
 - Target: 80% code coverage
 
 ### Integration Tests
-- API endpoint tests with Supertest
-- Database integration with Testcontainers
+- Some specs boot a Nest app on an ephemeral port and call it over real HTTP with `node:http` (Supertest is not a dependency)
+- Not yet in the repository: database integration tests (for example with Testcontainers)
 
-### E2E Tests
-- Playwright tests for critical user flows:
+### E2E Tests (planned, not in the repository)
+- Browser tests for critical user flows, for example with Playwright:
   - User registration → login → create task → view dashboard
   - Task completion → notification received
 
-### Load Tests
+### Load Tests (planned, not in the repository)
 - k6 or Artillery for API Gateway performance testing
 - Target: 1000 RPS with <100ms p95 latency
 
@@ -794,9 +804,9 @@ docker compose up
 ## Monitoring & Observability
 
 ### Logging
-- **Structured logging** with Winston or Pino
+- **Logging** uses NestJS's built-in `Logger` in some services and `console` output in others. No logging library (such as Winston or Pino) and no structured JSON output is configured
 - **Correlation across services** by trace context (see [ADR 006](./docs/adr/006-opentelemetry-tracing.md)); no separate correlation-ID header is generated
-- **Log aggregation** with CloudWatch or ELK stack
+- **Log aggregation** is not set up; the services write to stdout, so any container log collector can pick them up
 
 ### Metrics
 - **Prometheus** scrapes the API Gateway `/metrics` endpoint; other services do not expose metrics yet
@@ -835,7 +845,7 @@ This demo showcases:
 - ✅ JWT authentication (stateless, secure)
 - ✅ Modern stack (Nuxt 4, NestJS, Prisma, PostgreSQL)
 - ✅ Docker orchestration (12-container local environment)
-- ✅ Production-ready patterns (error handling, logging, health checks)
+- ✅ Operational basics (error handling, health checks, Prometheus metrics)
 - ✅ CI/CD pipeline (GitHub Actions)
 
 **Comparison to production work:**
