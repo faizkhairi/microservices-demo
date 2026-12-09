@@ -15,7 +15,7 @@ Built by [Faiz Khairi](https://github.com/faizkhairi) to showcase scalable syste
 ```
 Frontend (Nuxt 4)
        ↓
-API Gateway (NestJS) — Routing, Auth, Rate Limiting, Circuit Breaker
+API Gateway (NestJS) — Routing, Circuit Breaker
        ↓
     ┌──┴──┬──────┬──────────┬──────────┬──────────┐
     ↓     ↓      ↓          ↓          ↓          ↓
@@ -31,7 +31,7 @@ API Gateway (NestJS) — Routing, Auth, Rate Limiting, Circuit Breaker
 
 | Service | Port | Responsibility |
 |---------|------|----------------|
-| **API Gateway** | 4000 | Entry point, JWT validation, rate limiting, circuit breaker |
+| **API Gateway** | 4000 | Entry point, request proxying, per-service circuit breaker |
 | **Auth Service** | 4001 | JWT authentication, refresh tokens, bcrypt password hashing |
 | **User Service** | 4002 | User profiles with Redis cache-aside (60s TTL) |
 | **Task Service** | 4003 | Task CRUD + BullMQ queue + Kafka event publishing |
@@ -204,7 +204,7 @@ npm run test:e2e
 
 ### Microservices Architecture
 - ✅ **Database per service** — Each service owns its data (no shared DB)
-- ✅ **API Gateway pattern** — Centralized routing, auth, rate limiting, circuit breaking
+- ✅ **API Gateway pattern** — Centralized routing and circuit breaking
 - ✅ **Service decomposition** — Clear domain boundaries (auth, users, tasks, notifications, search)
 
 ### Message-Driven Architecture
@@ -225,7 +225,6 @@ npm run test:e2e
 - ✅ **JWT authentication** — Stateless auth with 15-minute access tokens
 - ✅ **Refresh tokens** — 7-day expiration for secure re-authentication
 - ✅ **Bcrypt password hashing** — Industry-standard (salt rounds: 10)
-- ✅ **Rate limiting** — 100 req/min per IP at API Gateway
 - ✅ **Owner-only access** — Users can only access their own data
 
 ### Observability
@@ -303,7 +302,7 @@ helm install microservices-demo helm/microservices-demo/ -n microservices-demo -
 ```
 1. User creates task (frontend)
    ↓
-2. POST /tasks → API Gateway (validates JWT)
+2. POST /tasks → API Gateway (forwards the Authorization header; the Task Service validates it)
    ↓
 3. API Gateway → Task Service
    ↓
@@ -360,7 +359,7 @@ Try it locally with `examples/websocket-client.html`.
 ✅ **Observability** — Prometheus metrics + Grafana dashboards
 ✅ **Modern stack mastery** — Nuxt 4, NestJS, Prisma, PostgreSQL, Redis, Kafka, Elasticsearch
 ✅ **DevOps capabilities** — Docker Compose, Kubernetes manifests, Helm chart
-✅ **Enterprise patterns** — JWT auth, rate limiting, structured logging
+✅ **Enterprise patterns** — JWT auth, circuit breaking, structured logging
 ✅ **Scalability** — Each service can scale independently, HPA-driven autoscaling
 
 ---

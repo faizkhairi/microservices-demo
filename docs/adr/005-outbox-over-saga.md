@@ -44,13 +44,23 @@ Delivery is at-least-once, so consumers must be idempotent:
 - Consumers see duplicates and must handle them. An upsert is safe against a
   duplicate but is not safe against events arriving out of order for the same
   task; this decision does not add ordering guarantees across retries.
-- A row that keeps failing is retried in place, so it can delay later rows in
-  its batch until its attempts are used up.
 - The outbox table grows and needs a clean-up policy for sent rows.
 - The behaviour that depends on a real database (row claiming under
   concurrent relays, rollback of the business write together with the outbox
   row) needs an integration test against PostgreSQL; unit tests with mocked
   clients cannot demonstrate it.
+
+## Known limitations
+
+- **Poison row.** A row that keeps failing is retried in place, so it delays
+  the later rows of its batch until its attempts are used up. The usual
+  remedy is a dead-letter step: after the maximum number of attempts, mark
+  the row as failed and stop selecting it, so it no longer blocks the rows
+  behind it and stays available for inspection and manual replay.
+- **Out-of-order events.** Search upserts handle a duplicate event but not an
+  older event arriving after a newer one for the same task, which would
+  overwrite newer data. The usual remedy is a version or `updatedAt` guard on
+  the upsert, so an event older than the stored document is ignored.
 
 ## Alternatives
 

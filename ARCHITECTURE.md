@@ -10,7 +10,7 @@
 ## Executive Summary
 
 A **7-service microservices architecture** showcasing:
-- **API Gateway pattern** — Single entry point with routing, rate limiting, authentication
+- **API Gateway pattern** — Single entry point with routing and circuit breaking
 - **Service decomposition** — Domain-driven design with clear service boundaries
 - **Database per service** — Each service owns its data (PostgreSQL per service)
 - **Message-driven architecture** — Async processing with BullMQ + Redis
@@ -32,7 +32,7 @@ A **7-service microservices architecture** showcasing:
                              ▼
 ┌─────────────────────────────────────────────────────────────────┐
 │                     API GATEWAY (NestJS)                         │
-│                Port 4000 - Routing, Auth, Rate Limiting          │
+│                Port 4000 - Routing, Circuit Breaker              │
 └──┬──────────┬──────────┬──────────┬──────────┬──────────────────┘
    │          │          │          │          │
    │ HTTP     │ HTTP     │ HTTP     │ HTTP     │ HTTP
@@ -90,9 +90,7 @@ API_GATEWAY_URL=http://localhost:4000
 
 **Tech Stack:**
 - NestJS with Express
-- JWT authentication middleware
-- Rate limiting (@nestjs/throttler)
-- Proxy to downstream services (http-proxy-middleware)
+- Proxy to downstream services (@nestjs/axios)
 
 **Features:**
 - Route-based service proxying
@@ -100,9 +98,8 @@ API_GATEWAY_URL=http://localhost:4000
   - `/users/*` → User Service (4002)
   - `/tasks/*` → Task Service (4003)
   - `/notifications/*` → Notification Service (4004)
-- JWT token validation (verify token before proxying)
-- Rate limiting (100 req/min per IP)
-- Request logging with correlation IDs
+- The Authorization header is forwarded as is; each downstream service validates it
+- Per-service circuit breaker (opossum), state at `/health/circuit`
 - CORS configuration
 - Health check endpoint (`/health`)
 
@@ -736,8 +733,8 @@ microservices-demo/
 - **Service-to-service auth** via internal JWT tokens (future enhancement)
 
 ### Rate Limiting
-- **100 requests/minute** per IP at API Gateway
-- Prevents brute-force attacks on login endpoint
+- Not implemented at the gateway; a throttler would be the usual addition
+- Brute-force protection on the login endpoint would need it
 
 ### CORS
 - Frontend origin whitelisted at API Gateway
@@ -833,7 +830,7 @@ docker compose up
 This demo showcases:
 - ✅ Microservices architecture (7 services, clear boundaries)
 - ✅ Database per service pattern (4 PostgreSQL instances)
-- ✅ API Gateway pattern (centralized routing, auth, rate limiting)
+- ✅ API Gateway pattern (centralized routing, circuit breaking)
 - ✅ Message-driven architecture (BullMQ + Redis)
 - ✅ JWT authentication (stateless, secure)
 - ✅ Modern stack (Nuxt 4, NestJS, Prisma, PostgreSQL)
@@ -858,7 +855,7 @@ This demo showcases:
 | **Phase 4** | Task Service (CRUD + BullMQ integration) | 2 hours |
 | **Phase 5** | Notification Service (email + Nodemailer) | 1.5 hours |
 | **Phase 6** | Queue Worker (BullMQ processors) | 1 hour |
-| **Phase 7** | API Gateway (routing + rate limiting) | 2 hours |
+| **Phase 7** | API Gateway (routing + circuit breaking) | 2 hours |
 | **Phase 8** | Frontend (Nuxt 4 + Shadcn-vue + auth flow) | 3 hours |
 | **Phase 9** | Integration testing + documentation | 1.5 hours |
 | **Phase 10** | GitHub Actions CI + README + deployment guide | 1 hour |
