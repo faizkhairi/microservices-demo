@@ -61,17 +61,15 @@ function forwardableHeaders(headers: Record<string, string>): Record<string, str
 const BODYLESS_METHODS: ReadonlySet<string> = new Set(['GET', 'HEAD', 'OPTIONS', 'TRACE']);
 
 /**
- * The body to forward, or undefined when the request had none. Nest's body
- * parser leaves `{}` for a request without a body, and sending that would add
- * a JSON body and content-type to a GET. A body counts as present when the
- * client announced one with content-length > 0 or transfer-encoding, the same
- * test the body parser itself uses.
+ * The body to forward, or undefined when the request had none. The raw body
+ * middleware leaves a Buffer of the exact bytes only for a request that sent
+ * a body, so a body is present iff `req.body` is a non-empty Buffer. Anything
+ * else (undefined, or a stray parsed `{}`) must not become a JSON body on, say,
+ * a GET.
  */
-function forwardableBody(req: Request): unknown {
+function forwardableBody(req: Request): Buffer | undefined {
   if (BODYLESS_METHODS.has(req.method.toUpperCase())) return undefined;
-  const hasBody =
-    Number(req.headers['content-length']) > 0 || req.headers['transfer-encoding'] !== undefined;
-  return hasBody ? req.body : undefined;
+  return Buffer.isBuffer(req.body) && req.body.length > 0 ? req.body : undefined;
 }
 
 interface Target {

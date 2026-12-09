@@ -45,7 +45,7 @@ async function startHarness(
   process.env.TASK_SERVICE_URL = `http://127.0.0.1:${(downstream.address() as AddressInfo).port}`;
 
   const moduleRef = await Test.createTestingModule({ imports: [ProxyModule] }).compile();
-  const app: INestApplication = moduleRef.createNestApplication();
+  const app: INestApplication = moduleRef.createNestApplication({ bodyParser: false });
   await app.listen(0);
   const gatewayPort = (app.getHttpServer().address() as AddressInfo).port;
 

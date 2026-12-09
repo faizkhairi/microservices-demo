@@ -145,7 +145,7 @@ describe('ProxyController circuit breaking', () => {
       request.mockReturnValue(reply(200));
 
       await controller.proxyTasks(
-        makeReq('/api/tasks/a', method, 'a', { ...json, 'content-length': '2' }, {}),
+        makeReq('/api/tasks/a', method, 'a', { ...json, 'content-length': '2' }, Buffer.from('{}')),
         makeRes() as unknown as Response,
       );
 
@@ -167,7 +167,7 @@ describe('ProxyController circuit breaking', () => {
       request.mockReturnValue(reply(200));
 
       await controller.proxyTasks(
-        makeReq('/api/tasks', 'POST', undefined, { ...json, 'content-length': '0' }, {}),
+        makeReq('/api/tasks', 'POST', undefined, { ...json, 'content-length': '0' }, Buffer.alloc(0)),
         makeRes() as unknown as Response,
       );
 
@@ -181,11 +181,11 @@ describe('ProxyController circuit breaking', () => {
       request.mockReturnValue(reply(200));
 
       await controller.proxyTasks(
-        makeReq('/api/tasks', 'POST', undefined, { ...json, ...extra }, { title: 'x' }),
+        makeReq('/api/tasks', 'POST', undefined, { ...json, ...extra }, Buffer.from('{"title":"x"}')),
         makeRes() as unknown as Response,
       );
 
-      expect(request.mock.calls[0][0].data).toEqual({ title: 'x' });
+      expect(request.mock.calls[0][0].data).toEqual(Buffer.from('{"title":"x"}'));
     });
   });
 

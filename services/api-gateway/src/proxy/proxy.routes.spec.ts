@@ -36,7 +36,7 @@ describe('ProxyController routes over real HTTP', () => {
       .overrideProvider(HttpService)
       .useValue({ request })
       .compile();
-    app = moduleRef.createNestApplication();
+    app = moduleRef.createNestApplication({ bodyParser: false });
     await app.listen(0);
     port = (app.getHttpServer().address() as AddressInfo).port;
   });
@@ -295,7 +295,7 @@ describe('ProxyController breaker over real HTTP', () => {
       .overrideProvider(HttpService)
       .useValue({ request })
       .compile();
-    app = moduleRef.createNestApplication();
+    app = moduleRef.createNestApplication({ bodyParser: false });
     await app.listen(0);
     port = (app.getHttpServer().address() as AddressInfo).port;
   });
@@ -353,6 +353,7 @@ interface Recorded {
   url: string;
   headers: http.IncomingHttpHeaders;
   body: string;
+  raw: Buffer;
 }
 
 /**
@@ -380,6 +381,7 @@ describe('ProxyController against a recording downstream', () => {
           url: req.url ?? '',
           headers: req.headers,
           body: Buffer.concat(chunks).toString(),
+          raw: Buffer.concat(chunks),
         });
         if (req.url?.endsWith('/unavailable')) {
           res.writeHead(503, { 'content-type': 'application/json', 'retry-after': '30' });
@@ -401,7 +403,7 @@ describe('ProxyController against a recording downstream', () => {
     process.env.TASK_SERVICE_URL = `http://127.0.0.1:${(downstream.address() as AddressInfo).port}`;
 
     const moduleRef = await Test.createTestingModule({ imports: [ProxyModule] }).compile();
-    app = moduleRef.createNestApplication();
+    app = moduleRef.createNestApplication({ bodyParser: false });
     app.use((req: http.IncomingMessage, _res: unknown, next: () => void) => {
       seenByGateway.push(req.headers);
       next();
@@ -425,7 +427,7 @@ describe('ProxyController against a recording downstream', () => {
   function send(
     method: string,
     path: string,
-    options: { headers?: http.OutgoingHttpHeaders; chunks?: string[] } = {},
+    options: { headers?: http.OutgoingHttpHeaders; chunks?: (string | Buffer)[] } = {},
   ): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: string }> {
     return new Promise((resolve, reject) => {
       const req = http.request(
@@ -485,6 +487,74 @@ describe('ProxyController against a recording downstream', () => {
       expect(recorded[0].method).toBe('POST');
       expect(recorded[0].headers['content-type']).toContain('application/json');
       expect(JSON.parse(recorded[0].body)).toEqual({ title: 'a task', tags: ['x', 'y'] });
+    });
+
+    describe('bodies the default parsers would mangle', () => {
+      const post = (contentType: string, payload: Buffer) =>
+        send('POST', '/api/tasks/upload', {
+          headers: { 'content-type': contentType, 'content-length': payload.length },
+          chunks: [payload],
+        });
+
+      it.each([
+        ['text/plain; charset=utf-8', Buffer.from('plain text\nsecond line')],
+        ['application/xml', Buffer.from('<task id="1"><title>a &amp; b</title></task>')],
+        // Bytes that are not valid UTF-8: any decode and re-encode would change them.
+        ['application/octet-stream', Buffer.from([0xff, 0xfe, 0x00, 0x80, 0xc3, 0x28, 0x0d, 0x0a])],
+        ['application/x-www-form-urlencoded', Buffer.from('a=1&a=2&b=x%20y&c=')],
+      ])('forwards a %s body byte for byte with its content-type', async (type, payload) => {
+        await post(type, payload);
+
+        expect(recorded[0].raw.equals(payload)).toBe(true);
+        expect(recorded[0].headers['content-type']).toBe(type);
+      });
+
+      it('forwards a multipart body byte for byte with its boundary', async () => {
+        const boundary = '----gatewayBoundary7MA4YWxk';
+        const payload = Buffer.concat([
+          Buffer.from(
+            `--${boundary}\r\nContent-Disposition: form-data; name="title"\r\n\r\nhello\r\n` +
+              `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="a.bin"\r\n` +
+              `Content-Type: application/octet-stream\r\n\r\n`,
+          ),
+          Buffer.from([0x00, 0xff, 0xfe, 0x80]),
+          Buffer.from(`\r\n--${boundary}--\r\n`),
+        ]);
+        const type = `multipart/form-data; boundary=${boundary}`;
+
+        await post(type, payload);
+
+        expect(recorded[0].raw.equals(payload)).toBe(true);
+        expect(recorded[0].headers['content-type']).toBe(type);
+      });
+
+      it('answers 413 for a body announced over the limit and does not forward it', async () => {
+        const payload = Buffer.alloc(1024 * 1024 + 1, 0x61);
+
+        const res = await post('application/octet-stream', payload);
+
+        expect(res.status).toBe(413);
+        expect(recorded).toHaveLength(0);
+      });
+
+      it('answers 413 for a chunked body that grows past the limit', async () => {
+        const res = await send('POST', '/api/tasks/upload', {
+          headers: { 'content-type': 'application/octet-stream', 'transfer-encoding': 'chunked' },
+          chunks: [Buffer.alloc(600_000, 0x61), Buffer.alloc(600_000, 0x61)],
+        });
+
+        expect(res.status).toBe(413);
+        expect(recorded).toHaveLength(0);
+      });
+
+      it('still forwards a body just under the limit', async () => {
+        const payload = Buffer.alloc(1024 * 1024, 0x61);
+
+        const res = await post('application/octet-stream', payload);
+
+        expect(res.status).toBe(200);
+        expect(recorded[0].raw.equals(payload)).toBe(true);
+      });
     });
 
     it('still delivers a DELETE body that was sent', async () => {
