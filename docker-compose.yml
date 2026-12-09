@@ -328,8 +328,9 @@ services:
     environment:
       COLLECTOR_OTLP_ENABLED: "true"
     ports:
-      - "16686:16686"  # Jaeger UI
-      - "4318:4318"    # OTLP over HTTP
+      # Loopback only: the UI has no auth. Services send traces to
+      # http://jaeger:4318 over the compose network, so 4318 is not published.
+      - "127.0.0.1:16686:16686"  # Jaeger UI
 
   prometheus:
     image: prom/prometheus:latest
