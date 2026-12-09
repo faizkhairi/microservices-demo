@@ -1,4 +1,6 @@
 import { EventEmitter } from 'events';
+import { existsSync, readFileSync } from 'fs';
+import { join } from 'path';
 import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { SpanStatusCode } from '@opentelemetry/api';
 import { resources, tracing } from '@opentelemetry/sdk-node';
@@ -30,9 +32,55 @@ const { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor } = traci
 // that rescans from every position.
 const TIMING_BUDGET_MS = 250;
 
+// The absolute budget alone passes a quadratic scan whose constant is small (a
+// few tens of milliseconds at 32 KB), so the specs also compare the time of an
+// input with the time of the same input cut to a quarter of its length. Linear
+// work takes about four times as long; quadratic work takes about sixteen times.
+// Best of several runs, and a few milliseconds of slack, keep a garbage
+// collection pause from failing a linear scan.
+const GROWTH_LIMIT = 8;
+const GROWTH_SLACK_MS = 3;
+const TIMING_RUNS = 5;
+
+const timeOnce = (run: (text: string) => unknown, text: string) => {
+  const start = process.hrtime.bigint();
+  run(text);
+  return Number(process.hrtime.bigint() - start) / 1e6;
+};
+const bestOf = (run: (text: string) => unknown, text: string) =>
+  Math.min(...Array.from({ length: TIMING_RUNS }, () => timeOnce(run, text)));
+
+const expectLinear = (run: (text: string) => unknown, text: string) => {
+  const quarter = text.slice(0, Math.floor(text.length / 4));
+  run(quarter);
+  const small = bestOf(run, quarter);
+  const large = bestOf(run, text);
+  expect(large).toBeLessThan(TIMING_BUDGET_MS);
+  expect(large).toBeLessThan(GROWTH_LIMIT * small + GROWTH_SLACK_MS);
+};
+
 // The pattern layer: the older describes below test its rules on URL-shaped
 // input, which redactText would first redact structurally.
 const redactText = redactPatterns;
+
+describe('the timing check', () => {
+  const text = 'a b '.repeat(MAX_TEXT_LENGTH / 4);
+
+  it('passes work that grows with the length of the text', () => {
+    expect(() => expectLinear((input) => input.split(' ').length, text)).not.toThrow();
+  });
+
+  // About 70 ms at 32 KB: well inside TIMING_BUDGET_MS, so only the growth
+  // comparison can tell it from linear work.
+  it('fails a quadratic scan with a small constant', () => {
+    const quadratic = (input: string) => {
+      let sum = 0;
+      for (let i = 0; i < input.length; i++) for (let j = 0; j < i; j += 8) sum += j & 1;
+      return sum;
+    };
+    expect(() => expectLinear(quadratic, text)).toThrow();
+  });
+});
 
 describe('startTracing', () => {
   it('is a no-op when OTEL_EXPORTER_OTLP_ENDPOINT is unset', () => {
@@ -513,8 +561,11 @@ describe('redactText over-redaction', () => {
 });
 
 describe('redactText input cap', () => {
-  it('pins the cap at 32 KB', () => {
-    expect(MAX_TEXT_LENGTH).toBe(32 * 1024);
+  it('keeps 32 KB of text whole and marks text one character longer', () => {
+    const exact = 'a '.repeat(16 * 1024);
+    expect(exact).toHaveLength(32 * 1024);
+    expect(redactFull(exact)).toBe(exact);
+    expect(redactFull(`${exact}a`)).toBe(`${exact}${TRUNCATION_MARKER}`);
   });
 
   it('keeps text up to the cap as it is', () => {
@@ -526,9 +577,77 @@ describe('redactText input cap', () => {
     const out = redactFull(`token=abc123 ${'x'.repeat(MAX_TEXT_LENGTH * 3)}`);
     expect(out.startsWith('token=REDACTED x')).toBe(true);
     expect(out.endsWith(TRUNCATION_MARKER)).toBe(true);
-    // The cap comes first: `abc123` (6 characters) became REDACTED (8) after it.
-    expect(out.length).toBe(MAX_TEXT_LENGTH + TRUNCATION_MARKER.length + 2);
+    expect(out.length).toBeLessThanOrEqual(MAX_TEXT_LENGTH + TRUNCATION_MARKER.length + 2);
     expect(out).not.toContain('abc123');
+  });
+
+  describe('a secret that straddles the cut', () => {
+    // `keep` characters of the token stay before the cut, the rest is cut off.
+    // The filler ends in a space, so the token starts a word.
+    const straddling = (token: string, keep: number) => {
+      const room = MAX_TEXT_LENGTH - keep;
+      return `${' '.repeat(room % 2)}${'a '.repeat(Math.floor(room / 2))}${token} tail text`;
+    };
+    const GH = 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8';
+
+    it.each([
+      ['userinfo', 'https://user:hunter2secret@host.example/path', 26, 'hunter2'],
+      ['JWT', 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJl', 40, 'eyJzdWIi'],
+      ['GitHub token', `ghp_${GH}`, 12, 'ghp_A1b2'],
+      ['Basic value', 'Basic dXNlcjpwYXNzd29yZA==', 11, 'dXNl'],
+      ['Bearer value', 'Bearer abcdefghijklmnop', 11, 'abcd'],
+      ['named value', 'password=hunter2secret', 14, 'hunt'],
+    ])('does not leave the start of a %s', (_name, token, keep, fragment) => {
+      const text = straddling(token, keep);
+      // The cut really falls inside the token.
+      expect(text.slice(MAX_TEXT_LENGTH - keep, MAX_TEXT_LENGTH + 2)).toBe(token.slice(0, keep + 2));
+      const out = redactFull(text);
+      expect(out).not.toContain(fragment);
+      expect(out.endsWith(TRUNCATION_MARKER)).toBe(true);
+      expect(out.length).toBeLessThanOrEqual(MAX_TEXT_LENGTH + TRUNCATION_MARKER.length + 16);
+    });
+
+    it('keeps a token that ends exactly at the cut, scrubbed', () => {
+      const out = redactFull(`${'a '.repeat((MAX_TEXT_LENGTH - 20) / 2)}token=hunter2secret more`);
+      expect(out).toContain('token=REDACTED');
+      expect(out).not.toContain('hunter2');
+    });
+
+    it('drops back at most a bounded stretch when the text has no break at all', () => {
+      const out = redactFull('x'.repeat(MAX_TEXT_LENGTH * 2));
+      expect(out.endsWith(TRUNCATION_MARKER)).toBe(true);
+      expect(out.length).toBeGreaterThan(MAX_TEXT_LENGTH - 4096);
+      expect(out.length).toBeLessThan(MAX_TEXT_LENGTH);
+    });
+  });
+
+  describe('cutting twice', () => {
+    const occurrences = (text: string) => text.split(TRUNCATION_MARKER).length - 1;
+
+    it('gives the same text, with one marker', () => {
+      const once = redactFull(`a b ${'c d '.repeat(MAX_TEXT_LENGTH)}`);
+      expect(redactFull(once)).toBe(once);
+      expect(occurrences(once)).toBe(1);
+    });
+
+    it('does not cut into a marker that an earlier cut left', () => {
+      const text = `${'a '.repeat(MAX_TEXT_LENGTH / 2 - 3)}${TRUNCATION_MARKER}`;
+      expect(text.length).toBeGreaterThan(MAX_TEXT_LENGTH);
+      expect(redactFull(text)).toBe(text);
+    });
+
+    it('keeps one whole marker when a statement shrinks a little after the cut', () => {
+      const span = {
+        name: 'n',
+        // Each `E'a'` becomes `?`, so the cut text ends nine characters short of the cap.
+        attributes: { 'db.statement': `SELECT ${"E'a' ".repeat(3)}${'x '.repeat(MAX_TEXT_LENGTH)}` },
+      };
+      redactSpan(span as never);
+      const out = String(span.attributes['db.statement']);
+      expect(out.endsWith(TRUNCATION_MARKER)).toBe(true);
+      expect(occurrences(out)).toBe(1);
+      expect(out).not.toMatch(/\[TRUNCATE(?!D\])/);
+    });
   });
 
   it('caps statements, URL attributes and the pattern layer too', () => {
@@ -544,9 +663,9 @@ describe('redactText input cap', () => {
       expect(out.length).toBeLessThanOrEqual(MAX_TEXT_LENGTH + TRUNCATION_MARKER.length);
       expect(out.endsWith(TRUNCATION_MARKER)).toBe(true);
     }
-    expect(redactPatterns('z'.repeat(MAX_TEXT_LENGTH * 2)).length).toBe(
-      MAX_TEXT_LENGTH + TRUNCATION_MARKER.length,
-    );
+    const cut = redactPatterns('z'.repeat(MAX_TEXT_LENGTH * 2));
+    expect(cut.endsWith(TRUNCATION_MARKER)).toBe(true);
+    expect(cut.length).toBeLessThanOrEqual(MAX_TEXT_LENGTH + TRUNCATION_MARKER.length);
   });
 
   it('finishes quickly on a statement and a text of a megabyte', () => {
@@ -587,6 +706,7 @@ describe('redactText with known secret shapes', () => {
     '-----BEGIN RSA PRIVATE KEY-----\nMIIEvQIBADANBg\n-----END RSA PRIVATE KEY-----',
     '-----BEGIN EC PRIVATE KEY-----\\nMIIEvQ\\n-----END EC PRIVATE KEY-----',
     '-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXk\n-----END OPENSSH PRIVATE KEY-----',
+    '-----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: GnuPG v2\n\nlQOYBF8abc\n=x1yz\n-----END PGP PRIVATE KEY BLOCK-----',
   ])('redacts the PEM block %#', (pem) => {
     expect(redactFull(`failed to load ${pem} (bad)`)).toBe('failed to load REDACTED (bad)');
   });
@@ -595,9 +715,36 @@ describe('redactText with known secret shapes', () => {
     expect(redactFull('x -----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBg and more')).toBe('x REDACTED');
   });
 
+  it.each([
+    '"token"::text = $1',
+    'WHERE "password"::varchar IS NULL',
+    'SELECT secret::text, api_key::bytea FROM t',
+    'authorization::text',
+  ])('does not read a :: cast as a name: value pair in %s', (text) => {
+    expect(redactFull(text)).toBe(text);
+    const span = { name: 'n', attributes: { 'db.statement': `SELECT 1 FROM t WHERE ${text}` } };
+    redactSpan(span as never);
+    expect(span.attributes['db.statement']).toBe(`SELECT ? FROM t WHERE ${text}`);
+  });
+
+  it.each([
+    ['token: abc123', 'token: REDACTED'],
+    ['{"token": "abc123"}', '{"token": "REDACTED"}'],
+    ['x "token" : abc123', 'x "token" : REDACTED'],
+    ['authorization: abc123', 'authorization: REDACTED'],
+  ])('still redacts a single colon in %s', (text, expected) => {
+    expect(redactFull(text)).toBe(expected);
+  });
+
   it('keeps a public key and a certificate', () => {
     const text = '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----';
     expect(redactFull(text)).toBe(text);
+    const pgpPublic = '-----BEGIN PGP PUBLIC KEY BLOCK-----\nmQENBF8\n-----END PGP PUBLIC KEY BLOCK-----';
+    expect(redactFull(pgpPublic)).toBe(pgpPublic);
+  });
+
+  it('redacts a PGP private key block that is never closed through the end of the text', () => {
+    expect(redactFull('x -----BEGIN PGP PRIVATE KEY BLOCK-----\nlQOYBF8abc')).toBe('x REDACTED');
   });
 
   it.each([
@@ -621,13 +768,7 @@ describe('redactText with known secret shapes', () => {
     ['PEM headers with ends missing', '-----BEGIN PRIVATE KEY-----\n'.repeat(600)],
     ['dashes', '-'.repeat(16 * 1024)],
   ])('finishes in linear time on %s', (_name, text) => {
-    let best = Infinity;
-    for (let i = 0; i < 3; i++) {
-      const start = process.hrtime.bigint();
-      redactFull(text);
-      best = Math.min(best, Number(process.hrtime.bigint() - start) / 1e6);
-    }
-    expect(best).toBeLessThan(TIMING_BUDGET_MS);
+    expectLinear(redactFull, text);
   });
 });
 
@@ -688,6 +829,31 @@ describe('redactText with URLs inside free text', () => {
     });
   });
 
+  describe('a path with a query after a colon, a comma or a pipe, or with commas and parentheses', () => {
+    it.each([
+      ['GET:/x?a=1 failed', 'GET:/x?a=REDACTED failed'],
+      ['url:/x?a=1&b=2', 'url:/x?a=REDACTED&b=REDACTED'],
+      ['paths a,/x?a=1 end', 'paths a,/x?a=REDACTED end'],
+      ['x|/x?a=1 end', 'x|/x?a=REDACTED end'],
+      ['see /files/a,b(1)/x?a=1 now', 'see /files/a,b(1)/x?a=REDACTED now'],
+      ['(/files/(v2)/x?a=1)', '(/files/(v2)/x?a=REDACTED)'],
+      ['GET /list?page=2&q=abc,def', 'GET /list?page=2&q=REDACTED'],
+    ])('redacts the query in %s', (text, expected) => {
+      const out = redactFull(text);
+      expect(out).toBe(expected);
+      expect(redactFull(out)).toBe(out);
+    });
+
+    it.each([
+      'ratio a:/b? ok',
+      'note:/x ok',
+      'a,/b is a path',
+      `see /${'a'.repeat(600)}?a=1`,
+    ])('leaves %s alone', (text) => {
+      expect(redactFull(text)).toBe(text);
+    });
+  });
+
   it('keeps the allowlisted paging values inside a URL in free text', () => {
     expect(redactFull('GET /list?page=2&limit=10&q=abc failed')).toBe(
       'GET /list?page=2&limit=10&q=REDACTED failed',
@@ -716,13 +882,7 @@ describe('redactText with URLs inside free text', () => {
     ['one very long query', 'http://h/x?' + 'a=1&'.repeat(4000)],
     ['paths with a question mark repeated', '/a?'.repeat(5500)],
   ])('finishes in linear time on %s', (_name, text) => {
-    let best = Infinity;
-    for (let i = 0; i < 3; i++) {
-      const start = process.hrtime.bigint();
-      redactFull(text);
-      best = Math.min(best, Number(process.hrtime.bigint() - start) / 1e6);
-    }
-    expect(best).toBeLessThan(TIMING_BUDGET_MS);
+    expectLinear(redactFull, text);
   });
 });
 
@@ -1067,7 +1227,6 @@ describe('redactText on adversarial input', () => {
   // About 16 KB each. A pattern that rescans from every start position takes
   // 200 ms or more on these; a linear one takes about a millisecond.
   const SIZE = MAX_TEXT_LENGTH;
-  const BUDGET_MS = TIMING_BUDGET_MS;
 
   const inputs: Record<string, string> = {
     'JWT header repeated': '/' + 'eyJ'.repeat(Math.ceil(SIZE / 3)),
@@ -1109,20 +1268,9 @@ describe('redactText on adversarial input', () => {
     'prefixed Authorization repeated': '&x-authorizatio'.repeat(Math.ceil(SIZE / 15)),
   };
 
-  // Best of three, so one garbage collection pause cannot fail the test.
-  const bestOfThree = (text: string) => {
-    let best = Infinity;
-    for (let i = 0; i < 3; i++) {
-      const start = process.hrtime.bigint();
-      redactFull(text);
-      best = Math.min(best, Number(process.hrtime.bigint() - start) / 1e6);
-    }
-    return best;
-  };
-
   it.each(Object.keys(inputs))('finishes in linear time on %s', (name) => {
     expect(inputs[name].length).toBeGreaterThanOrEqual(SIZE);
-    expect(bestOfThree(inputs[name])).toBeLessThan(BUDGET_MS);
+    expectLinear(redactFull, inputs[name]);
   });
 });
 
@@ -1184,7 +1332,7 @@ describe('redactSpan URL attributes', () => {
     ['http.target', '/x?accessToken=abc&n=2', '/x?accessToken=REDACTED&n=REDACTED'],
     ['url.original', '/x?csrf_token=abc&q=a%20b', '/x?csrf_token=REDACTED&q=REDACTED'],
     ['url.full', 'https://h/x?a=1;b=2', 'https://h/x?a=REDACTED;b=REDACTED'],
-    ['url.full', 'https://h/x?flag&a=1&empty=', 'https://h/x?REDACTED&a=REDACTED&empty=REDACTED'],
+    ['url.full', 'https://h/x?flag&a=1&empty=', 'https://h/x?REDACTED&a=REDACTED&REDACTED'],
     ['url.full', 'https://h/x?next=%2Fy%3Ftoken%3Dabc', 'https://h/x?next=REDACTED'],
     ['url.full', 'https://h/x?a=b=c', 'https://h/x?a=REDACTED'],
   ])('redacts every query value of %s (%s)', (key, value, expected) => {
@@ -1217,6 +1365,33 @@ describe('redactSpan URL attributes', () => {
     expect(redactAttribute('url.full', value)).toBe(expected);
   });
 
+  // The userinfo ends at the last @ before the first slash after the scheme, so a
+  // `?` or `#` inside a password does not end it early.
+  it.each([
+    ['https://u:p#x@h/y', 'https://REDACTED:REDACTED@h/y'],
+    ['postgres://app:pa?ss@db/x', 'postgres://REDACTED:REDACTED@db/x'],
+    ['//u:p@h/x', '//REDACTED:REDACTED@h/x'],
+    ['//tok@h/x?a=1', '//REDACTED@h/x?a=REDACTED'],
+    ['https://tok#x@h/y', 'https://REDACTED@h/y'],
+    ['https://u:p?a=b#c@h/y?q=1', 'https://REDACTED:REDACTED@h/y?q=REDACTED'],
+  ])('finds the userinfo before a ? or # in %s', (value, expected) => {
+    expect(redactAttribute('url.full', value)).toBe(expected);
+  });
+
+  it('does not take an @ after the first slash for userinfo in the URL rule', () => {
+    expect(redactAttribute('url.path', '/a/@scope/pkg')).toBe('/a/@scope/pkg');
+    expect(redactAttribute('url.full', 'https://h/a/b?a=1')).toBe('https://h/a/b?a=REDACTED');
+  });
+
+  it.each([
+    'file:///app/node_modules/@nestjs/core/x.js',
+    'file://host/a/@scope/pkg/x.js',
+    'FILE:///srv/@a/b.js',
+  ])('leaves a file URL alone: %s', (value) => {
+    expect(redactAttribute('url.full', value)).toBe(value);
+    expect(redactAttribute('app.stack', `at load (${value}:10:5)`)).toBe(`at load (${value}:10:5)`);
+  });
+
   it.each([
     ['url.full', 'https://h/x;jsessionid=A1?a=1', 'https://h/x;jsessionid=REDACTED?a=REDACTED'],
     ['url.full', 'https://h/a;k=v/b;k2=v2/c', 'https://h/a;k=REDACTED/b;k2=REDACTED/c'],
@@ -1236,6 +1411,18 @@ describe('redactSpan URL attributes', () => {
     expect(redactAttribute(key, value)).toBe(expected);
   });
 
+  // A base64 token ends in `=` padding, so it has an equals sign but no value.
+  it.each([
+    ['url.full', 'https://h/verify?dGVzdHRva2Vu==', 'https://h/verify?REDACTED'],
+    ['http.target', '/verify?dGVzdHRva2VuMQ=&a=1', '/verify?REDACTED&a=REDACTED'],
+    ['url.query', 'dXNlcjoxMjM=', 'REDACTED'],
+    ['url.query', '?dXNlcjoxMjM=', '?REDACTED'],
+    ['url.query', 'a=1&dGVzdA==;page=2', 'a=REDACTED&REDACTED;page=2'],
+    ['url.query', 'page=&limit==', 'REDACTED&REDACTED'],
+  ])('redacts a query part whose value is empty or only padding in %s (%s)', (key, value, expected) => {
+    expect(redactAttribute(key, value)).toBe(expected);
+  });
+
   it('keeps the value of a few paging and sorting names', () => {
     expect(
       redactAttribute(
@@ -1247,6 +1434,27 @@ describe('redactSpan URL attributes', () => {
     expect(redactAttribute('url.query', 'page=2&token=abc')).toBe('page=2&token=REDACTED');
   });
 
+  it('keeps the value of skip, take, size, pageSize, page_size and orderBy as well', () => {
+    expect(
+      redactAttribute('url.query', 'skip=5&take=10&size=20&pageSize=3&page_size=4&orderBy=name,-createdAt'),
+    ).toBe('skip=5&take=10&size=20&pageSize=3&page_size=4&orderBy=name,-createdAt');
+    expect(redactAttribute('url.query', 'skip=abc&take=1e9&size=-1&pageSize=x1&orderBy=9f86d081')).toBe(
+      'skip=REDACTED&take=REDACTED&size=REDACTED&pageSize=REDACTED&orderBy=REDACTED',
+    );
+  });
+
+  // http.route is the route template (`/files/:name?/x`), not a URL: its `?` marks
+  // an optional parameter.
+  it.each(['http.route', 'url.template'])('does not read %s as a URL', (key) => {
+    expect(redactAttribute(key, '/files/:name?/x')).toBe('/files/:name?/x');
+    expect(redactAttribute(key, '/users/:id')).toBe('/users/:id');
+    expect(redactAttribute('app.route', '/files/:name?/x')).toBe('/files/:name?REDACTED');
+  });
+
+  it('still runs the credential rules on a route template', () => {
+    expect(redactAttribute('http.route', '/cb?token=abc123')).toBe('/cb?token=REDACTED');
+  });
+
   it('keeps such a value only when it is a number, or a short plain word for sort and order', () => {
     expect(redactAttribute('http.target', '/x?page=abc123def&limit=1e9999&offset=-1')).toBe(
       '/x?page=REDACTED&limit=REDACTED&offset=REDACTED',
@@ -1254,6 +1462,19 @@ describe('redactSpan URL attributes', () => {
     expect(redactAttribute('http.target', '/x?sort=a%20b&order=' + 'a'.repeat(65))).toBe(
       '/x?sort=REDACTED&order=REDACTED',
     );
+  });
+
+  it.each([
+    ['sort=9f86d081884c7d659a2feaa0c55ad015', 'sort=REDACTED'],
+    ['order=abc123', 'order=REDACTED'],
+    ['sort=' + 'a'.repeat(33), 'sort=REDACTED'],
+    ['sort=a|b', 'sort=REDACTED'],
+    ['sort=createdAt', 'sort=createdAt'],
+    ['sort=-created_at,+name', 'sort=-created_at,+name'],
+    ['order=user.name:asc', 'order=user.name:asc'],
+    ['sort=' + 'a'.repeat(32), 'sort=' + 'a'.repeat(32)],
+  ])('keeps a sort or order value only when it is a short word list without digits (%s)', (query, expected) => {
+    expect(redactAttribute('url.query', query)).toBe(expected);
   });
 
   it('keeps the path segments (a secret in a path is not found)', () => {
@@ -1822,6 +2043,35 @@ describe('redactSpan database statements', () => {
     expect(sql('SELECT $$never closed')).toBe('SELECT ?');
   });
 
+  it.each([
+    ['SELECT $q1$hunter2$q1$', 'SELECT ?'],
+    ['SELECT $é$x$é$, 1', 'SELECT ?, ?'],
+    ['SELECT $_a9$one$two$_a9$ FROM t', 'SELECT ? FROM t'],
+    ['SELECT $日本$secret$日本$', 'SELECT ?'],
+    ['SELECT é$x$é$ FROM t', 'SELECT é$x$é$ FROM t'],
+    ['SELECT $1, $2$x$2$', 'SELECT $1, $2$x$2$'],
+  ])('reads a dollar tag as a Postgres identifier in %s', (statement, expected) => {
+    expect(sql(statement)).toBe(expected);
+  });
+
+  // A comment is skipped, so a quote inside it does not open a literal that would
+  // swallow (or mis-pair) what follows. The comment text itself is kept.
+  // `DD` is the SQL line comment marker (two hyphens), spelled out here.
+  const DD = '-'.repeat(2);
+  it.each([
+    [`SELECT 1 ${DD} it's a note\nWHERE a = 'x'`, `SELECT ? ${DD} it's a note\nWHERE a = ?`],
+    ["SELECT 1 /* don't */ , 'x'", "SELECT ? /* don't */ , ?"],
+    [`SELECT 1 ${DD} open 'quote`, `SELECT ? ${DD} open 'quote`],
+    ["SELECT 1 /* open ' comment", "SELECT ? /* open ' comment"],
+    [`SELECT 5 /* a */ + 6 ${DD} b\n+ 7`, `SELECT ? /* a */ + ? ${DD} b\n+ ?`],
+    [`SELECT '${DD}not a comment', '/*x*/', 2`, 'SELECT ?, ?, ?'],
+    [`SELECT $$${DD} x$$, 1`, 'SELECT ?, ?'],
+    [`SELECT "a${DD}b" FROM t ${DD} c\nWHERE x = 1`, `SELECT "a${DD}b" FROM t ${DD} c\nWHERE x = ?`],
+    [`SELECT 1${DD}2`, `SELECT ?${DD}2`],
+  ])('skips the comments in %j', (statement, expected) => {
+    expect(sql(statement)).toBe(expected);
+  });
+
   it('treats a backslash as an ordinary character in a plain string', () => {
     expect(sql("SELECT 'C:\\' , 1")).toBe('SELECT ? , ?');
   });
@@ -1845,14 +2095,13 @@ describe('redactSpan database statements', () => {
     ['dollar tags', '$a$'.repeat(6000)],
     ['digits and dots', '1.'.repeat(8 * 1024)],
     ['double quotes', '"'.repeat(16 * 1024)],
+    ['unicode dollar tags', '$é$'.repeat(6000)],
+    ['named dollar tags', '$q1$x'.repeat(6000)],
+    ['line comments', `${DD} a 'b\n`.repeat(3000)],
+    ['block comment openers', '/*'.repeat(8 * 1024)],
+    ['hyphens', '-'.repeat(16 * 1024)],
   ])('finishes in linear time on %s', (_name, text) => {
-    let best = Infinity;
-    for (let i = 0; i < 3; i++) {
-      const start = process.hrtime.bigint();
-      sql(text);
-      best = Math.min(best, Number(process.hrtime.bigint() - start) / 1e6);
-    }
-    expect(best).toBeLessThan(TIMING_BUDGET_MS);
+    expectLinear(sql, text);
   });
 });
 
@@ -1910,10 +2159,83 @@ describe('documented limits of the free-text scrubber', () => {
     leaks('tokens=hunter2', 'hunter2');
   });
 
+  it('does not find a secret in a Redis key unless it starts with a digit', () => {
+    const redactStatement = (statement: string) => {
+      const span = { name: 'n', attributes: { 'db.statement': statement } };
+      redactSpan(span as never);
+      return span.attributes['db.statement'];
+    };
+    expect(redactStatement('GET reset:abcdef0123')).toBe('GET reset:abcdef0123');
+    expect(redactStatement('GET reset:9f86d081884c')).toBe('GET reset:?');
+  });
+
+  it('does not find a secret in prose, or under a weak name', () => {
+    leaks('the password is hunter2', 'hunter2');
+    leaks('pin=4821 pw=hunter2', 'hunter2');
+  });
+
+  it('does not redact code= in free text, but does in a URL query', () => {
+    expect(redactFull('failed code=P2002')).toBe('failed code=P2002');
+    const span = { name: 'n', attributes: { 'url.full': 'https://h/cb?code=abc123' } };
+    redactSpan(span as never);
+    expect(span.attributes['url.full']).toBe('https://h/cb?code=REDACTED');
+  });
+
+  it('keeps the text of a SQL comment, and does not read a dollar tag over 64 characters', () => {
+    const redactStatement = (statement: string) => {
+      const span = { name: 'n', attributes: { 'db.statement': statement } };
+      redactSpan(span as never);
+      return String(span.attributes['db.statement']);
+    };
+    expect(redactStatement('SELECT 1 /* hunter2 */')).toContain('hunter2');
+    const tag = `$${'a'.repeat(65)}$`;
+    expect(redactStatement(`SELECT ${tag}hunter2${tag}`)).toContain('hunter2');
+  });
+
   it('treats a double-quoted word in a statement as an identifier', () => {
     const span = { name: 'n', attributes: { 'db.statement': 'SELECT 1 WHERE a = "hunter2"' } };
     redactSpan(span as never);
     expect(span.attributes['db.statement']).toBe('SELECT ? WHERE a = "hunter2"');
+  });
+});
+
+// The list of limits is written twice, in the header of tracing.ts and in
+// ARCHITECTURE.md (Tracing). The two must say the same.
+describe('the list of limits in the docs', () => {
+  const architecture = join(__dirname, '..', '..', '..', 'ARCHITECTURE.md');
+  const bullets = (lines: string[], from: RegExp, to: RegExp, bullet: RegExp) => {
+    const start = lines.findIndex((line) => from.test(line));
+    const end = lines.findIndex((line, index) => index > start && to.test(line));
+    return lines
+      .slice(start + 1, end)
+      .map((line) => bullet.exec(line)?.[1])
+      .filter((item): item is string => item !== undefined);
+  };
+  const headerLimits = () =>
+    bullets(
+      readFileSync(join(__dirname, 'tracing.ts'), 'utf8').split(/\r?\n/),
+      /Known limits:/,
+      /Keep secrets out of URL paths/,
+      /^ \*  - (.+)$/,
+    );
+
+  it('has a list in the header of tracing.ts', () => {
+    expect(headerLimits().length).toBeGreaterThanOrEqual(15);
+  });
+
+  it('claims no more than it has: nothing says every limit is pinned', () => {
+    const header = readFileSync(join(__dirname, 'tracing.ts'), 'utf8');
+    expect(header).not.toMatch(/each (?:limit )?(?:below )?(?:is )?pinned/i);
+  });
+
+  (existsSync(architecture) ? it : it.skip)('is the same list as the one in ARCHITECTURE.md', () => {
+    const docs = bullets(
+      readFileSync(architecture, 'utf8').split(/\r?\n/),
+      /The known limits of the free-text scrubber/,
+      /Keep secrets out of those places/,
+      /^- (.+)$/,
+    );
+    expect(docs).toEqual(headerLimits());
   });
 });
 
@@ -1956,7 +2278,9 @@ describe('RedactingSpanExporter with the real SDK', () => {
     const linked = tracer.startSpan('linked');
     const span = tracer.startSpan(`GET /x?token=${SECRET}`, {
       attributes: {
-        'url.full': `https://u:${SECRET}@h/x?token=${SECRET}&page=2`,
+        // `email` and `x` are in no list of credential names: only the URL rule
+        // (every query value) can redact them.
+        'url.full': `https://u:${SECRET}@h/x?email=a@b.c&x=${SECRET}&page=2`,
         'db.statement': `SET reset_token = '${SECRET}' WHERE id = 1`,
         'http.request.header.authorization': `Bearer ${SECRET}`,
         'http.request.header.content-type': 'application/json',
@@ -1979,12 +2303,15 @@ describe('RedactingSpanExporter with the real SDK', () => {
     const spans = await run();
 
     expect(spans).toHaveLength(2);
-    for (const span of spans) expect(dump(span as never)).not.toContain(SECRET);
+    for (const span of spans) {
+      expect(dump(span as never)).not.toContain(SECRET);
+      expect(dump(span as never)).not.toContain('a@b.c');
+    }
 
     const main = spans.find((span) => span.name.startsWith('GET'))!;
     expect(main.name).toBe('GET /x?token=REDACTED');
     expect(main.attributes).toMatchObject({
-      'url.full': 'https://REDACTED:REDACTED@h/x?token=REDACTED&page=2',
+      'url.full': 'https://REDACTED:REDACTED@h/x?email=REDACTED&x=REDACTED&page=2',
       'db.statement': 'SET reset_token = ? WHERE id = ?',
       'http.request.header.authorization': 'REDACTED',
       'http.request.header.content-type': 'application/json',
