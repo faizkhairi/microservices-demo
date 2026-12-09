@@ -6,7 +6,14 @@ import { APP_CLOSE_TIMEOUT_MS, SHUTDOWN_TIMEOUT_MS } from './tracing';
 // The orchestrator must wait at least that long before it sends SIGKILL, or the
 // flush is cut off. Docker's default stop timeout is 10 s, below the budget.
 const BUDGET_SECONDS = (APP_CLOSE_TIMEOUT_MS + SHUTDOWN_TIMEOUT_MS) / 1000;
-const GRACE_SECONDS = 20;
+
+// Slack on top of the work itself, for the signal delivery and the process exit.
+const MARGIN_SECONDS = 5;
+
+// docker-compose.yml has no preStop, so its stop_grace_period is the budget plus
+// the margin (20 s). The pod specs add the preStop sleep to that and are checked
+// against their own value (25 s today) in the pod describe below.
+const COMPOSE_GRACE_SECONDS = BUDGET_SECONDS + MARGIN_SECONDS;
 
 const REPO_ROOT = path.join(__dirname, '..', '..', '..');
 const read = (...parts: string[]) => fs.readFileSync(path.join(REPO_ROOT, ...parts), 'utf8');
@@ -38,17 +45,18 @@ function composeService(compose: string, name: string): string {
 }
 
 describe('shutdown budget', () => {
-  it('fits inside the grace period the specs below require', () => {
-    expect(BUDGET_SECONDS).toBeLessThan(GRACE_SECONDS);
+  it('needs more than the default stop timeout of 10 s', () => {
+    expect(BUDGET_SECONDS).toBeGreaterThan(10);
+    expect(COMPOSE_GRACE_SECONDS).toBeGreaterThan(BUDGET_SECONDS);
   });
 
   describe('docker-compose.yml', () => {
     const compose = read('docker-compose.yml');
 
-    it.each(APP_SERVICES)('gives %s a stop_grace_period of at least the grace period', (name) => {
+    it.each(APP_SERVICES)('gives %s a stop_grace_period of at least the budget plus the margin', (name) => {
       const match = /^ {4}stop_grace_period: (\d+)s$/m.exec(composeService(compose, name));
       expect(match).not.toBeNull();
-      expect(Number(match![1])).toBeGreaterThanOrEqual(GRACE_SECONDS);
+      expect(Number(match![1])).toBeGreaterThanOrEqual(COMPOSE_GRACE_SECONDS);
     });
   });
 
@@ -57,7 +65,6 @@ describe('shutdown budget', () => {
   // to notice. The preStop sleep keeps the listener open during that moment, and
   // it runs before SIGTERM, so it comes off the same grace period.
   describe('pod specs (helm chart and k8s manifests)', () => {
-    const MARGIN_SECONDS = 5;
     const dir = path.join(REPO_ROOT, 'k8s', 'deployments');
     const manifests: Record<string, string> = {
       'helm/deployment.yaml': read('helm', 'microservices-demo', 'templates', 'deployment.yaml'),
