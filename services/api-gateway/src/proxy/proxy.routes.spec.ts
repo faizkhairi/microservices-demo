@@ -610,6 +610,23 @@ describe('ProxyController against a recording downstream', () => {
     });
   });
 
+  // The gateway hands the query to the HTTP client exactly as received, but
+  // axios builds the request with the WHATWG URL parser, which normalises it
+  // on the wire. These are the bytes the downstream really receives.
+  describe('query string on the wire', () => {
+    it.each([
+      ["?q=it's&x=%2F", '?q=it%27s&x=%2F'], // a quote is percent-encoded by the client
+      ['?a=1&a=2', '?a=1&a=2'], // repeated keys and their order are kept
+      ['?q=%zz', '?q=%zz'], // a malformed escape is not rejected or decoded
+      ['?next=/../y&z=a%20b+c', '?next=/../y&z=a%20b+c'],
+      ['?', ''], // a lone question mark is dropped by the client
+    ])('%s arrives as %s', async (sent, arrives) => {
+      await send('GET', `/api/tasks/x${sent}`);
+
+      expect(recorded[0].url).toBe(`/api/tasks/x${arrives}`);
+    });
+  });
+
   describe('retry-after on an unavailable downstream', () => {
     it('relays retry-after with a 503', async () => {
       const res = await send('GET', '/api/tasks/unavailable');

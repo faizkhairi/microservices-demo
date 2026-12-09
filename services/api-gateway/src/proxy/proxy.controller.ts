@@ -225,7 +225,10 @@ export class ProxyController {
       .replace(/^https?:\/\/[^/]*/i, '')
       .replace(/\\/g, '%5C')
       .replace(/#/g, '%23');
-    // The query is forwarded as received: the URL parser would re-encode it.
+    // The query is passed to the HTTP client exactly as received, not rebuilt
+    // from a parsed URL. The client (axios, WHATWG URL) still normalises it on
+    // the wire: a quote becomes %27 and a lone `?` is dropped. Nothing else is
+    // changed: keys, order, repeats and malformed escapes arrive as sent.
     const query = queryStart === -1 ? '' : rawUrl.slice(queryStart);
     // The URL parser also collapses dot segments, so they are refused on the
     // raw path before it can hide them.
