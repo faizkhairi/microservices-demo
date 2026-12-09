@@ -340,10 +340,13 @@ describe('ProxyController against a recording downstream', () => {
   let gatewayPort: number;
   let downstream: http.Server;
   let recorded: Recorded[];
+  /** Headers as the gateway received them, before any forwarding. */
+  let seenByGateway: http.IncomingHttpHeaders[];
   let savedUrl: string | undefined;
 
   beforeAll(async () => {
     recorded = [];
+    seenByGateway = [];
     downstream = http.createServer((req, res) => {
       const chunks: Buffer[] = [];
       req.on('data', (chunk) => chunks.push(chunk));
@@ -365,6 +368,10 @@ describe('ProxyController against a recording downstream', () => {
 
     const moduleRef = await Test.createTestingModule({ imports: [ProxyModule] }).compile();
     app = moduleRef.createNestApplication();
+    app.use((req: http.IncomingMessage, _res: unknown, next: () => void) => {
+      seenByGateway.push(req.headers);
+      next();
+    });
     await app.listen(0);
     gatewayPort = (app.getHttpServer().address() as AddressInfo).port;
   });
@@ -378,6 +385,7 @@ describe('ProxyController against a recording downstream', () => {
 
   beforeEach(() => {
     recorded.length = 0;
+    seenByGateway.length = 0;
   });
 
   function send(
@@ -453,6 +461,22 @@ describe('ProxyController against a recording downstream', () => {
       });
 
       expect(JSON.parse(recorded[0].body)).toEqual({ ids: [1, 2] });
+    });
+
+    it('delivers a chunked POST body and does not forward transfer-encoding', async () => {
+      await send('POST', '/api/tasks', {
+        headers: { 'content-type': 'application/json', 'transfer-encoding': 'chunked' },
+        chunks: ['{"title":', '"chunked"}'],
+      });
+
+      // The precondition: the header really reached the gateway, with no
+      // content-length, so the assertion below is not vacuous.
+      expect(seenByGateway[0]['transfer-encoding']).toBe('chunked');
+      expect(seenByGateway[0]).not.toHaveProperty('content-length');
+
+      expect(JSON.parse(recorded[0].body)).toEqual({ title: 'chunked' });
+      expect(recorded[0].headers).not.toHaveProperty('transfer-encoding');
+      expect(recorded[0].headers['content-length']).toBe(String(Buffer.byteLength('{"title":"chunked"}')));
     });
   });
 });
