@@ -31,11 +31,15 @@ export interface RawBodyOptions {
  * answered with 413 at once and is not forwarded. The rest of it is read and
  * discarded, up to twice the limit, so the client can finish sending, read
  * the 413 and keep its connection. A client that keeps sending past that gets
- * its socket closed, and may see a reset instead of the 413.
+ * its socket closed, and may see a reset instead of the 413. A content-length
+ * announced above twice the limit is not drained at all: it gets the 413 with
+ * `Connection: close` at once and nothing more is read.
  *
  * A body that goes `idleTimeoutMs` without a byte (a content-length larger
  * than what is sent, or a client that stalls) is answered with 408 and the
- * connection is closed. The idle timer restarts on every byte, so a client
+ * connection is closed. If that timeout (or the deadline below) fires while an
+ * oversized body is being drained, the 413 is already out, so no second
+ * response is written: the socket is closed. The idle timer restarts on every byte, so a client
  * that trickles one byte per period would never trip it; `deadlineMs` bounds
  * the whole upload and answers 408 the same way. Together they limit how long
  * a slow or lying client can hold the socket during the body, to at most
