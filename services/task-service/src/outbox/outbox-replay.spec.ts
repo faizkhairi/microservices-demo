@@ -2,7 +2,7 @@ import { replayTransactionTimeoutMs } from './outbox-config';
 import { REPLAY_HELP, ReplayOptions, parseReplayArgs, replayDeadLettered, runReplay } from './outbox-replay';
 
 /** The settings the CLI loads from the relay's config. */
-const SETTINGS = { publishTimeoutMs: 5000 };
+const SETTINGS = { retentionHours: null, publishTimeoutMs: 5000 };
 const opts = (o: Partial<ReplayOptions> = {}): ReplayOptions => ({ force: false, ...SETTINGS, ...o });
 
 describe('parseReplayArgs', () => {

@@ -45,12 +45,13 @@ export type ReplayArgs = ReplayTarget & { force: boolean };
 export interface ReplayOptions {
   force: boolean;
   /**
-   * Sent rows are purged after this many hours (OUTBOX_RETENTION_HOURS). When
-   * set, a guarded row created before the window is refused without --force:
-   * its later siblings may have been purged, and the ordering check could not
-   * see them. Unset skips the check.
+   * Sent rows are purged after this many hours (OUTBOX_RETENTION_HOURS). A
+   * guarded row created before the window is refused without --force: its later
+   * siblings may have been purged, and the ordering check could not see them.
+   * Required, so a caller that forgets it fails to compile instead of silently
+   * skipping the check; null skips the check on purpose.
    */
-  retentionHours?: number;
+  retentionHours: number | null;
   /**
    * OUTBOX_PUBLISH_TIMEOUT_MS of the relay. The replay transaction waits for a
    * relay that is publishing, so its timeout is derived from this
@@ -222,7 +223,7 @@ export async function replayDeadLettered(
     orderBy: { seq: 'asc' },
   });
   const cutoff =
-    options.retentionHours === undefined
+    options.retentionHours === null
       ? undefined
       : new Date((options.now ?? new Date()).getTime() - options.retentionHours * 3_600_000);
 
@@ -297,7 +298,7 @@ export async function runReplay(
   prisma: ReplayDb,
   args: ReplayArgs,
   out: Pick<Console, 'log' | 'error'> = console,
-  settings: { retentionHours?: number; publishTimeoutMs: number; now?: Date },
+  settings: { retentionHours: number | null; publishTimeoutMs: number; now?: Date },
 ): Promise<number> {
   const { replayed, replayedIds, refused, failed } = await replayDeadLettered(prisma, args, {
     force: args.force,
@@ -313,23 +314,46 @@ export async function runReplay(
   return refused.length > 0 || failed.length > 0 ? 1 : 0;
 }
 
-async function main(argv: string[]): Promise<number> {
+export interface ReplayCliDeps {
+  createPrisma: () => ReplayDb & { $disconnect(): Promise<void> };
+  /** The environment the settings are read from. */
+  env?: NodeJS.ProcessEnv;
+  out?: Pick<Console, 'log' | 'error'>;
+}
+
+/**
+ * The whole CLI behind main: parse, load the relay's settings, run, print,
+ * disconnect. Returns the exit code; an unusable argument or setting throws.
+ * Split from main so a test can check that the configured settings reach the
+ * replay.
+ *
+ * Run it with the relay's environment (the same OUTBOX_RETENTION_HOURS and
+ * OUTBOX_PUBLISH_TIMEOUT_MS): the retention refusal and the transaction
+ * timeout are derived from them, and a shell with different values would
+ * judge the rows against the wrong window.
+ */
+export async function runReplayCli(argv: string[], deps: ReplayCliDeps): Promise<number> {
+  const out = deps.out ?? console;
   if (argv.includes('--help') || argv.includes('-h')) {
-    console.log(REPLAY_HELP);
+    out.log(REPLAY_HELP);
     return 0;
   }
 
   const args = parseReplayArgs(argv);
-  const prisma = new PrismaClient();
+  const config = loadOutboxConfig(deps.env ?? process.env);
+  const prisma = deps.createPrisma();
   try {
-    const config = loadOutboxConfig();
-    return await runReplay(prisma, args, console, {
+    return await runReplay(prisma, args, out, {
       retentionHours: config.retentionHours,
       publishTimeoutMs: config.publishTimeoutMs,
     });
   } finally {
     await prisma.$disconnect();
   }
+}
+
+async function main(argv: string[]): Promise<number> {
+  return runReplayCli(argv, { createPrisma: () => new PrismaClient() });
 }
 
 if (require.main === module) {
