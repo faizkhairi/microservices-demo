@@ -377,8 +377,9 @@ export async function runReplay(
   if (batchShortfall) {
     out.error(
       `Warning: ${batchShortfall.requeued} of ${batchShortfall.attempted.length} row(s) in the BULLMQ and --force ` +
-        'batch were re-queued; the rest were no longer dead-lettered (re-queued or deleted by someone else) ' +
-        `or could not be matched. Rows tried: ${batchShortfall.attempted.join(', ')}. Check them before re-running.`,
+        'batch were re-queued. The update reports a count only, so the ids below are the rows tried and the ' +
+        `outcome per row is unknown: ${batchShortfall.attempted.join(', ')}. A row that someone else re-queued or ` +
+        'deleted concurrently also gives this warning and exit 1. Check their state before re-running.',
     );
   }
   // A skipped row exists only after an earlier row of its task failed or was

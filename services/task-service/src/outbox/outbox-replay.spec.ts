@@ -581,6 +581,10 @@ describe('replayDeadLettered', () => {
       const line = String(io.error.mock.calls[0][0]);
       expect(line).toMatch(/Warning: 1 of 2/);
       expect(line).toContain('job-1, job-2');
+      // The ids are the ones tried, not the ones re-queued: updateMany reports a count only.
+      expect(line).toMatch(/tried/i);
+      expect(line).toMatch(/outcome per row is unknown/i);
+      expect(line).toMatch(/concurrent/i);
     });
   });
 
