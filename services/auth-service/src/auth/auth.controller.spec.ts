@@ -124,6 +124,12 @@ describe('Auth endpoints over HTTP', () => {
     port = (app.getHttpServer().address() as AddressInfo).port;
   });
 
+  // Spies on Logger.prototype must never outlive the test that made them, even
+  // when an assertion fails halfway, or the failure cascades into later tests.
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
   afterAll(async () => {
     await app.close();
   });
@@ -262,7 +268,6 @@ describe('Auth endpoints over HTTP', () => {
     expect([a.status, b.status].sort()).toEqual([200, 401]);
     // Losing the race is not a missing token, so it does not warn.
     expect(warn).not.toHaveBeenCalled();
-    warn.mockRestore();
     // The winner's new refresh token is the only row left for this user.
     const winner = a.status === 200 ? a : b;
     const rows = prisma.refreshTokens.filter((r) => r.userId === user.id);
@@ -293,7 +298,6 @@ describe('Auth endpoints over HTTP', () => {
         200,
       );
     }
-    warn.mockRestore();
   });
 
   it('does not revoke other users when a token is replayed', async () => {

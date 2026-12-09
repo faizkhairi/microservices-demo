@@ -55,6 +55,8 @@ describe('AuthService', () => {
 
   afterEach(() => {
     jest.clearAllMocks();
+    // Spies on Logger.prototype must not survive a failed assertion.
+    jest.restoreAllMocks();
   });
 
   describe('register', () => {
@@ -295,8 +297,6 @@ describe('AuthService', () => {
       expect(debug).toHaveBeenCalledTimes(1);
       expect(String(debug.mock.calls[0][0])).toContain('user-1');
       expect(String(debug.mock.calls[0][0])).not.toContain(oldToken);
-      warn.mockRestore();
-      debug.mockRestore();
     });
 
     it('answers a genuine refresh token with no row with 401, logs a warning and revokes nothing', async () => {
@@ -315,7 +315,6 @@ describe('AuthService', () => {
       expect(prisma.refreshToken.deleteMany).not.toHaveBeenCalled();
       expect(prisma.refreshToken.delete).not.toHaveBeenCalled();
       expect(prisma.refreshToken.create).not.toHaveBeenCalled();
-      warn.mockRestore();
     });
 
     it('rejects an access token (no typ claim) even if its string is in the database', async () => {
