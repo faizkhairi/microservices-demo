@@ -1,7 +1,7 @@
 import { Test } from '@nestjs/testing';
 import { HttpService } from '@nestjs/axios';
 import { Request, Response } from 'express';
-import { of } from 'rxjs';
+import { of, throwError } from 'rxjs';
 import { ProxyController } from './proxy.controller';
 import { ProxyModule } from './proxy.module';
 import { CircuitBreakerService } from './circuit-breaker.service';
@@ -87,14 +87,47 @@ describe('ProxyController circuit breaking', () => {
     expect(request).toHaveBeenCalledTimes(6);
   });
 
-  it('opens after repeated 5xx answers, still relaying each real 5xx', async () => {
-    request.mockReturnValue(reply(500, { message: 'boom' }));
+  it.each([500, 501, 505])(
+    'relays a %i answer without counting it as a breaker failure',
+    async (status) => {
+      request.mockReturnValue(reply(status, { message: 'app error' }));
 
-    // volumeThreshold is 3 and the error threshold is 50%: the third failure trips it.
-    for (let i = 0; i < 3; i++) {
+      // Any caller can make a downstream answer 500, so twelve of them must
+      // not be able to open the circuit for everyone else.
+      for (let i = 0; i < 12; i++) {
+        const res = await call('proxyTasks');
+        expect(res.status).toHaveBeenLastCalledWith(status);
+        expect(res.json).toHaveBeenLastCalledWith({ message: 'app error' });
+      }
+
+      const [state] = breaker.getStates();
+      expect(state.state).toBe('closed');
+      expect(state.stats.failures).toBe(0);
+      expect(request).toHaveBeenCalledTimes(12);
+    },
+  );
+
+  it.each([502, 503, 504])(
+    'opens after repeated %i answers, still relaying each real answer',
+    async (status) => {
+      request.mockReturnValue(reply(status, { message: 'boom' }));
+
+      // volumeThreshold is 10 and the error threshold is 50%: the tenth failure trips it.
+      for (let i = 0; i < 10; i++) {
+        const res = await call('proxyTasks');
+        expect(res.status).toHaveBeenLastCalledWith(status);
+        expect(res.json).toHaveBeenLastCalledWith({ message: 'boom' });
+      }
+      expect(breaker.getStates()[0].state).toBe('open');
+    },
+  );
+
+  it('opens after repeated 502 answers and then short-circuits with a 503', async () => {
+    request.mockReturnValue(reply(502, { message: 'boom' }));
+
+    for (let i = 0; i < 10; i++) {
       const res = await call('proxyTasks');
-      expect(res.status).toHaveBeenLastCalledWith(500);
-      expect(res.json).toHaveBeenLastCalledWith({ message: 'boom' });
+      expect(res.status).toHaveBeenLastCalledWith(502);
     }
     expect(breaker.getStates()[0].state).toBe('open');
 
@@ -112,8 +145,7 @@ describe('ProxyController circuit breaking', () => {
   it('does not open below the volume threshold', async () => {
     request.mockReturnValue(reply(502));
 
-    await call('proxyTasks');
-    await call('proxyTasks');
+    for (let i = 0; i < 9; i++) await call('proxyTasks');
 
     expect(breaker.getStates()[0].state).toBe('closed');
   });
@@ -123,7 +155,7 @@ describe('ProxyController circuit breaking', () => {
       throw new Error('connect ECONNREFUSED');
     });
 
-    for (let i = 0; i < 2; i++) {
+    for (let i = 0; i < 9; i++) {
       const res = await call('proxyUsers');
       expect(res.status).toHaveBeenLastCalledWith(503);
       // The driver error text must not reach the client.
@@ -136,12 +168,25 @@ describe('ProxyController circuit breaking', () => {
     );
   });
 
-  it('isolates services: one open circuit does not affect the others', async () => {
-    request.mockImplementation(({ url }: { url: string }) =>
-      url.includes('/api/tasks/') ? reply(500) : reply(200, { from: 'users' }),
+  it('counts a client timeout as a breaker failure and answers 503', async () => {
+    request.mockImplementation(() =>
+      throwError(() => Object.assign(new Error('timeout of 4500ms exceeded'), { code: 'ECONNABORTED' })),
     );
 
-    for (let i = 0; i < 3; i++) await call('proxyTasks');
+    for (let i = 0; i < 10; i++) {
+      const res = await call('proxyTasks');
+      expect(res.status).toHaveBeenLastCalledWith(503);
+    }
+
+    expect(breaker.getStates()[0].state).toBe('open');
+  });
+
+  it('isolates services: one open circuit does not affect the others', async () => {
+    request.mockImplementation(({ url }: { url: string }) =>
+      url.includes('/api/tasks/') ? reply(502) : reply(200, { from: 'users' }),
+    );
+
+    for (let i = 0; i < 10; i++) await call('proxyTasks');
     expect(breaker.getStates().find((s) => s.name === 'task-service')?.state).toBe('open');
 
     const res = await call('proxyUsers');
@@ -170,8 +215,8 @@ describe('ProxyController circuit breaking', () => {
 
   it('half-opens after the reset timeout and closes on a successful probe', async () => {
     jest.useFakeTimers();
-    request.mockReturnValue(reply(500));
-    for (let i = 0; i < 3; i++) await call('proxyTasks');
+    request.mockReturnValue(reply(502));
+    for (let i = 0; i < 10; i++) await call('proxyTasks');
     expect(breaker.getStates()[0].state).toBe('open');
 
     // The downstream recovers; the probe is a DIFFERENT request than the one
@@ -193,20 +238,20 @@ describe('ProxyController circuit breaking', () => {
 
   it('reopens when the half-open probe fails', async () => {
     jest.useFakeTimers();
-    request.mockReturnValue(reply(500));
-    for (let i = 0; i < 3; i++) await call('proxyTasks');
+    request.mockReturnValue(reply(502));
+    for (let i = 0; i < 10; i++) await call('proxyTasks');
 
     await jest.advanceTimersByTimeAsync(30_001);
     const res = await call('proxyTasks');
 
-    expect(res.status).toHaveBeenCalledWith(500);
+    expect(res.status).toHaveBeenCalledWith(502);
     expect(breaker.getStates()[0].state).toBe('open');
   });
 });
 
 describe('Circuit breaker wiring', () => {
   it('shares one CircuitBreakerService between the proxy and /health/circuit', async () => {
-    const request = jest.fn().mockReturnValue(reply(500));
+    const request = jest.fn().mockReturnValue(reply(502));
     const moduleRef = await Test.createTestingModule({
       imports: [ProxyModule, HealthModule],
     })
@@ -217,7 +262,7 @@ describe('Circuit breaker wiring', () => {
     const proxy = moduleRef.get(ProxyController);
     const health = moduleRef.get(HealthController);
     const res = makeRes();
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 10; i++) {
       await proxy.proxyNotifications(makeReq('/api/notifications/x', 'GET', 'x'), res as unknown as Response);
     }
 

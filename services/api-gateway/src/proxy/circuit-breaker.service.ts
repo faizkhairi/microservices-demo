@@ -24,7 +24,7 @@ export class CircuitBreakerService {
     timeout: 5000,                  // 5s timeout per request
     errorThresholdPercentage: 50,   // open when more than 50% of requests fail
     resetTimeout: 30000,            // try again after 30s
-    volumeThreshold: 3,             // minimum 3 requests before evaluating
+    volumeThreshold: 10,            // minimum 10 requests before evaluating, so a few calls cannot open it
   };
 
   /**
@@ -52,8 +52,8 @@ export class CircuitBreakerService {
       breaker.fallback((...fallbackArgs: any[]): ProxyResult => {
         const err = fallbackArgs[fallbackArgs.length - 1];
 
-        // The downstream answered with a 5xx. The breaker has already counted
-        // it as a failure; relay the real response to the client.
+        // The downstream answered 502, 503 or 504. The breaker has already
+        // counted it as a failure; relay the real response to the client.
         if (err instanceof UpstreamResponseError) {
           return err.result;
         }

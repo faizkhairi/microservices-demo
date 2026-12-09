@@ -164,3 +164,72 @@ describe('ProxyController routes over real HTTP', () => {
     ]);
   });
 });
+
+/**
+ * The same real-HTTP harness, but with a downstream that misbehaves, so the
+ * breaker and the fallback are exercised through Express and not only by
+ * calling the controller directly.
+ */
+describe('ProxyController breaker over real HTTP', () => {
+  let app: INestApplication;
+  let port: number;
+  let request: jest.Mock;
+
+  beforeAll(async () => {
+    request = jest.fn();
+    const moduleRef = await Test.createTestingModule({ imports: [ProxyModule] })
+      .overrideProvider(HttpService)
+      .useValue({ request })
+      .compile();
+    app = moduleRef.createNestApplication();
+    await app.listen(0);
+    port = (app.getHttpServer().address() as AddressInfo).port;
+  });
+
+  afterAll(async () => {
+    await app.close();
+  });
+
+  function get(path: string): Promise<{ status: number; body: string }> {
+    return new Promise((resolve, reject) => {
+      http
+        .get({ host: '127.0.0.1', port, path }, (res) => {
+          let body = '';
+          res.on('data', (chunk) => (body += chunk));
+          res.on('end', () => resolve({ status: res.statusCode ?? 0, body }));
+        })
+        .on('error', reject);
+    });
+  }
+
+  it('passes a 500 through to the client and keeps the circuit closed', async () => {
+    request.mockReturnValue(of({ status: 500, data: { message: 'bug' } } as any));
+
+    for (let i = 0; i < 12; i++) {
+      const res = await get('/api/users/1');
+      expect(res.status).toBe(500);
+      expect(JSON.parse(res.body)).toEqual({ message: 'bug' });
+    }
+    expect(request).toHaveBeenCalledTimes(12);
+  });
+
+  // A different service from the test above: breakers are per service and
+  // keep their rolling window, so its successes must not dilute this one.
+  it('answers HTTP 503 once repeated 502s open the circuit', async () => {
+    request.mockClear();
+    request.mockReturnValue(of({ status: 502, data: { message: 'bad gateway' } } as any));
+
+    for (let i = 0; i < 10; i++) {
+      const res = await get('/api/auth/1');
+      expect(res.status).toBe(502);
+    }
+    request.mockClear();
+    const res = await get('/api/auth/1');
+
+    expect(res.status).toBe(503);
+    expect(JSON.parse(res.body)).toEqual(
+      expect.objectContaining({ statusCode: 503, circuit: 'open' }),
+    );
+    expect(request).not.toHaveBeenCalled();
+  });
+});

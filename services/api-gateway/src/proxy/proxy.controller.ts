@@ -13,6 +13,9 @@ interface ForwardRequest {
   body: unknown;
 }
 
+/** Downstream statuses that mean "unavailable" and count as breaker failures. */
+const BREAKER_FAILURE_STATUSES: ReadonlySet<number> = new Set([502, 503, 504]);
+
 interface Target {
   /** Circuit breaker name, one breaker per downstream service. */
   name: string;
@@ -98,9 +101,13 @@ export class ProxyController {
    * caches the first action it sees per name, so this must be one stable
    * function that reads its inputs from `request`.
    *
-   * A 5xx answer is thrown as an UpstreamResponseError so the breaker counts
-   * it as a failure; the breaker fallback relays the original response.
-   * 4xx answers are the client's problem and count as successes.
+   * The breaker counts only network errors, timeouts and 502/503/504
+   * answers. A 502/503/504 is thrown as an UpstreamResponseError so it counts
+   * as a failure; the breaker fallback relays the original response. Every
+   * other status, 500 included, is relayed as a success: one caller can make
+   * a service answer 500 and must not be able to open the circuit for all
+   * the others. Network errors and timeouts reject out of the request and are
+   * counted by the breaker as they are.
    */
   private readonly send = async (
     request: ForwardRequest,
@@ -116,7 +123,7 @@ export class ProxyController {
     );
 
     const result: ProxyResult = { status: response.status, data: response.data };
-    if (response.status >= 500) {
+    if (BREAKER_FAILURE_STATUSES.has(response.status)) {
       throw new UpstreamResponseError(result);
     }
     return result;

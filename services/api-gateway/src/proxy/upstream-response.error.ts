@@ -6,9 +6,12 @@ export interface ProxyResult {
 
 /**
  * Thrown inside the circuit breaker action when a downstream service answers
- * with a 5xx. Throwing makes the breaker count the call as a failure. The
+ * 502, 503 or 504, the statuses that mean the service or its upstream is
+ * unavailable. Throwing makes the breaker count the call as a failure. The
  * breaker fallback then unwraps the error and relays the original response,
- * so the client still sees the real 5xx instead of a generic one.
+ * so the client still sees the real status instead of a generic one.
+ * Other 5xx answers (such as a 500 caused by one bad request) are not
+ * failures of the service and are relayed without being thrown.
  */
 export class UpstreamResponseError extends Error {
   constructor(public readonly result: ProxyResult) {
