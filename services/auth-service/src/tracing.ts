@@ -111,10 +111,33 @@ const JWT_SHAPE = /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0
 // scheme characters with no `://` is scanned once, not once per position.
 const URL_USERINFO = /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/)[^\s/?#"'<>@:]*:[^\s/?#"'<>]*@/gi;
 
-function redactDirect(text: string): string {
-  return text
-    .replace(URL_USERINFO, `$1${REDACTED}:${REDACTED}@`)
-    .replace(AUTH_SCHEME_CREDENTIAL, `$1$2${REDACTED}`)
+// The same credential with its space written as `%20`, `%2520` or `+`, as it
+// appears inside a URL. It is redacted in place. A `Basic` value is only taken
+// for a credential when it looks like base64 (8 or more characters with a digit,
+// a capital or one of `+/=`), so `/docs/Basic%20auth` and `?q=basic%20income`
+// stay readable. A real `Basic` value shorter than that (3 bytes or fewer of
+// user:password) is the one case this leaves; `Bearer` is always redacted.
+const ENCODED_AUTH_SCHEME = /\b(Bearer|Basic)((?:%(?:25)*20|\+)+)([A-Za-z0-9\-._~+/]+=*)/gi;
+const BASE64_LOOKING = /^(?=.{8})(?=.*[A-Z0-9+/=])/;
+
+function redactEncodedAuthScheme(
+  match: string,
+  scheme: string,
+  separator: string,
+  token: string,
+): string {
+  if (scheme.toLowerCase() === 'basic' && !BASE64_LOOKING.test(token)) return match;
+  return `${scheme}${separator}${REDACTED}`;
+}
+
+function redactDirect(text: string, withSchemes = true): string {
+  const out = text.replace(URL_USERINFO, `$1${REDACTED}:${REDACTED}@`);
+  const schemed = withSchemes
+    ? out
+        .replace(AUTH_SCHEME_CREDENTIAL, `$1$2${REDACTED}`)
+        .replace(ENCODED_AUTH_SCHEME, redactEncodedAuthScheme)
+    : out;
+  return schemed
     .replace(JWT_SHAPE, REDACTED)
     .replace(PARAM_EQUALS, redactParamValue)
     .replace(PARAM_COLON, redactParamValue);
@@ -142,13 +165,19 @@ function decodeLenient(text: string): string {
 // Covers a key encoded twice (`%2574oken`).
 const MAX_DECODE_ROUNDS = 3;
 
-/** True when decoding `text` reveals something redactDirect would scrub. */
+/**
+ * True when decoding `text` reveals something redactDirect would scrub. The
+ * scheme words are left out of the decoded view: `Basic%20auth` decodes to
+ * `Basic auth`, which is a route or a search term and not a credential. An
+ * encoded credential is already redacted in place by the direct pass
+ * (ENCODED_AUTH_SCHEME).
+ */
 function hasSensitiveWhenDecoded(text: string): boolean {
   let view = text;
   for (let round = 0; round < MAX_DECODE_ROUNDS; round++) {
     const decoded = decodeLenient(view);
     if (decoded === view) return false;
-    if (redactDirect(decoded) !== decoded) return true;
+    if (redactDirect(decoded, false) !== decoded) return true;
     view = decoded;
   }
   return false;
@@ -162,7 +191,10 @@ function hasSensitiveWhenDecoded(text: string): boolean {
  * parameter, in the forms `name=value`, `name='value'`, `"name":"value"`,
  * `"name": value` and `name: value`. The scheme word is kept as written (`basic x` becomes
  * `basic REDACTED`). The scheme rule runs first so that
- * `authorization=Bearer abc` loses the part after the space too.
+ * `authorization=Bearer abc` loses the part after the space too. A scheme word
+ * whose space is percent-encoded (`Bearer%20abc`) is redacted in place and is
+ * not part of the decoded check below, so a route such as `/docs/Basic%20auth`
+ * is left alone.
  *
  * A name hidden by percent-encoding (`%74oken=abc`, or a whole URL nested in
  * `?next=%2Fx%3Ftoken%3Dabc`) cannot be replaced in place, because the value

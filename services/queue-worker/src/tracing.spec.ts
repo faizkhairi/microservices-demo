@@ -288,8 +288,42 @@ describe('redactText with percent-encoded input', () => {
     expect(redactText('/x?%2574oken=abc123')).toBe('/x?REDACTED');
   });
 
-  it('redacts an encoded Bearer credential', () => {
-    expect(redactText('/x?h=Bearer%20abc123')).toBe('/x?REDACTED');
+  describe('auth scheme words', () => {
+    it('redacts an encoded Bearer credential in place', () => {
+      const out = redactText('/x?h=Bearer%20abc123&keep=1');
+      expect(out).toBe('/x?h=Bearer%20REDACTED&keep=1');
+      expect(out).not.toContain('abc123');
+    });
+
+    it('redacts a Bearer credential joined with + or a twice-encoded space', () => {
+      expect(redactText('/x?h=Bearer+abc123&keep=1')).toBe('/x?h=Bearer+REDACTED&keep=1');
+      expect(redactText('/x?h=Bearer%2520abc123&keep=1')).toBe('/x?h=Bearer%2520REDACTED&keep=1');
+    });
+
+    it('redacts an encoded Basic credential that looks like base64', () => {
+      const out = redactText('/x?h=Basic%20dXNlcjpwYXNz&keep=1');
+      expect(out).toBe('/x?h=Basic%20REDACTED&keep=1');
+      expect(out).not.toContain('dXNlcjpwYXNz');
+    });
+
+    it('does not blank a route that merely contains the word Basic', () => {
+      expect(redactText('/docs/Basic%20auth')).toBe('/docs/Basic%20auth');
+      expect(redactText('GET /docs/Basic%20auth')).toBe('GET /docs/Basic%20auth');
+    });
+
+    it('does not wipe a query whose value is ordinary text after the word basic', () => {
+      const text = '/search?q=basic%20income&page=2';
+      expect(redactText(text)).toBe(text);
+    });
+
+    it('still redacts a real Bearer token in an error message', () => {
+      const out = redactText('upstream rejected "Bearer abc123def456" with 401');
+      expect(out).toBe('upstream rejected "Bearer REDACTED" with 401');
+    });
+
+    it('still blanks the query for a hidden name next to a scheme word', () => {
+      expect(redactText('/x?basic%20income=1&%74oken=abc123')).toBe('/x?REDACTED');
+    });
   });
 
   it('redacts the whole text when there is no query string', () => {
@@ -413,6 +447,9 @@ describe('redactText on adversarial input', () => {
     'Bearer repeated': 'Bearer '.repeat(Math.ceil(SIZE / 7)),
     'Bearer then whitespace': 'Bearer' + ' '.repeat(SIZE),
     'Basic then tabs': 'Basic' + '\t'.repeat(SIZE),
+    'Bearer then encoded spaces': 'Bearer' + '%20'.repeat(Math.ceil(SIZE / 3)),
+    'Bearer then pluses': 'Bearer' + '+'.repeat(SIZE),
+    'Bearer encoded spaces repeated': 'Bearer%20'.repeat(Math.ceil(SIZE / 9)),
     'parameters repeated': '?token=a&'.repeat(Math.ceil(SIZE / 9)),
     'parameter names without a value': '&token'.repeat(Math.ceil(SIZE / 6)),
     'quoted name then whitespace': '"password"' + ' '.repeat(SIZE),
