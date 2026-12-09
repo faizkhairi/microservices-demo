@@ -5,7 +5,6 @@ describe('SearchService', () => {
   let esService: {
     indices: { exists: jest.Mock; create: jest.Mock };
     index: jest.Mock;
-    update: jest.Mock;
     delete: jest.Mock;
     search: jest.Mock;
     cluster: { health: jest.Mock };
@@ -15,7 +14,6 @@ describe('SearchService', () => {
     esService = {
       indices: { exists: jest.fn(), create: jest.fn() },
       index: jest.fn().mockResolvedValue({}),
-      update: jest.fn().mockResolvedValue({}),
       delete: jest.fn().mockResolvedValue({}),
       search: jest.fn(),
       cluster: { health: jest.fn() },

@@ -59,7 +59,6 @@ const makeFakeEs = () => {
       }
       return {};
     }),
-    update: jest.fn(),
     search: jest.fn(),
     cluster: { health: jest.fn() },
   };

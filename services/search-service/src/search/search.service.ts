@@ -146,14 +146,6 @@ export class SearchService implements OnModuleInit {
     this.logger.log(`Indexed task: ${taskId}`);
   }
 
-  async updateTask(taskId: string, status: string) {
-    await this.esService.update({
-      index: TASKS_INDEX,
-      id: taskId,
-      doc: { status, updatedAt: new Date() },
-    });
-  }
-
   async deleteTask(taskId: string, seq?: number) {
     const versioning = this.versioning(seq);
     await this.esService
