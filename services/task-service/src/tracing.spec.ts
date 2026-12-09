@@ -654,10 +654,25 @@ describe('redactText input cap', () => {
       },
     );
 
-    it('drops a quoted URL whole when the cut falls inside it', () => {
+    it('drops a quoted URL from its scheme when the cut falls inside it', () => {
       const text = straddling(`"https://user:pa'ss1234word@host/x"`, 20);
-      expect(redactFull(text).endsWith(`a ${TRUNCATION_MARKER}`)).toBe(true);
+      expect(redactFull(text).endsWith(`a "${TRUNCATION_MARKER}`)).toBe(true);
       expect(redactFull(text)).not.toContain('https');
+    });
+
+    // A text with no whitespace (minified JSON) is one word. The cut drops back to
+    // the start of the URL it fell in, not to the start of the whole word.
+    it.each([0, 1, 7, 20])('keeps the minified JSON before a URL the cut falls in (%i characters in)', (keep) => {
+      const token = `https://user:pa'ss1234word@host/x`;
+      const open = '{"p":"';
+      const mid = '","u":"';
+      const pad = MAX_TEXT_LENGTH - keep - open.length - mid.length;
+      const text = `${open}${'x'.repeat(pad)}${mid}${token}","z":1}`;
+      expect(text.slice(MAX_TEXT_LENGTH - keep, MAX_TEXT_LENGTH + 3)).toBe(token.slice(0, keep + 3));
+      const head = text.slice(0, MAX_TEXT_LENGTH - keep);
+      const out = redactFull(text);
+      expect(out).toBe(`${head}${TRUNCATION_MARKER}`);
+      expect(out).not.toContain('user:pa');
     });
 
     it('keeps the complete parts of a word that is not a URL, up to its last break', () => {

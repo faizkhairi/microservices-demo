@@ -43,7 +43,7 @@ import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';
  *  - a dollar-quote tag longer than 64 characters is not recognised
  *  - the userinfo of a URL ends at the first `/` after `scheme://`, so a password with a raw `/` is not found, and a `file:` URL has none
  *  - a URL with a `?` or `#` before the `@` in its host part (`https://h?e=a@b.c`, `https://user:pa?ss@host`) is ambiguous: the whole host part becomes `REDACTED`, host included
- *  - text over 32 KB is cut at a word edge and marked `[TRUNCATED]`: a cut inside a word that holds `://` drops that whole word; in any other word the text is kept up to its last `& , ; | ( ) [ ] { }` or quote, or the whole word is dropped when it has none, so the result can be shorter than 32 KB; text that is already cut is left as it is
+ *  - text over 32 KB is cut at a word edge and marked `[TRUNCATED]`: a cut inside a word that holds `://` goes back to the start of that URL (its scheme word); in any other word the text is kept up to its last `& , ; | ( ) [ ] { }` or quote, or the whole word is dropped when it has none, so the result can be shorter than 32 KB; text that is already cut is left as it is
  *  - a delimiter encoded twice in front of a scheme word (listed in an earlier review, not reproduced)
  * Keep secrets out of URL paths, span names and messages at the source.
  */
@@ -429,13 +429,15 @@ export const TRUNCATION_MARKER = '[TRUNCATED]';
 // GitHub token). So a cut that falls inside a word is not made there. A word is
 // what stands between whitespace and angle brackets (WORD_BREAK). In a word that
 // holds `://` (a URL, with its quote or bracket characters, which a password may
-// hold: `https://user:pa'ss@host`) the whole word is dropped. In any other word
-// the text is kept up to the last `& , ; | ( ) [ ] { }`, quote included (BREAK_IN_WORD),
+// hold: `https://user:pa'ss@host`) the text goes back to the start of that URL (its
+// scheme word, the last `://` before the cut), so a text with no whitespace at all
+// (minified JSON) keeps what stands before it. In any other word the text is kept up to the last `& , ; | ( ) [ ] { }`, quote included (BREAK_IN_WORD),
 // when there is one, because `k1=v1&k2=v2&k3` loses nothing by keeping its
 // complete parts; with none the whole word is dropped. A text that is one long
 // word is cut to nothing but the marker.
 const WORD_BREAK = /[\s<>]/;
 const BREAK_IN_WORD = /[()[\]{},;&|"']/;
+const SCHEME_CHAR = /[A-Za-z0-9+.-]/;
 
 /**
  * The text up to the cap, with a trailing partial word dropped, or null when the
@@ -456,11 +458,17 @@ function cutAtCap(text: string): string | null {
 
   let wordStart = cut;
   while (wordStart > 0 && !WORD_BREAK.test(body[wordStart - 1])) wordStart--;
-  if (!body.slice(wordStart, cut).includes('://')) {
-    if (BREAK_IN_WORD.test(body[cut])) return body.slice(0, cut);
-    for (let end = cut; end > wordStart; end--) {
-      if (BREAK_IN_WORD.test(body[end - 1])) return body.slice(0, end);
-    }
+  const word = body.slice(wordStart, cut);
+  const scheme = word.lastIndexOf('://');
+  if (scheme !== -1) {
+    // Back to the start of the URL token the cut fell in: its scheme word.
+    let urlStart = wordStart + scheme;
+    while (urlStart > wordStart && SCHEME_CHAR.test(body[urlStart - 1])) urlStart--;
+    return body.slice(0, urlStart);
+  }
+  if (BREAK_IN_WORD.test(body[cut])) return body.slice(0, cut);
+  for (let end = cut; end > wordStart; end--) {
+    if (BREAK_IN_WORD.test(body[end - 1])) return body.slice(0, end);
   }
   return body.slice(0, wordStart);
 }
