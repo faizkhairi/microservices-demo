@@ -150,6 +150,10 @@ export class SearchService implements OnModuleInit {
    * task.created from resurrecting a deleted task inside that window. The late
    * copies seen come from a producer's 5 retries, about 10 s.
    *
+   * seq starts at 1000000000 (task-service migration add_outbox_seq), above
+   * the internal version of any document indexed before versioning, so the
+   * first versioned write to such a document is accepted.
+   *
    * An event with no valid seq (sent before the relay added it) is written
    * unversioned, as before; that is logged once.
    */

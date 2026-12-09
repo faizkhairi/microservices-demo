@@ -388,6 +388,9 @@ npm run test:e2e
   409 and swallowed as stale, so the index can miss that update until a later event with a higher `seq`
   arrives.
   Events already sitting in the topic without a `seq` take the same unversioned path.
+- **Documents indexed before `seq`.** A task document written before this change has an internal
+  version equal to its number of writes. The `seq` sequence starts at 1000000000, so every versioned event
+  is above that version and the first one for an existing task is accepted, not swallowed as stale.
 
 ### DevOps
 - ✅ **Docker Compose** — One-command local environment (17 containers)

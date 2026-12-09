@@ -124,13 +124,19 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
     this.lastPurgeAt = now;
 
     const cutoff = new Date(now - this.config.retentionHours * 60 * 60 * 1000);
+    // Prisma stores DateTime in "timestamp" columns (no time zone) as UTC. A
+    // bare comparison with a timestamptz value reads the column in the session
+    // TimeZone, which is wrong on a server not set to UTC, so both sides are
+    // compared as UTC timestamps. The cutoff is sent as an ISO string with a Z
+    // offset so its meaning does not depend on how the driver types a Date.
     let total = 0;
     for (let i = 0; i < MAX_PURGE_BATCHES; i++) {
       const deleted = await this.prisma.$executeRaw`
         DELETE FROM "outbox_events"
         WHERE "id" IN (
           SELECT "id" FROM "outbox_events"
-          WHERE "sentAt" IS NOT NULL AND "failedAt" IS NULL AND "sentAt" < ${cutoff}
+          WHERE "sentAt" IS NOT NULL AND "failedAt" IS NULL
+            AND "sentAt" < (${cutoff.toISOString()}::timestamptz AT TIME ZONE 'UTC')
           LIMIT ${PURGE_BATCH_SIZE})`;
       total += deleted;
       if (deleted < PURGE_BATCH_SIZE) break;
@@ -178,11 +184,15 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
         // the writer that committed first. A sequence can leave gaps after a
         // rollback, which is harmless because only the order is used. Not
         // verified against a live database.
+        // "nextAttemptAt" is a UTC "timestamp" with no time zone (Prisma's
+        // DateTime), so it is compared with now() in UTC; a bare now() would
+        // read the column in the session TimeZone and break the backoff on a
+        // server not set to UTC.
         const [row] = await tx.$queryRaw<OutboxRow[]>`
           SELECT o."id", o."channel", o."eventType", o."aggregateId", o."payload", o."attempts", o."seq", o."traceContext"
           FROM "outbox_events" o
           WHERE o."sentAt" IS NULL AND o."failedAt" IS NULL
-            AND (o."nextAttemptAt" IS NULL OR o."nextAttemptAt" <= now())
+            AND (o."nextAttemptAt" IS NULL OR o."nextAttemptAt" <= (now() AT TIME ZONE 'UTC'))
             AND NOT EXISTS (
               SELECT 1 FROM "outbox_events" o2
               WHERE o2."aggregateId" = o."aggregateId"

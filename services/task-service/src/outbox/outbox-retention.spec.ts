@@ -33,11 +33,12 @@ describe('outbox retention', () => {
     expect(sql).toContain('DELETE FROM "outbox_events"');
     expect(sql).toContain('"sentAt" IS NOT NULL');
     expect(sql).toContain('"failedAt" IS NULL');
-    expect(sql).toContain('"sentAt" < ?');
+    // Compared as UTC timestamps, so a non-UTC session TimeZone cannot shift it.
+    expect(sql).toContain(`"sentAt" < (?::timestamptz AT TIME ZONE 'UTC')`);
     // Bounded: the subquery picks at most one batch of ids.
     expect(sql).toMatch(/WHERE "id" IN \( SELECT "id" FROM "outbox_events" WHERE .* LIMIT \?\)/);
     // Parameters: the cutoff (now - 168 h) and the batch size.
-    expect(call[1]).toEqual(new Date(now - 168 * HOUR));
+    expect(call[1]).toBe(new Date(now - 168 * HOUR).toISOString());
     expect(call[2]).toBe(1000);
   });
 

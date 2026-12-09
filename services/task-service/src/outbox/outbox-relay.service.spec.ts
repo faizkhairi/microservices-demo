@@ -104,7 +104,7 @@ describe('OutboxRelayService', () => {
   it('claims only rows that are due', async () => {
     await relay.processBatch();
 
-    expect(claimSql()).toContain('(o."nextAttemptAt" IS NULL OR o."nextAttemptAt" <= now())');
+    expect(claimSql()).toContain(`(o."nextAttemptAt" IS NULL OR o."nextAttemptAt" <= (now() AT TIME ZONE 'UTC'))`);
   });
 
   it('publishes a Kafka row keyed by the aggregate and carrying the outbox id, then marks it sent', async () => {
