@@ -2,29 +2,36 @@ import { createHmac } from 'crypto';
 import { signServiceToken } from './service-token';
 
 describe('signServiceToken', () => {
-  const saved = process.env.JWT_SECRET;
+  const saved = process.env.SERVICE_JWT_SECRET;
 
   afterEach(() => {
-    process.env.JWT_SECRET = saved;
+    process.env.SERVICE_JWT_SECRET = saved;
   });
 
   it('refuses to sign with a secret shorter than 32 characters', () => {
-    process.env.JWT_SECRET = 'too-short';
+    process.env.SERVICE_JWT_SECRET = 'too-short';
 
     expect(() => signServiceToken()).toThrow(/too short/);
   });
 
   it('refuses to sign without JWT_SECRET', () => {
-    delete process.env.JWT_SECRET;
+    delete process.env.SERVICE_JWT_SECRET;
 
-    expect(() => signServiceToken()).toThrow(/JWT_SECRET is not set/);
+    expect(() => signServiceToken()).toThrow(/SERVICE_JWT_SECRET is not set/);
+  });
+
+  it('does not sign with JWT_SECRET: the user secret is not the service secret', () => {
+    delete process.env.SERVICE_JWT_SECRET;
+    process.env.JWT_SECRET = 'jest-only-secret-0123456789-abcdefghij';
+
+    expect(() => signServiceToken()).toThrow(/SERVICE_JWT_SECRET is not set/);
   });
 
   describe('with a valid secret', () => {
     const secret = 'x'.repeat(32);
 
     beforeEach(() => {
-      process.env.JWT_SECRET = secret;
+      process.env.SERVICE_JWT_SECRET = secret;
     });
 
     const decode = (token: string) => {
@@ -53,6 +60,7 @@ describe('signServiceToken', () => {
     it('carries the service identity: sub, typ service and the notification-service audience', () => {
       const { claims } = decode(signServiceToken());
 
+      expect(claims.iss).toBe('queue-worker');
       expect(claims.sub).toBe('queue-worker');
       expect(claims.typ).toBe('service');
       expect(claims.aud).toBe('notification-service');

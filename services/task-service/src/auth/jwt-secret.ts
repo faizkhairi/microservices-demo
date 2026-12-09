@@ -1,8 +1,26 @@
-/** Shortest JWT secret accepted: 32 characters, so a short guessable value fails at startup. */
+/** Shortest secret accepted: 32 characters, so a short guessable value fails at startup. */
 export const MIN_JWT_SECRET_LENGTH = 32;
 
+type SecretName = 'JWT_SECRET' | 'SERVICE_JWT_SECRET';
+
+function readSecret(name: SecretName): string {
+  const secret = process.env[name];
+  if (!secret) {
+    throw new Error(
+      `${name} is not set. Set it in .env (see .env.example); it must be at least ${MIN_JWT_SECRET_LENGTH} characters.`,
+    );
+  }
+  if (secret.length < MIN_JWT_SECRET_LENGTH) {
+    throw new Error(
+      `${name} is too short (${secret.length} characters). Use at least ${MIN_JWT_SECRET_LENGTH}.`,
+    );
+  }
+  return secret;
+}
+
 /**
- * Returns the shared JWT signing secret from `JWT_SECRET`.
+ * Returns the secret that signs and verifies USER tokens, from `JWT_SECRET`.
+ * Only auth-service signs with it; the other services only verify.
  *
  * There is deliberately no default. A built-in fallback would let anyone who
  * has read the source mint tokens for a deployment that forgot to set the
@@ -11,16 +29,16 @@ export const MIN_JWT_SECRET_LENGTH = 32;
  * during start-up and not on the first request.
  */
 export function getJwtSecret(): string {
-  const secret = process.env.JWT_SECRET;
-  if (!secret) {
-    throw new Error(
-      `JWT_SECRET is not set. Set it in .env (see .env.example); it must be at least ${MIN_JWT_SECRET_LENGTH} characters.`,
-    );
-  }
-  if (secret.length < MIN_JWT_SECRET_LENGTH) {
-    throw new Error(
-      `JWT_SECRET is too short (${secret.length} characters). Use at least ${MIN_JWT_SECRET_LENGTH}.`,
-    );
-  }
-  return secret;
+  return readSecret('JWT_SECRET');
+}
+
+/**
+ * Returns the secret for SERVICE tokens, from `SERVICE_JWT_SECRET`. It is
+ * separate from `JWT_SECRET` on purpose: only queue-worker (signs) and
+ * notification-service (verifies) hold it, so no other service can mint a
+ * service token, and a leaked user secret cannot mint one either. Same
+ * fail-fast rules as `getJwtSecret`.
+ */
+export function getServiceJwtSecret(): string {
+  return readSecret('SERVICE_JWT_SECRET');
 }

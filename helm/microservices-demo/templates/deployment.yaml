@@ -49,6 +49,13 @@ spec:
                   name: {{ include "microservices-demo.fullname" $ }}-secrets
                   key: JWT_SECRET
             {{- end }}
+            {{- if $svc.serviceJwtSecret }}
+            - name: SERVICE_JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "microservices-demo.fullname" $ }}-secrets
+                  key: SERVICE_JWT_SECRET
+            {{- end }}
           envFrom:
             - configMapRef:
                 name: {{ include "microservices-demo.fullname" $ }}-config

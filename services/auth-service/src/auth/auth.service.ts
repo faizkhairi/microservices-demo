@@ -8,6 +8,7 @@ import { JwtService } from '@nestjs/jwt';
 import { Prisma } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
+import { USER_TOKEN_ISSUER } from './strategies/jwt.strategy';
 import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
 import * as bcrypt from 'bcrypt';
@@ -102,7 +103,10 @@ export class AuthService {
     // and the `refresh` marker, so an access token cannot be replayed here.
     let claims: { sub?: string; typ?: string };
     try {
-      claims = this.jwtService.verify(refreshToken, { algorithms: ['HS256'] });
+      claims = this.jwtService.verify(refreshToken, {
+        algorithms: ['HS256'],
+        issuer: USER_TOKEN_ISSUER,
+      });
     } catch {
       throw new UnauthorizedException('Invalid refresh token');
     }
@@ -220,6 +224,7 @@ export class AuthService {
     // refresh_tokens.token column rejects the second one.
     const accessToken = this.jwtService.sign(payload, {
       expiresIn: process.env.JWT_EXPIRES_IN || '15m',
+      issuer: USER_TOKEN_ISSUER,
       jwtid: randomUUID(),
     });
 
@@ -228,6 +233,7 @@ export class AuthService {
       { ...payload, typ: REFRESH_TOKEN_TYP },
       {
         expiresIn: process.env.REFRESH_TOKEN_EXPIRES_IN || '7d',
+        issuer: USER_TOKEN_ISSUER,
         jwtid: randomUUID(),
       },
     );

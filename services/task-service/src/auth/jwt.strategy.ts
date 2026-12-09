@@ -3,6 +3,9 @@ import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy } from 'passport-jwt';
 import { getJwtSecret } from './jwt-secret';
 
+/** `iss` claim of user tokens. Only auth-service issues them. */
+export const USER_TOKEN_ISSUER = 'auth-service';
+
 export interface JwtPayload {
   sub: string;
   email: string;
@@ -20,6 +23,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       ignoreExpiration: false,
       secretOrKey: getJwtSecret(),
       algorithms: ['HS256'],
+      issuer: USER_TOKEN_ISSUER,
     });
   }
 

@@ -5,7 +5,7 @@ import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuthModule } from './auth.module';
-import { getJwtSecret } from './jwt-secret';
+import { getJwtSecret, getServiceJwtSecret } from './jwt-secret';
 
 /**
  * Drives the real AuthModule (controller, service, JwtModule and passport
@@ -179,7 +179,7 @@ describe('Auth endpoints over HTTP', () => {
     const { user } = await registerAndLogin('hs512@example.com');
     const forged = new JwtService({ secret: getJwtSecret() }).sign(
       { sub: user.id, email: 'hs512@example.com' },
-      { algorithm: 'HS512', expiresIn: '5m' },
+      { algorithm: 'HS512', expiresIn: '5m', issuer: 'auth-service' },
     );
 
     const me = await call('GET', '/auth/me', { token: forged });
@@ -199,7 +199,7 @@ describe('Auth endpoints over HTTP', () => {
     const { user } = await registerAndLogin('service-on-user@example.com');
     const serviceToken = new JwtService({ secret: getJwtSecret() }).sign(
       { sub: user.id, typ: 'service', aud: 'notification-service' },
-      { expiresIn: '1m' },
+      { expiresIn: '1m', issuer: 'auth-service' },
     );
 
     const me = await call('GET', '/auth/me', { token: serviceToken });
@@ -294,5 +294,48 @@ describe('Auth endpoints over HTTP', () => {
     await call('POST', '/auth/refresh', { body: { refreshToken } });
 
     expect(prisma.refreshTokens.some((r) => r.userId === victim.user.id)).toBe(true);
+  });
+
+  describe('token issuer and secret', () => {
+    it('rejects a user token signed with SERVICE_JWT_SECRET', async () => {
+      const { user } = await registerAndLogin('svc-secret@example.com');
+      const forged = new JwtService({ secret: getServiceJwtSecret() }).sign(
+        { sub: user.id, email: 'svc-secret@example.com' },
+        { expiresIn: '5m', issuer: 'auth-service' },
+      );
+
+      expect((await call('GET', '/auth/me', { token: forged })).status).toBe(401);
+    });
+
+    it.each([
+      ['another issuer', { issuer: 'queue-worker' }],
+      ['no issuer', {}],
+    ])('rejects a user token with %s on a user route', async (_label, opts) => {
+      const { user } = await registerAndLogin(`iss-${Math.random()}@example.com`);
+      const forged = new JwtService({ secret: getJwtSecret() }).sign(
+        { sub: user.id, email: 'iss@example.com' },
+        { expiresIn: '5m', ...opts },
+      );
+
+      expect((await call('GET', '/auth/me', { token: forged })).status).toBe(401);
+    });
+
+    it('rejects a stored refresh token that was not issued by auth-service', async () => {
+      const { user } = await registerAndLogin('foreign-refresh@example.com');
+      const foreign = new JwtService({ secret: getJwtSecret() }).sign(
+        { sub: user.id, email: 'foreign-refresh@example.com', typ: 'refresh' },
+        { expiresIn: '7d', issuer: 'someone-else' },
+      );
+      prisma.refreshTokens.push({
+        id: 'rt-foreign',
+        token: foreign,
+        userId: user.id,
+        expiresAt: new Date(Date.now() + 60_000),
+      });
+
+      const res = await call('POST', '/auth/refresh', { body: { refreshToken: foreign } });
+
+      expect(res.status).toBe(401);
+    });
   });
 });

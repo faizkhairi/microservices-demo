@@ -16,12 +16,20 @@ import { NotificationsService } from './notifications.service';
  */
 describe('NotificationsController authentication', () => {
   const secret = 'test-secret-'.padEnd(40, 'x'); // the services require 32 characters or more
+  const serviceSecret = 'test-service-secret-'.padEnd(48, 'y'); // SERVICE_JWT_SECRET: a different secret
   let app: INestApplication;
   let port: number;
   let jwt: JwtService;
+  /** A user token as auth-service issues it: JWT_SECRET, `iss: auth-service`. */
+  const sign = (claims: object, opts: object = {}) =>
+    jwt.sign(claims, { issuer: 'auth-service', ...opts });
+  /** A service token as queue-worker issues it: SERVICE_JWT_SECRET, `iss: queue-worker`. */
+  const signService = (claims: object, opts: object = {}) =>
+    new JwtService({ secret: serviceSecret }).sign(claims, { issuer: 'queue-worker', ...opts });
   let create: jest.Mock;
   let findAll: jest.Mock;
   let savedSecret: string | undefined;
+  let savedServiceSecret: string | undefined;
 
   const body = {
     userId: 'u1',
@@ -32,7 +40,9 @@ describe('NotificationsController authentication', () => {
 
   beforeAll(async () => {
     savedSecret = process.env.JWT_SECRET;
+    savedServiceSecret = process.env.SERVICE_JWT_SECRET;
     process.env.JWT_SECRET = secret;
+    process.env.SERVICE_JWT_SECRET = serviceSecret;
     create = jest.fn().mockResolvedValue({ id: 'n1' });
     findAll = jest.fn().mockResolvedValue([]);
 
@@ -58,6 +68,8 @@ describe('NotificationsController authentication', () => {
     await app.close();
     if (savedSecret === undefined) delete process.env.JWT_SECRET;
     else process.env.JWT_SECRET = savedSecret;
+    if (savedServiceSecret === undefined) delete process.env.SERVICE_JWT_SECRET;
+    else process.env.SERVICE_JWT_SECRET = savedServiceSecret;
   });
 
   beforeEach(() => {
@@ -129,7 +141,7 @@ describe('NotificationsController authentication', () => {
   });
 
   it('rejects POST /notifications/send with an expired token', async () => {
-    const expired = jwt.sign({ sub: 'u1', email: 'a@b.c' }, { expiresIn: '-10s' });
+    const expired = sign({ sub: 'u1', email: 'a@b.c' }, { expiresIn: '-10s' });
 
     const res = await post('/notifications/send', body, { authorization: `Bearer ${expired}` });
 
@@ -138,7 +150,7 @@ describe('NotificationsController authentication', () => {
   });
 
   it('rejects a service token signed with HS512 even when the secret is right', async () => {
-    const token = jwt.sign(serviceClaims, { algorithm: 'HS512' });
+    const token = signService(serviceClaims, { algorithm: 'HS512' });
 
     const res = await post('/notifications/send', body, { authorization: `Bearer ${token}` });
 
@@ -148,7 +160,7 @@ describe('NotificationsController authentication', () => {
 
   it('rejects a user token, so a user cannot notify another user', async () => {
     // The shape auth-service issues: sub and email, no typ claim.
-    const userToken = jwt.sign({ sub: 'u2', email: 'u2@b.c' });
+    const userToken = sign({ sub: 'u2', email: 'u2@b.c' });
 
     const res = await post('/notifications/send', body, { authorization: `Bearer ${userToken}` });
 
@@ -157,7 +169,7 @@ describe('NotificationsController authentication', () => {
   });
 
   it('rejects a token that claims another typ', async () => {
-    const token = jwt.sign({ ...serviceClaims, typ: 'user' });
+    const token = signService({ ...serviceClaims, typ: 'user' });
 
     const res = await post('/notifications/send', body, { authorization: `Bearer ${token}` });
 
@@ -166,7 +178,7 @@ describe('NotificationsController authentication', () => {
   });
 
   it('creates the notification when the token is a service token', async () => {
-    const token = jwt.sign(serviceClaims);
+    const token = signService(serviceClaims);
 
     const res = await post('/notifications/send', body, { authorization: `Bearer ${token}` });
 
@@ -176,7 +188,7 @@ describe('NotificationsController authentication', () => {
   });
 
   it('rejects a service token without the notification-service audience', async () => {
-    const token = jwt.sign({ sub: 'queue-worker', typ: 'service' });
+    const token = signService({ sub: 'queue-worker', typ: 'service' });
 
     const res = await post('/notifications/send', body, { authorization: `Bearer ${token}` });
 
@@ -185,7 +197,7 @@ describe('NotificationsController authentication', () => {
   });
 
   it('rejects a service token minted for another audience', async () => {
-    const token = jwt.sign({ ...serviceClaims, aud: 'search-service' });
+    const token = signService({ ...serviceClaims, aud: 'search-service' });
 
     const res = await post('/notifications/send', body, { authorization: `Bearer ${token}` });
 
@@ -194,7 +206,7 @@ describe('NotificationsController authentication', () => {
   });
 
   it('rejects a refresh token on /send', async () => {
-    const token = jwt.sign({ sub: 'u2', email: 'u2@b.c', typ: 'refresh' });
+    const token = sign({ sub: 'u2', email: 'u2@b.c', typ: 'refresh' });
 
     const res = await post('/notifications/send', body, { authorization: `Bearer ${token}` });
 
@@ -203,21 +215,74 @@ describe('NotificationsController authentication', () => {
   });
 
   it('serves a user access token on a user route', async () => {
-    const token = jwt.sign({ sub: 'u2', email: 'u2@b.c' });
+    const token = sign({ sub: 'u2', email: 'u2@b.c' });
 
     expect(await getStatus('/notifications', token)).toBe(200);
     expect(findAll).toHaveBeenCalledTimes(1);
   });
 
   it('rejects a service token on a user route', async () => {
-    const token = jwt.sign(serviceClaims);
+    const token = signService(serviceClaims);
 
     expect(await getStatus('/notifications', token)).toBe(401);
     expect(findAll).not.toHaveBeenCalled();
   });
 
   it('rejects a refresh token used as a bearer access token on a user route', async () => {
-    const token = jwt.sign({ sub: 'u2', email: 'u2@b.c', typ: 'refresh' });
+    const token = sign({ sub: 'u2', email: 'u2@b.c', typ: 'refresh' });
+
+    expect(await getStatus('/notifications', token)).toBe(401);
+    expect(findAll).not.toHaveBeenCalled();
+  });
+
+  it('rejects a service token signed with JWT_SECRET, the user secret', async () => {
+    const token = new JwtService({ secret }).sign(serviceClaims, { issuer: 'queue-worker' });
+
+    const res = await post('/notifications/send', body, { authorization: `Bearer ${token}` });
+
+    expect(res.status).toBe(401);
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['another issuer', { issuer: 'auth-service' }],
+    ['no issuer', {}],
+  ])('rejects a service token with %s', async (_label, opts) => {
+    const token = new JwtService({ secret: serviceSecret }).sign(serviceClaims, opts);
+
+    const res = await post('/notifications/send', body, { authorization: `Bearer ${token}` });
+
+    expect(res.status).toBe(401);
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('rejects a user token signed with SERVICE_JWT_SECRET on a user route', async () => {
+    const token = new JwtService({ secret: serviceSecret }).sign(
+      { sub: 'u2', email: 'u2@b.c' },
+      { issuer: 'auth-service' },
+    );
+
+    expect(await getStatus('/notifications', token)).toBe(401);
+    expect(findAll).not.toHaveBeenCalled();
+  });
+
+  it('rejects a user token signed with SERVICE_JWT_SECRET on /send', async () => {
+    const token = new JwtService({ secret: serviceSecret }).sign(
+      { sub: 'u2', email: 'u2@b.c' },
+      { issuer: 'auth-service' },
+    );
+
+    const res = await post('/notifications/send', body, { authorization: `Bearer ${token}` });
+
+    expect(res.status).toBe(401);
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['another issuer', { issuer: 'queue-worker' }],
+    ['no issuer', {}],
+  ])('rejects a user token with %s on a user route', async (_label, opts) => {
+    const token = jwt.sign({ sub: 'u2', email: 'u2@b.c' }, opts);
 
     expect(await getStatus('/notifications', token)).toBe(401);
     expect(findAll).not.toHaveBeenCalled();

@@ -8,7 +8,7 @@ import { PrismaService } from '../prisma/prisma.service';
 describe('AuthService', () => {
   const jwtService = new JwtService({ secret: 'test-secret' });
   const signRefresh = (claims: Record<string, unknown> = {}) =>
-    jwtService.sign({ sub: 'user-1', email: 'user@example.com', typ: 'refresh', ...claims }, { expiresIn: '7d' });
+    jwtService.sign({ sub: 'user-1', email: 'user@example.com', typ: 'refresh', ...claims }, { expiresIn: '7d', issuer: 'auth-service' });
   let service: AuthService;
   let prisma: {
     user: {
@@ -120,14 +120,16 @@ describe('AuthService', () => {
       // The JWT itself must round-trip: it was issued with the same secret
       // used to verify it, and carries the expected claims.
       const jwt = new JwtService({ secret: 'test-secret' });
-      const decoded = jwt.verify(result.accessToken) as { sub: string; email: string };
+      const decoded = jwt.verify(result.accessToken) as { sub: string; email: string; iss: string };
       expect(decoded.sub).toBe('user-1');
       expect(decoded.email).toBe('user@example.com');
+      expect(decoded.iss).toBe('auth-service');
 
       // User access tokens carry no typ claim; refresh tokens are marked.
       expect(decoded).not.toHaveProperty('typ');
-      const refreshDecoded = jwt.verify(result.refreshToken) as { typ?: string };
+      const refreshDecoded = jwt.verify(result.refreshToken) as { typ?: string; iss?: string };
       expect(refreshDecoded.typ).toBe('refresh');
+      expect(refreshDecoded.iss).toBe('auth-service');
 
       expect(prisma.refreshToken.create).toHaveBeenCalledTimes(1);
       const storedToken = prisma.refreshToken.create.mock.calls[0][0].data.token;
@@ -233,10 +235,30 @@ describe('AuthService', () => {
     });
 
     it('rejects an access token (no typ claim) even if its string is in the database', async () => {
-      const accessToken = jwtService.sign({ sub: 'user-1', email: 'user@example.com' });
+      const accessToken = jwtService.sign(
+        { sub: 'user-1', email: 'user@example.com' },
+        { issuer: 'auth-service' },
+      );
       prisma.refreshToken.findUnique.mockResolvedValue(rowFor(accessToken));
 
       await expect(service.refreshTokens(accessToken)).rejects.toBeInstanceOf(UnauthorizedException);
+      expect(prisma.refreshToken.create).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['another issuer', { issuer: 'someone-else' }],
+      ['no issuer', {}],
+    ])('rejects a refresh token with %s even when its string is stored', async (_label, opts) => {
+      const token = jwtService.sign(
+        { sub: 'user-1', email: 'user@example.com', typ: 'refresh' },
+        { expiresIn: '7d', ...opts },
+      );
+      prisma.refreshToken.findUnique.mockResolvedValue(rowFor(token));
+      prisma.refreshToken.deleteMany.mockResolvedValue({ count: 1 });
+
+      await expect(service.refreshTokens(token)).rejects.toBeInstanceOf(UnauthorizedException);
+
+      expect(prisma.$transaction).not.toHaveBeenCalled();
       expect(prisma.refreshToken.create).not.toHaveBeenCalled();
     });
 
@@ -245,7 +267,7 @@ describe('AuthService', () => {
       // only the typ check can reject it. A DB miss must not be what saves us.
       const serviceToken = jwtService.sign(
         { sub: 'user-1', email: 'user@example.com', typ: 'service' },
-        { expiresIn: '7d' },
+        { expiresIn: '7d', issuer: 'auth-service' },
       );
       prisma.refreshToken.findUnique.mockResolvedValue(rowFor(serviceToken));
       prisma.refreshToken.deleteMany.mockResolvedValue({ count: 1 });

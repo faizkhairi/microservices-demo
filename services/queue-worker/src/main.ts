@@ -1,10 +1,10 @@
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module';
-import { getJwtSecret } from './auth/jwt-secret';
+import { getServiceJwtSecret } from './auth/jwt-secret';
 
 async function bootstrap() {
-  // Fail at start-up, not on the first job, when the shared secret is missing.
-  getJwtSecret();
+  // Fail at start-up, not on the first job, when the service secret is missing.
+  getServiceJwtSecret();
 
   const app = await NestFactory.create(AppModule);
 

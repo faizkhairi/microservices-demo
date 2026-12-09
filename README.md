@@ -75,10 +75,13 @@ cd microservices-demo
 # Copy environment variables
 cp .env.example .env
 
-# Set JWT_SECRET, POSTGRES_PASSWORD and GRAFANA_ADMIN_PASSWORD in .env. All three
-# are required and ship empty, so compose fails until you fill them in.
-# JWT_SECRET needs 32+ characters. Generate values, then paste each after its name=
+# Set JWT_SECRET, SERVICE_JWT_SECRET, POSTGRES_PASSWORD and GRAFANA_ADMIN_PASSWORD
+# in .env. All four are required and ship empty, so compose fails until you fill
+# them in. Both JWT secrets need 32+ characters and must be different values:
+# JWT_SECRET signs user tokens, SERVICE_JWT_SECRET only signs and verifies the
+# worker-to-notification token. Generate values, then paste each after its name=
 openssl rand -base64 48   # for JWT_SECRET
+openssl rand -base64 48   # for SERVICE_JWT_SECRET (run again, do not reuse)
 openssl rand -hex 24      # for POSTGRES_PASSWORD (URL-safe) and GRAFANA_ADMIN_PASSWORD
 
 # Start all services with Docker Compose
@@ -402,9 +405,11 @@ tested.
 
 **What is not hardened:**
 - Secrets management: JWT secrets, DB credentials, and SMTP config are read
-  from plain environment variables. `JWT_SECRET` has no fallback: services
-  refuse to start without a value of 32 or more characters. There is no
-  vault/KMS integration.
+  from plain environment variables. `JWT_SECRET` and `SERVICE_JWT_SECRET` have
+  no fallback: services refuse to start without a value of 32 or more
+  characters. `SERVICE_JWT_SECRET` reaches only queue-worker and
+  notification-service, so a service that verifies user tokens cannot mint
+  service tokens. There is no vault/KMS integration.
 - No multi-node deployment testing: the Kubernetes manifests and Helm chart
   are provided and dry-run validated, but have not been exercised against a
   real multi-node cluster under load.

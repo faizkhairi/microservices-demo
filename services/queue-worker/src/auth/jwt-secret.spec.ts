@@ -1,4 +1,4 @@
-import { getJwtSecret, MIN_JWT_SECRET_LENGTH } from './jwt-secret';
+import { getJwtSecret, getServiceJwtSecret, MIN_JWT_SECRET_LENGTH } from './jwt-secret';
 
 describe('JWT secret', () => {
   const saved = process.env.JWT_SECRET;
@@ -23,5 +23,38 @@ describe('JWT secret', () => {
     process.env.JWT_SECRET = 'x'.repeat(MIN_JWT_SECRET_LENGTH);
 
     expect(getJwtSecret()).toBe(process.env.JWT_SECRET);
+  });
+});
+
+describe('service JWT secret', () => {
+  const saved = process.env.SERVICE_JWT_SECRET;
+
+  afterEach(() => {
+    process.env.SERVICE_JWT_SECRET = saved;
+  });
+
+  it('refuses a missing SERVICE_JWT_SECRET with a clear message', () => {
+    delete process.env.SERVICE_JWT_SECRET;
+
+    expect(() => getServiceJwtSecret()).toThrow(/SERVICE_JWT_SECRET is not set.*\.env\.example/);
+  });
+
+  it('refuses a service secret shorter than the minimum', () => {
+    process.env.SERVICE_JWT_SECRET = 'abcdefgh'.repeat(4).slice(0, MIN_JWT_SECRET_LENGTH - 1);
+
+    expect(() => getServiceJwtSecret()).toThrow(/SERVICE_JWT_SECRET is too short/);
+  });
+
+  it('returns a service secret of the minimum length', () => {
+    process.env.SERVICE_JWT_SECRET = 'abcdefgh'.repeat(4).slice(0, MIN_JWT_SECRET_LENGTH);
+
+    expect(getServiceJwtSecret()).toBe(process.env.SERVICE_JWT_SECRET);
+  });
+
+  it('reads SERVICE_JWT_SECRET, never JWT_SECRET', () => {
+    delete process.env.SERVICE_JWT_SECRET;
+
+    expect(process.env.JWT_SECRET).toBeTruthy();
+    expect(() => getServiceJwtSecret()).toThrow(/SERVICE_JWT_SECRET/);
   });
 });

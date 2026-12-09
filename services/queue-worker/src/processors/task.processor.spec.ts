@@ -13,11 +13,11 @@ describe('TaskProcessor', () => {
     processor = new TaskProcessor();
     jest.clearAllMocks();
     process.env.NOTIFICATION_SERVICE_URL = 'http://notification-service:4004';
-    process.env.JWT_SECRET = 'worker-test-secret-0123456789-abcdefghij';
+    process.env.SERVICE_JWT_SECRET = 'worker-test-secret-0123456789-abcdefghij';
   });
 
   afterAll(() => {
-    delete process.env.JWT_SECRET;
+    delete process.env.SERVICE_JWT_SECRET;
   });
 
   /** Checks the HS256 signature and expiry the way a verifier would. */
@@ -69,20 +69,21 @@ describe('TaskProcessor', () => {
 
       const config = mockedAxios.post.mock.calls[0][2];
       const claims = verifyBearer(config?.headers?.Authorization, 'worker-test-secret-0123456789-abcdefghij');
+      expect(claims.iss).toBe('queue-worker');
       expect(claims.sub).toBe('queue-worker');
       expect(claims.typ).toBe('service');
       expect(claims.aud).toBe('notification-service');
     },
   );
 
-  it('fails the job without calling the notification service when JWT_SECRET is unset', async () => {
-    delete process.env.JWT_SECRET;
+  it('fails the job without calling the notification service when SERVICE_JWT_SECRET is unset', async () => {
+    delete process.env.SERVICE_JWT_SECRET;
 
     await expect(
       processor.process(
         makeJob('task.created', { userId: 'user-1', taskId: 'task-1', title: 'Write tests' }),
       ),
-    ).rejects.toThrow('JWT_SECRET');
+    ).rejects.toThrow('SERVICE_JWT_SECRET');
 
     expect(mockedAxios.post).not.toHaveBeenCalled();
   });

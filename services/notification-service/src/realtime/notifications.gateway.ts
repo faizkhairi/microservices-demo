@@ -8,7 +8,7 @@ import {
 import { JwtService } from '@nestjs/jwt';
 import { Logger } from '@nestjs/common';
 import { Server, Socket } from 'socket.io';
-import { JwtPayload } from '../auth/jwt.strategy';
+import { JwtPayload, USER_TOKEN_ISSUER } from '../auth/jwt.strategy';
 import { getJwtSecret } from '../auth/jwt-secret';
 
 export interface NotificationPayload {
@@ -85,6 +85,7 @@ export class NotificationsGateway
       const payload = this.jwtService.verify<JwtPayload>(token, {
         secret: getJwtSecret(),
         algorithms: ['HS256'],
+        issuer: USER_TOKEN_ISSUER,
       });
       // Only user access tokens (no typ claim) may open a socket.
       if (payload.typ !== undefined) {

@@ -257,6 +257,7 @@ services:
       NOTIFICATION_SERVICE_PORT: 4004
       DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env, see .env.example}@notification-db:5432/notification_db
       JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env, see .env.example}
+      SERVICE_JWT_SECRET: ${SERVICE_JWT_SECRET:?set SERVICE_JWT_SECRET in .env, see .env.example}
       SMTP_HOST: mailpit
       SMTP_PORT: 1025
       SMTP_FROM: noreply@microservices-demo.local
@@ -297,7 +298,7 @@ services:
       REDIS_HOST: redis
       REDIS_PORT: 6379
       NOTIFICATION_SERVICE_URL: http://notification-service:4004
-      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env, see .env.example}
+      SERVICE_JWT_SECRET: ${SERVICE_JWT_SECRET:?set SERVICE_JWT_SECRET in .env, see .env.example}
     depends_on:
       redis:
         condition: service_healthy

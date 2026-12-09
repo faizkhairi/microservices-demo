@@ -4,7 +4,7 @@ import { INestApplication } from '@nestjs/common';
 import { JwtModule, JwtService } from '@nestjs/jwt';
 import { PassportModule } from '@nestjs/passport';
 import { Test } from '@nestjs/testing';
-import { getJwtSecret } from '../auth/jwt-secret';
+import { getJwtSecret, getServiceJwtSecret } from '../auth/jwt-secret';
 import { JwtStrategy } from '../auth/jwt.strategy';
 import { UsersController } from './users.controller';
 import { UsersService } from './users.service';
@@ -17,6 +17,9 @@ describe('UsersController authentication', () => {
   let app: INestApplication;
   let port: number;
   let jwt: JwtService;
+  /** Signs like auth-service does: `iss` is auth-service unless a test overrides it. */
+  const sign = (claims: object, opts: object = {}) =>
+    jwt.sign(claims, { issuer: 'auth-service', ...opts });
   let findOne: jest.Mock;
 
   beforeAll(async () => {
@@ -59,7 +62,7 @@ describe('UsersController authentication', () => {
   }
 
   it('accepts a user access token (sub and email, no typ)', async () => {
-    const token = jwt.sign({ sub: 'u1', email: 'u1@example.com' });
+    const token = sign({ sub: 'u1', email: 'u1@example.com' });
 
     expect(await get('/users/u1', token)).toBe(200);
     expect(findOne).toHaveBeenCalledTimes(1);
@@ -70,21 +73,45 @@ describe('UsersController authentication', () => {
   });
 
   it('rejects a token signed with HS512 even when the secret is right', async () => {
-    const token = jwt.sign({ sub: 'u1', email: 'u1@example.com' }, { algorithm: 'HS512' });
+    const token = sign({ sub: 'u1', email: 'u1@example.com' }, { algorithm: 'HS512' });
 
     expect(await get('/users/u1', token)).toBe(401);
     expect(findOne).not.toHaveBeenCalled();
   });
 
   it('rejects a refresh token used as a bearer access token', async () => {
-    const token = jwt.sign({ sub: 'u1', email: 'u1@example.com', typ: 'refresh' });
+    const token = sign({ sub: 'u1', email: 'u1@example.com', typ: 'refresh' });
 
     expect(await get('/users/u1', token)).toBe(401);
     expect(findOne).not.toHaveBeenCalled();
   });
 
   it('rejects a service token on a user route', async () => {
-    const token = jwt.sign({ sub: 'queue-worker', typ: 'service', aud: 'notification-service' });
+    const token = sign({ sub: 'queue-worker', typ: 'service', aud: 'notification-service' });
+
+    expect(await get('/users/u1', token)).toBe(401);
+    expect(findOne).not.toHaveBeenCalled();
+  });
+
+  it('rejects a user token signed with SERVICE_JWT_SECRET', async () => {
+    const token = new JwtService({ secret: getServiceJwtSecret() }).sign(
+      { sub: 'u1', email: 'u1@example.com' },
+      { issuer: 'auth-service' },
+    );
+
+    expect(await get('/users/u1', token)).toBe(401);
+    expect(findOne).not.toHaveBeenCalled();
+  });
+
+  it('rejects a user token from another issuer', async () => {
+    const token = sign({ sub: 'u1', email: 'u1@example.com' }, { issuer: 'queue-worker' });
+
+    expect(await get('/users/u1', token)).toBe(401);
+    expect(findOne).not.toHaveBeenCalled();
+  });
+
+  it('rejects a user token with no issuer', async () => {
+    const token = jwt.sign({ sub: 'u1', email: 'u1@example.com' });
 
     expect(await get('/users/u1', token)).toBe(401);
     expect(findOne).not.toHaveBeenCalled();
