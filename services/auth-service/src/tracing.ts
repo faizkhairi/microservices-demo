@@ -530,8 +530,11 @@ const redactWholeValue = (value: unknown): unknown =>
 // and "quoted" or `quoted` identifiers are kept. A literal that is not closed
 // runs to the end of the statement.
 const DB_STATEMENT_ATTRIBUTES = new Set(['db.statement', 'db.query.text']);
-const IDENTIFIER_CHAR = /[A-Za-z0-9_$]/;
-const DOLLAR_TAG = /^\$[A-Za-z_]*\$/;
+// Letters, digits, `_`, `$` and any non-ASCII character, as Postgres reads them.
+const IDENTIFIER_CHAR = /[A-Za-z0-9_$\u0080-￿]/;
+// `$$` or `$tag$`: the tag is a Postgres identifier that cannot start with a
+// digit or contain `$` (`$q1$`, `$é$`, `$_a$`).
+const DOLLAR_TAG = /^\$(?:[A-Za-z_\u0080-￿][A-Za-z0-9_\u0080-￿]*)?\$/;
 
 function endOfString(sql: string, open: number, backslashEscapes: boolean): number {
   let i = open + 1;

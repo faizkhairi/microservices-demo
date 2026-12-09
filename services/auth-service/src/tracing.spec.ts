@@ -1822,6 +1822,17 @@ describe('redactSpan database statements', () => {
     expect(sql('SELECT $$never closed')).toBe('SELECT ?');
   });
 
+  it.each([
+    ['SELECT $q1$hunter2$q1$', 'SELECT ?'],
+    ['SELECT $é$x$é$, 1', 'SELECT ?, ?'],
+    ['SELECT $_a9$one$two$_a9$ FROM t', 'SELECT ? FROM t'],
+    ['SELECT $日本$secret$日本$', 'SELECT ?'],
+    ['SELECT é$x$é$ FROM t', 'SELECT é$x$é$ FROM t'],
+    ['SELECT $1, $2$x$2$', 'SELECT $1, $2$x$2$'],
+  ])('reads a dollar tag as a Postgres identifier in %s', (statement, expected) => {
+    expect(sql(statement)).toBe(expected);
+  });
+
   it('treats a backslash as an ordinary character in a plain string', () => {
     expect(sql("SELECT 'C:\\' , 1")).toBe('SELECT ? , ?');
   });
