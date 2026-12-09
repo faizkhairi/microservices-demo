@@ -5,6 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
+import { Prisma } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { RegisterDto } from './dto/register.dto';
@@ -81,7 +82,7 @@ export class AuthService {
     }
 
     // Generate tokens
-    const tokens = await this.generateTokens(user.id, user.email);
+    const tokens = await this.generateTokens(this.prisma, user.id, user.email);
 
     return {
       message: 'Login successful',
@@ -99,49 +100,65 @@ export class AuthService {
   async refreshTokens(refreshToken: string) {
     // The token must be a genuine refresh token: valid signature and expiry,
     // and the `refresh` marker, so an access token cannot be replayed here.
-    let claims: { typ?: string };
+    let claims: { sub?: string; typ?: string };
     try {
       claims = this.jwtService.verify(refreshToken, { algorithms: ['HS256'] });
     } catch {
       throw new UnauthorizedException('Invalid refresh token');
     }
-    if (claims.typ !== REFRESH_TOKEN_TYP) {
+    if (claims.typ !== REFRESH_TOKEN_TYP || typeof claims.sub !== 'string') {
       throw new UnauthorizedException('Invalid refresh token');
     }
+    const userId = claims.sub;
 
-    // Find refresh token in database
-    const storedToken = await this.prisma.refreshToken.findUnique({
-      where: { token: refreshToken },
-      include: { user: true },
+    // Rotation runs in one transaction. Consuming the old row is a
+    // conditional delete, so of two concurrent refreshes with the same token
+    // exactly one sees count 1 and issues new tokens; the other gets 401
+    // instead of a P2025 from deleting a row that is already gone.
+    const outcome = await this.prisma.$transaction(async (tx) => {
+      const storedToken = await tx.refreshToken.findUnique({
+        where: { token: refreshToken },
+        include: { user: true },
+      });
+
+      if (!storedToken) {
+        // A genuine refresh token with no row was already rotated (or logged
+        // out), so someone is replaying it. Revoke every session of that
+        // user, including the newer token the rotation issued. This commits
+        // (the 401 is thrown after the transaction), so it is not rolled back.
+        await tx.refreshToken.deleteMany({ where: { userId } });
+        return { kind: 'reused' as const };
+      }
+
+      const { count } = await tx.refreshToken.deleteMany({
+        where: { id: storedToken.id, token: refreshToken },
+      });
+      if (count !== 1) {
+        return { kind: 'lost-race' as const };
+      }
+
+      if (storedToken.expiresAt < new Date()) {
+        return { kind: 'expired' as const };
+      }
+
+      const tokens = await this.generateTokens(
+        tx,
+        storedToken.user.id,
+        storedToken.user.email,
+      );
+      return { kind: 'rotated' as const, tokens };
     });
 
-    if (!storedToken) {
-      throw new UnauthorizedException('Invalid refresh token');
-    }
-
-    // Check if token is expired
-    if (storedToken.expiresAt < new Date()) {
-      // Delete expired token
-      await this.prisma.refreshToken.delete({
-        where: { id: storedToken.id },
-      });
+    if (outcome.kind === 'expired') {
       throw new UnauthorizedException('Refresh token expired');
     }
-
-    // Generate new tokens
-    const tokens = await this.generateTokens(
-      storedToken.user.id,
-      storedToken.user.email,
-    );
-
-    // Delete old refresh token
-    await this.prisma.refreshToken.delete({
-      where: { id: storedToken.id },
-    });
+    if (outcome.kind !== 'rotated') {
+      throw new UnauthorizedException('Invalid refresh token');
+    }
 
     return {
       message: 'Token refreshed successfully',
-      ...tokens,
+      ...outcome.tokens,
     };
   }
 
@@ -190,7 +207,11 @@ export class AuthService {
   /**
    * Generate JWT access token and refresh token
    */
-  private async generateTokens(userId: string, email: string) {
+  private async generateTokens(
+    db: Prisma.TransactionClient,
+    userId: string,
+    email: string,
+  ) {
     const payload = { sub: userId, email };
 
     // Generate access token (15 minutes)
@@ -215,7 +236,7 @@ export class AuthService {
     const expiresAt = new Date();
     expiresAt.setDate(expiresAt.getDate() + 7); // 7 days from now
 
-    await this.prisma.refreshToken.create({
+    await db.refreshToken.create({
       data: {
         userId,
         token: refreshToken,

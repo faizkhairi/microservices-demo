@@ -25,13 +25,20 @@ interface RefreshRow {
   expiresAt: Date;
 }
 
+/** Lets other in-flight requests run, so two concurrent calls really interleave. */
+const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
+
 function createFakePrisma() {
   const users: UserRow[] = [];
   const refreshTokens: RefreshRow[] = [];
   let seq = 0;
-  return {
+  const fake = {
     users,
     refreshTokens,
+    /** Test hook run at the start of every refresh token lookup. */
+    beforeFind: null as null | (() => Promise<void>),
+    // No isolation or rollback: enough to expose a race, which is the point.
+    $transaction: async <T>(fn: (tx: any) => Promise<T>) => fn(fake),
     user: {
       findUnique: async ({ where }: { where: { id?: string; email?: string } }) =>
         users.find((u) => (where.id ? u.id === where.id : u.email === where.email)) ?? null,
@@ -43,6 +50,8 @@ function createFakePrisma() {
     },
     refreshToken: {
       findUnique: async ({ where }: { where: { token: string } }) => {
+        await fake.beforeFind?.();
+        await tick();
         const row = refreshTokens.find((r) => r.token === where.token);
         if (!row) return null;
         return { ...row, user: users.find((u) => u.id === row.userId) };
@@ -56,12 +65,38 @@ function createFakePrisma() {
         refreshTokens.push(row);
         return row;
       },
+      // Like Prisma, deleting a row that is already gone throws P2025.
       delete: async ({ where }: { where: { id: string } }) => {
+        await tick();
         const i = refreshTokens.findIndex((r) => r.id === where.id);
-        if (i >= 0) refreshTokens.splice(i, 1);
+        if (i < 0) {
+          throw Object.assign(new Error('Record to delete does not exist.'), { code: 'P2025' });
+        }
+        refreshTokens.splice(i, 1);
+      },
+      deleteMany: async ({
+        where,
+      }: {
+        where: { id?: string; token?: string; userId?: string };
+      }) => {
+        await tick();
+        let count = 0;
+        for (let i = refreshTokens.length - 1; i >= 0; i--) {
+          const r = refreshTokens[i];
+          if (
+            (where.id === undefined || r.id === where.id) &&
+            (where.token === undefined || r.token === where.token) &&
+            (where.userId === undefined || r.userId === where.userId)
+          ) {
+            refreshTokens.splice(i, 1);
+            count++;
+          }
+        }
+        return { count };
       },
     },
   };
+  return fake;
 }
 
 describe('Auth endpoints over HTTP', () => {
@@ -196,5 +231,68 @@ describe('Auth endpoints over HTTP', () => {
       (await call('POST', '/auth/refresh', { body: { refreshToken: refreshed.json.refreshToken } }))
         .status,
     ).toBe(200);
+  });
+
+  it('lets exactly one of two concurrent refreshes win and answers the other with 401, not 500', async () => {
+    const { refreshToken, user } = await registerAndLogin('race@example.com');
+    // Hold both lookups until both requests have arrived, so both read the
+    // row before either consumes it. Without this the second request can
+    // arrive after the first finished, which is replay, not a race.
+    let arrived = 0;
+    let release!: () => void;
+    const bothArrived = new Promise<void>((resolve) => (release = resolve));
+    prisma.beforeFind = async () => {
+      if (++arrived === 2) release();
+      await bothArrived;
+    };
+
+    let a: { status: number; json: any };
+    let b: { status: number; json: any };
+    try {
+      [a, b] = await Promise.all([
+        call('POST', '/auth/refresh', { body: { refreshToken } }),
+        call('POST', '/auth/refresh', { body: { refreshToken } }),
+      ]);
+    } finally {
+      prisma.beforeFind = null;
+    }
+
+    expect([a.status, b.status].sort()).toEqual([200, 401]);
+    // The winner's new refresh token is the only row left for this user.
+    const winner = a.status === 200 ? a : b;
+    const rows = prisma.refreshTokens.filter((r) => r.userId === user.id);
+    expect(rows.map((r) => r.token)).toEqual([winner.json.refreshToken]);
+    expect((await call('GET', '/auth/me', { token: winner.json.accessToken })).status).toBe(200);
+  });
+
+  it('answers a replayed, already rotated refresh token with 401 and revokes the newer token too', async () => {
+    const { refreshToken: first, user } = await registerAndLogin('reuse@example.com');
+    const rotated = await call('POST', '/auth/refresh', { body: { refreshToken: first } });
+    expect(rotated.status).toBe(200);
+    // A second session of the same user must be revoked as well.
+    const other = await call('POST', '/auth/login', {
+      body: { email: 'reuse@example.com', password: 'correct-horse-battery' },
+    });
+    expect(prisma.refreshTokens.filter((r) => r.userId === user.id)).toHaveLength(2);
+
+    const replay = await call('POST', '/auth/refresh', { body: { refreshToken: first } });
+
+    expect(replay.status).toBe(401);
+    expect(prisma.refreshTokens.filter((r) => r.userId === user.id)).toHaveLength(0);
+    for (const token of [rotated.json.refreshToken, other.json.refreshToken]) {
+      expect((await call('POST', '/auth/refresh', { body: { refreshToken: token } })).status).toBe(
+        401,
+      );
+    }
+  });
+
+  it('does not revoke other users when a token is replayed', async () => {
+    const victim = await registerAndLogin('bystander@example.com');
+    const { refreshToken } = await registerAndLogin('replayer@example.com');
+    await call('POST', '/auth/refresh', { body: { refreshToken } });
+
+    await call('POST', '/auth/refresh', { body: { refreshToken } });
+
+    expect(prisma.refreshTokens.some((r) => r.userId === victim.user.id)).toBe(true);
   });
 });
