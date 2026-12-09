@@ -43,15 +43,26 @@ export const REDACTED_QUERY_PARAMS = [
   'client_secret',
   'authorization',
   'auth',
+  // Hyphenated spellings, which are the usual ones in headers and some APIs.
+  'api-key',
+  'x-api-key',
+  'access-token',
+  'refresh-token',
+  'id-token',
+  'client-secret',
+  // Session and JWT carriers.
+  'jwt',
+  'session',
+  'sid',
 ];
 
 export const REDACTED = 'REDACTED';
 
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-// What may precede a parameter name: the start of the text, a URL or list
-// separator, whitespace or a quote.
-const PARAM_START = '(^|[?&;\\s"\'(])';
+// What may precede a parameter name: the start of the text, a URL, fragment or
+// list separator (`? & ; # , [ { (`), whitespace or a quote.
+const PARAM_START = '(^|[?&;,#\\[{\\s"\'(])';
 const PARAM_NAMES = `(${REDACTED_QUERY_PARAMS.map(escapeRegExp).join('|')})`;
 
 // A quoted value (the quotes are kept), or an unterminated quote up to the next

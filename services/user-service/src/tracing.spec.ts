@@ -158,6 +158,15 @@ describe('redactText', () => {
       'client_secret',
       'authorization',
       'auth',
+      'api-key',
+      'x-api-key',
+      'access-token',
+      'refresh-token',
+      'id-token',
+      'client-secret',
+      'jwt',
+      'session',
+      'sid',
     ];
 
     it('lists every credential name for the http instrumentation too', () => {
@@ -174,8 +183,27 @@ describe('redactText', () => {
     });
 
     it('keeps names that only contain a credential name', () => {
-      const text = '/x?passwords=1&keyboard=2&barcode=3&authors=4&secrets=5&mykey=6';
+      const text =
+        '/x?passwords=1&keyboard=2&barcode=3&authors=4&secrets=5&mykey=6&sessions=7&sidebar=8&jwts=9';
       expect(redactText(text)).toBe(text);
+    });
+
+    it.each([
+      ['/cb#access_token=abc123&state=1', '/cb#access_token=REDACTED&state=1'],
+      ['/cb#state=1&access_token=abc123', '/cb#state=1&access_token=REDACTED'],
+      // An unquoted value runs to the next space, `&`, `#` or quote, and no
+      // further stop is added for `] } , ;`: a secret may contain them, and the
+      // rest of it would stay in the text. So the closing bracket goes too.
+      ['failed [token=abc123] twice', 'failed [token=REDACTED twice'],
+      ['body {token=abc123}', 'body {token=REDACTED'],
+      ['a=1,token=abc123,b=2', 'a=1,token=REDACTED'],
+      ['/x?x-api-key=abc123', '/x?x-api-key=REDACTED'],
+      ['{"session":"abc123"}', '{"session":"REDACTED"}'],
+      ['cookie sid=abc123; path=/', 'cookie sid=REDACTED path=/'],
+    ])('redacts after the separators # [ { and ,: %s', (text, expected) => {
+      const out = redactText(text);
+      expect(out).toBe(expected);
+      expect(out).not.toContain('abc123');
     });
   });
 
@@ -595,18 +623,18 @@ describe('redactSpan header attributes', () => {
     const span = {
       name: 'n',
       attributes: {
-        'app.cookie': 'sid=abc',
+        'app.cookie': 'user=abc',
         'http.request.cookie': 'x',
-        httpXrequestXheaderXcookie: 'sid=abc',
+        httpXrequestXheaderXcookie: 'user=abc',
       },
     };
 
     redactSpan(span as never);
 
     expect(span.attributes).toEqual({
-      'app.cookie': 'sid=abc',
+      'app.cookie': 'user=abc',
       'http.request.cookie': 'x',
-      httpXrequestXheaderXcookie: 'sid=abc',
+      httpXrequestXheaderXcookie: 'user=abc',
     });
   });
 });
