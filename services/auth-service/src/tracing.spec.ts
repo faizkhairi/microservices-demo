@@ -1,5 +1,12 @@
 import { EventEmitter } from 'events';
 import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { SpanStatusCode } from '@opentelemetry/api';
+import { resourceFromAttributes } from '@opentelemetry/resources';
+import {
+  BasicTracerProvider,
+  InMemorySpanExporter,
+  SimpleSpanProcessor,
+} from '@opentelemetry/sdk-trace-base';
 import { Test } from '@nestjs/testing';
 import {
   APP_CLOSE_TIMEOUT_MS,
@@ -1799,6 +1806,98 @@ describe('redactSpan database statements', () => {
       best = Math.min(best, Number(process.hrtime.bigint() - start) / 1e6);
     }
     expect(best).toBeLessThan(TIMING_BUDGET_MS);
+  });
+});
+
+describe('RedactingSpanExporter with the real SDK', () => {
+  // A real provider, a real Resource and real spans, ended and exported through
+  // the real SimpleSpanProcessor, into the SDK's in-memory exporter. Nothing here
+  // is a hand-built span object.
+  const SECRET = 'abc123secret';
+
+  const dump = (span: {
+    name: string;
+    attributes: unknown;
+    events: { name: string; attributes?: unknown }[];
+    links: { attributes?: unknown }[];
+    status: { message?: string };
+    resource: { attributes: unknown };
+  }) =>
+    JSON.stringify({
+      name: span.name,
+      attributes: span.attributes,
+      events: span.events,
+      links: span.links.map((link) => link.attributes),
+      status: span.status,
+      resource: span.resource.attributes,
+    });
+
+  const run = async () => {
+    const memory = new InMemorySpanExporter();
+    const provider = new BasicTracerProvider({
+      resource: resourceFromAttributes({
+        'service.name': 'svc',
+        'process.command_args': ['node', 'dist/main', `--token=${SECRET}`],
+        'deployment.url': `https://h/x?sess=${SECRET}`,
+        'deploy.token': SECRET,
+      }),
+      spanProcessors: [new SimpleSpanProcessor(new RedactingSpanExporter(memory))],
+    });
+    const tracer = provider.getTracer('test');
+
+    const linked = tracer.startSpan('linked');
+    const span = tracer.startSpan(`GET /x?token=${SECRET}`, {
+      attributes: {
+        'url.full': `https://u:${SECRET}@h/x?token=${SECRET}&page=2`,
+        'db.statement': `SET reset_token = '${SECRET}' WHERE id = 1`,
+        'http.request.header.authorization': `Bearer ${SECRET}`,
+        'http.request.header.content-type': 'application/json',
+        'login.password': SECRET,
+        'app.note': `sent Authorization: Negotiate ${SECRET}`,
+      },
+      links: [{ context: linked.spanContext(), attributes: { 'link.secret': SECRET } }],
+    });
+    span.addEvent('exception', { 'exception.message': `failed password=${SECRET}` });
+    span.setStatus({ code: SpanStatusCode.ERROR, message: `bad /y?sig=${SECRET}` });
+    linked.end();
+    span.end();
+    await provider.forceFlush();
+    const spans = memory.getFinishedSpans();
+    await provider.shutdown();
+    return spans;
+  };
+
+  it('redacts every part of a real span and drops no span', async () => {
+    const spans = await run();
+
+    expect(spans).toHaveLength(2);
+    for (const span of spans) expect(dump(span as never)).not.toContain(SECRET);
+
+    const main = spans.find((span) => span.name.startsWith('GET'))!;
+    expect(main.name).toBe('GET /x?token=REDACTED');
+    expect(main.attributes).toMatchObject({
+      'url.full': 'https://REDACTED:REDACTED@h/x?token=REDACTED&page=2',
+      'db.statement': 'SET reset_token = ? WHERE id = ?',
+      'http.request.header.authorization': 'REDACTED',
+      'http.request.header.content-type': 'application/json',
+      'login.password': 'REDACTED',
+      'app.note': 'sent Authorization: REDACTED',
+    });
+    expect(main.events[0].attributes).toEqual({ 'exception.message': 'failed password=REDACTED' });
+    expect(main.links[0].attributes).toEqual({ 'link.secret': 'REDACTED' });
+    expect(main.status.message).toBe('bad /y?sig=REDACTED');
+  });
+
+  it('redacts the real Resource and keeps its other members', async () => {
+    const [span] = await run();
+
+    expect(span.resource.attributes).toMatchObject({
+      'service.name': 'svc',
+      'process.command_args': ['node', 'dist/main', 'REDACTED'],
+      'deployment.url': 'https://h/x?sess=REDACTED',
+      'deploy.token': 'REDACTED',
+    });
+    expect(JSON.stringify(span.resource.getRawAttributes())).not.toContain(SECRET);
   });
 });
 
