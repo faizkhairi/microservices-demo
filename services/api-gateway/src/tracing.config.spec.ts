@@ -136,6 +136,73 @@ describe('redactText', () => {
   });
 });
 
+describe('redactText with percent-encoded input', () => {
+  it('redacts the query of a percent-encoded key', () => {
+    const out = redactText('/x?%74oken=abc123&keep=1');
+    expect(out).toBe('/x?REDACTED');
+    expect(out).not.toContain('abc123');
+  });
+
+  it('redacts a sensitive parameter nested in an encoded next= URL', () => {
+    const out = redactText('/login?next=%2Fx%3Ftoken%3Dabc123&keep=1');
+    expect(out).toBe('/login?REDACTED');
+    expect(out).not.toContain('abc123');
+  });
+
+  it('handles upper and lower case hex digits', () => {
+    expect(redactText('/x?%70assword=abc')).toBe('/x?REDACTED');
+    expect(redactText('/x?%7Eok=1&a%26token%3Dabc')).toBe('/x?REDACTED');
+  });
+
+  it('redacts a key that is encoded twice', () => {
+    expect(redactText('/x?%2574oken=abc123')).toBe('/x?REDACTED');
+  });
+
+  it('redacts an encoded Bearer credential', () => {
+    expect(redactText('/x?h=Bearer%20abc123')).toBe('/x?REDACTED');
+  });
+
+  it('redacts the whole text when there is no query string', () => {
+    expect(redactText('%74oken=abc123')).toBe('REDACTED');
+  });
+
+  it('redacts the whole text when the encoded match is before the query string', () => {
+    expect(redactText('/p;%74oken=abc123/x?a=1')).toBe('REDACTED');
+  });
+
+  it('does not throw on malformed percent sequences', () => {
+    expect(() => redactText('/x?a=%E0%A4%A&b=%&c=%zz')).not.toThrow();
+    expect(redactText('/x?a=%E0%A4%A&keep=%')).toBe('/x?a=%E0%A4%A&keep=%');
+  });
+
+  it('still decodes the valid sequences next to a malformed one', () => {
+    expect(redactText('/x?bad=%E0%A4%A&%74oken=abc123')).toBe('/x?REDACTED');
+    expect(redactText('/x?%74oken=abc123&bad=%E0%A4%A')).toBe('/x?REDACTED');
+  });
+
+  it('leaves harmless encoded text alone', () => {
+    const text = '/x?q=hello%20world&path=%2Fa%2Fb&keep=1';
+    expect(redactText(text)).toBe(text);
+  });
+
+  it('keeps the rest of the query when a plain match was already redacted', () => {
+    expect(redactText('/x?token=abc123&q=a%20b')).toBe('/x?token=REDACTED&q=a%20b');
+  });
+
+  it('is idempotent', () => {
+    for (const text of [
+      '/x?token=abc&keep=1',
+      '/x?%74oken=abc',
+      '/login?next=%2Fx%3Ftoken%3Dabc',
+      'Bearer abc.def',
+      '/x?authorization=Bearer abc',
+    ]) {
+      const once = redactText(text);
+      expect(redactText(once)).toBe(once);
+    }
+  });
+});
+
 describe('redactSpan', () => {
   const SECRET = 'jwt-secret-value-123';
 

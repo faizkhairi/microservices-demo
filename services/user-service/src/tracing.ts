@@ -65,18 +65,67 @@ const AUTH_SCHEME_CREDENTIAL = /\b(Bearer|Basic)(\s+)[A-Za-z0-9\-._~+/]+=*/gi;
 // signature may be empty (unsecured JWT).
 const JWT_SHAPE = /eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/g;
 
+function redactDirect(text: string): string {
+  return text
+    .replace(AUTH_SCHEME_CREDENTIAL, `$1$2${REDACTED}`)
+    .replace(JWT_SHAPE, REDACTED)
+    .replace(SENSITIVE_PARAM, `$1$2=${REDACTED}`);
+}
+
+const PERCENT_RUN = /(?:%[0-9a-f]{2})+/gi;
+
+/**
+ * Percent-decodes every valid `%XX` run in `text`. It never throws: a run that
+ * is not valid UTF-8 (decodeURIComponent throws URIError) is decoded byte by
+ * byte instead, and a lone `%` is left alone.
+ */
+function decodeLenient(text: string): string {
+  return text.replace(PERCENT_RUN, (run) => {
+    try {
+      return decodeURIComponent(run);
+    } catch {
+      return run.replace(/%([0-9a-f]{2})/gi, (_, hex: string) =>
+        String.fromCharCode(parseInt(hex, 16)),
+      );
+    }
+  });
+}
+
+// Covers a key encoded twice (`%2574oken`).
+const MAX_DECODE_ROUNDS = 3;
+
+/** True when decoding `text` reveals something redactDirect would scrub. */
+function hasSensitiveWhenDecoded(text: string): boolean {
+  let view = text;
+  for (let round = 0; round < MAX_DECODE_ROUNDS; round++) {
+    const decoded = decodeLenient(view);
+    if (decoded === view) return false;
+    if (redactDirect(decoded) !== decoded) return true;
+    view = decoded;
+  }
+  return false;
+}
+
 /**
  * Replaces credentials found in `text`: `Bearer`/`Basic` values, JWT-shaped
  * values (whatever they are called) and the value of every sensitive query
  * parameter. The scheme word is kept as written (`basic x` becomes
  * `basic REDACTED`). The scheme rule runs first so that
  * `authorization=Bearer abc` loses the part after the space too.
+ *
+ * A name hidden by percent-encoding (`%74oken=abc`, or a whole URL nested in
+ * `?next=%2Fx%3Ftoken%3Dabc`) cannot be replaced in place, because the value
+ * boundaries are not visible. When the decoded text holds a match, everything
+ * after the first `?` is replaced (the whole text when there is no `?`, or
+ * when the match sits before it).
  */
 export function redactText(text: string): string {
-  return text
-    .replace(AUTH_SCHEME_CREDENTIAL, `$1$2${REDACTED}`)
-    .replace(JWT_SHAPE, REDACTED)
-    .replace(SENSITIVE_PARAM, `$1$2=${REDACTED}`);
+  let out = redactDirect(text);
+  if (!hasSensitiveWhenDecoded(out)) return out;
+
+  const query = out.indexOf('?');
+  out = query === -1 ? REDACTED : `${out.slice(0, query + 1)}${REDACTED}`;
+  return hasSensitiveWhenDecoded(out) ? REDACTED : out;
 }
 
 function redactValue(value: unknown): unknown {
