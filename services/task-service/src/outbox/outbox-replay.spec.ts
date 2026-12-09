@@ -84,9 +84,11 @@ describe('replayDeadLettered', () => {
    * for the database: it changes nothing (returns 0) for those rows and one
    * row for every other id, which is what the conditional UPDATE does.
    */
-  const makePrisma = (dead: Dead[], sentLater: string[] = []) => {
+  const makePrisma = (dead: Dead[], sentLater: string[] = [], stillDead: string[] = []) => {
     const findMany = jest.fn().mockResolvedValue(dead);
     const findFirst = jest.fn(async ({ where }: any) => {
+      // The re-read of the row itself (is it still dead-lettered?), by id.
+      if (typeof where.id === 'string') return stillDead.includes(where.id) ? { id: where.id } : null;
       // The reason lookup asks for a sent row after the dead row, so find the
       // dead row it was asked about by task, channel and sequence.
       const row = dead.find(
@@ -206,7 +208,7 @@ describe('replayDeadLettered', () => {
     expect(result.refused[0].reason).toMatch(/--force/);
   });
 
-  it('says what a count of 0 can mean when no later sent row is visible: no longer dead-lettered, or the later row was purged', async () => {
+  it('says a count of 0 with no later sent row and the row gone from the dead-letter set means it is no longer dead-lettered', async () => {
     // findMany saw the row dead-lettered. By the time of the UPDATE it was
     // re-queued or deleted by someone else, or the later row that blocked it
     // was purged by retention, so the statement matched nothing and the
@@ -220,7 +222,7 @@ describe('replayDeadLettered', () => {
     expect(result.refused).toHaveLength(1);
     expect(result.refused[0].id).toBe('evt-1');
     expect(result.refused[0].reason).toMatch(/no longer dead-lettered/i);
-    expect(result.refused[0].reason).toMatch(/purged/i);
+    expect(result.refused[0].reason).not.toMatch(/purged|still dead-lettered/i);
     expect(result.refused[0].reason).toMatch(/nothing was changed/i);
     expect(result.refused[0].reason).not.toMatch(/raced|same moment/i);
     // One lookup for the reason (a later sent row); the earlier-dead lookup is separate.
@@ -543,6 +545,41 @@ describe('replayDeadLettered', () => {
       expect(result.refused[0].reason).toMatch(/no longer dead-lettered/i);
       expect(result.skipped).toEqual([]);
       expect(result.replayedIds).toEqual(['evt-B']);
+    });
+
+    it('blocks later rows when the row is still dead-lettered and its blocker cannot be found (likely purged)', async () => {
+      // The UPDATE matched nothing because a later row L was sent, then L was
+      // purged before the reason lookup. A is still dead-lettered, so B (same
+      // task) must not be replayed ahead of it.
+      const same = [dead('evt-A', 'task-1', 1), dead('evt-B', 'task-1', 2)];
+      const { prisma, executeRaw } = makePrisma(same, [], ['evt-A']);
+      executeRaw.mockResolvedValueOnce(0);
+
+      const result = await replayDeadLettered(prisma, { all: true }, opts());
+
+      expect(result.refused.map((r) => r.id)).toEqual(['evt-A']);
+      expect(result.refused[0].reason).toMatch(/still dead-lettered/i);
+      expect(result.refused[0].reason).toMatch(/purged/i);
+      expect(result.refused[0].reason).toMatch(/check the row/i);
+      expect(result.refused[0].reason).toMatch(/--force/);
+      expect(result.refused[0].reason).not.toMatch(/no longer dead-lettered/i);
+      expect(result.skipped.map((r) => r.id)).toEqual(['evt-B']);
+      expect(result.skipped[0].reason).toMatch(/evt-A.*refused/);
+      expect(result.replayedIds).toEqual([]);
+      expect(executeRaw.mock.calls.map((c) => c[1])).toEqual(['evt-A']);
+    });
+
+    it('exits 1 for a still-dead row whose blocker is gone', async () => {
+      const same = [dead('evt-A', 'task-1', 1), dead('evt-B', 'task-1', 2)];
+      const { prisma, executeRaw } = makePrisma(same, [], ['evt-A']);
+      executeRaw.mockResolvedValueOnce(0);
+      const io = { log: jest.fn(), error: jest.fn() };
+
+      const code = await runReplay(prisma, { all: true, force: false }, io, SETTINGS);
+
+      expect(code).toBe(1);
+      expect(io.error).toHaveBeenCalledWith(expect.stringMatching(/Refused evt-A: .*still dead-lettered/));
+      expect(io.error).toHaveBeenCalledWith(expect.stringMatching(/Skipped evt-B/));
     });
 
     it('makes runReplay report the skipped rows and exit 1', async () => {
