@@ -267,6 +267,10 @@ npm run test:e2e
   late delivery is harmless. A replayed row whose job was already enqueued is ignored by BullMQ through the
   job id, but only while BullMQ still holds that job. No `removeOnComplete` or `removeOnFail` is set today;
   setting one would let a replay enqueue a duplicate.
+  Residual: the replay SQL (the `FOR UPDATE` lock read and the conditional `UPDATE`) has not run against a
+  real PostgreSQL, because there is no Docker in this environment. Its unit tests use a mocked `$transaction`,
+  `$queryRaw` and `$executeRaw`, and check the statement text by substring and the call order. They prove the
+  shape (lock first, then update, in one READ COMMITTED transaction), not the locking behaviour itself.
 
 - **Producer ordering.** The Kafka producer is idempotent with one request in flight and 5 retries
   (acks=all is forced). That orders sends that are in flight or queued on one producer, and makes a retry
