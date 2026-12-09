@@ -296,15 +296,19 @@ describe('rawBody middleware', () => {
       expect(uncaught).toEqual([]);
     });
 
-    it('does not call next for an error that follows the 413', async () => {
+    it('answers nothing more and does not call next for an error while an oversized body is drained', async () => {
       options = { limit: 1000 };
-      const res = (await send({ 'content-length': 2000 }, (req) => req.end(Buffer.alloc(2000, 0x61)))) as {
-        status: number;
-      };
+      // Announces 1500 but sends 1200: the 413 is out and the drain is still reading.
+      const result = send({ 'content-length': 1500, connection: 'keep-alive' }, (req) => req.write(Buffer.alloc(1200, 0x61)));
+      await until(() => responses.length === 1 && responses[0].writableEnded);
+
+      requests[0].emit('error', new Error('during the drain'));
+
+      const res = (await result) as { status: number; body: string };
       expect(res.status).toBe(413);
-
-      requests[0].emit('error', new Error('late'));
-
+      expect(responses[0].statusCode).toBe(413);
+      expect(requests[0].listenerCount('data')).toBe(0);
+      expect(requests[0].listenerCount('error')).toBeGreaterThan(0);
       expect(nextCalls).toHaveLength(0);
       expect(uncaught).toEqual([]);
     });

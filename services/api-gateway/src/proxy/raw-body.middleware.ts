@@ -142,9 +142,9 @@ export function rawBody({
       if (!settled) settle();
     };
 
-    // Stays attached for the life of the request: an error event with no
-    // listener would be thrown as an uncaught exception. It only acts while
-    // the body is still being read.
+    // Stays attached after the body is settled: with no 'error' listener
+    // left, a late stream error would be raised as an uncaught exception, so
+    // this listener outlives settle() and only acts while the body is read.
     const onError = () => {
       if (settled) return;
       settle();
