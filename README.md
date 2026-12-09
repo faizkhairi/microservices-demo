@@ -235,7 +235,7 @@ npm run test:e2e
 ### Security
 - ✅ **JWT authentication** — Stateless auth with 15-minute access tokens
 - ✅ **Refresh tokens** — 7-day expiration for secure re-authentication
-- ✅ **Refresh rotation** — each refresh token works once; reuse of a rotated token is detected and logged (401 plus a warning with the user id). Other sessions are not revoked, because family-scoped revocation would need a `familyId` column on the refresh token table (not done)
+- ✅ **Refresh rotation** — each refresh token works once. A token with a valid signature but no stored row (already rotated, logged out, or a double submit) gets a 401 and a warning with the user id, and nothing else is revoked
 - ✅ **Bcrypt password hashing** — Industry-standard (salt rounds: 10)
 - ✅ **Rate limiting** — 100 req/min per IP at API Gateway
 - ✅ **Owner-only access** — Users can only access their own data
@@ -415,8 +415,16 @@ tested.
   whitespace, not a placeholder such as `REPLACE-ME` or `changeme`, and not one
   short pattern repeated. These checks catch obvious placeholders only, so
   generate real values with `openssl rand -base64 48`. `SERVICE_JWT_SECRET`
-  reaches only queue-worker and notification-service, so a service that verifies user tokens cannot mint
-  service tokens. There is no vault/KMS integration.
+  reaches only queue-worker and notification-service, so a service that
+  verifies user tokens cannot mint service tokens. There is no vault/KMS
+  integration.
+- Refresh token reuse is detected and logged, not contained. There is no
+  token family, so if a thief rotates a stolen refresh token before the
+  owner does, the thief holds a valid chain until it expires or is logged
+  out, and the owner's later attempt only produces a 401 and a warning.
+  Revoking the whole family on reuse (the OAuth 2.0 Security BCP approach)
+  needs a `familyId` or `rotatedFromId` column on the refresh token table.
+  That schema change is pending a decision and is not done.
 - No multi-node deployment testing: the Kubernetes manifests and Helm chart
   are provided and dry-run validated, but have not been exercised against a
   real multi-node cluster under load.

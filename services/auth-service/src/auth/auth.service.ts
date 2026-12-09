@@ -101,10 +101,14 @@ export class AuthService {
   /**
    * Refresh access token using refresh token.
    *
-   * Reuse is detected and logged: a genuine refresh token with no row gets a
-   * 401 and a warning with the user id. Other sessions are not revoked, because
-   * telling the stolen chain from the user's other devices needs a token
-   * family (a `familyId` column), which the schema does not have yet.
+   * Reuse is detected and logged, not contained. A genuine refresh token with
+   * no row gets a 401 and a warning with the user id, and no other session is
+   * revoked. The trade-off: if a thief rotates a stolen token before the
+   * owner does, the thief keeps a valid chain until it expires or is logged
+   * out, and the owner's later attempt is only a 401 and a warning. Revoking
+   * the whole family on reuse (OAuth 2.0 Security BCP) needs a `familyId` or
+   * `rotatedFromId` column, which the schema does not have; that change is
+   * pending a decision and is not done.
    */
   async refreshTokens(refreshToken: string) {
     // The token must be a genuine refresh token: valid signature and expiry,
