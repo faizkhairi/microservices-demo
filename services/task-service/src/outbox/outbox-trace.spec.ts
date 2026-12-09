@@ -25,6 +25,11 @@ describe('outbox relay trace propagation', () => {
   let tx: { $queryRaw: jest.Mock; outboxEvent: { update: jest.Mock } };
   let kafkaTraceIds: (string | undefined)[];
 
+  const feed = (...rows: OutboxRow[]) => {
+    const pending = [...rows];
+    tx.$queryRaw.mockImplementation(async () => (pending.length ? [pending.shift()] : []));
+  };
+
   const row = (over: Partial<OutboxRow>): OutboxRow => ({
     id: 'evt-1',
     channel: 'BULLMQ',
@@ -60,7 +65,7 @@ describe('outbox relay trace propagation', () => {
   });
 
   it('runs the BullMQ dispatch under the stored context, so the job carries the same trace id', async () => {
-    tx.$queryRaw.mockResolvedValue([row({ traceContext: { traceparent: TRACEPARENT } })]);
+    feed(row({ traceContext: { traceparent: TRACEPARENT } }));
 
     // The relay runs from a timer: nothing is active here.
     expect(trace.getSpanContext(context.active())).toBeUndefined();
@@ -73,9 +78,7 @@ describe('outbox relay trace propagation', () => {
   });
 
   it('runs the Kafka publish under the stored context', async () => {
-    tx.$queryRaw.mockResolvedValue([
-      row({ channel: 'KAFKA', traceContext: { traceparent: TRACEPARENT } }),
-    ]);
+    feed(row({ channel: 'KAFKA', traceContext: { traceparent: TRACEPARENT } }));
 
     await relay.processBatch();
 
@@ -83,10 +86,7 @@ describe('outbox relay trace propagation', () => {
   });
 
   it('still dispatches a row that has no trace context', async () => {
-    tx.$queryRaw.mockResolvedValue([
-      row({ id: 'evt-a', traceContext: null }),
-      row({ id: 'evt-b', channel: 'KAFKA' }),
-    ]);
+    feed(row({ id: 'evt-a', traceContext: null }), row({ id: 'evt-b', channel: 'KAFKA' }));
 
     const published = await relay.processBatch();
 

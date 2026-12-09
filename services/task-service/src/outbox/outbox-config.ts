@@ -19,6 +19,8 @@ export interface OutboxConfig {
   maxAttempts: number;
   backoffBaseMs: number;
   backoffCapMs: number;
+  /** Per-publish timeout. The row transaction timeout is this plus a margin. */
+  publishTimeoutMs: number;
 }
 
 const toInt = (value: string | undefined, fallback: number): number =>
@@ -31,6 +33,7 @@ export function loadOutboxConfig(env: NodeJS.ProcessEnv = process.env): OutboxCo
     maxAttempts: toInt(env.OUTBOX_MAX_ATTEMPTS, 24),
     backoffBaseMs: toInt(env.OUTBOX_BACKOFF_BASE_MS, 1000),
     backoffCapMs: toInt(env.OUTBOX_BACKOFF_CAP_MS, 300_000),
+    publishTimeoutMs: toInt(env.OUTBOX_PUBLISH_TIMEOUT_MS, 5000),
   };
 }
 

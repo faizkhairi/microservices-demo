@@ -17,6 +17,11 @@ export interface OutboxRow {
   traceContext?: TraceCarrier | null;
 }
 
+type Outcome = 'none' | 'sent' | 'failed' | 'dead';
+
+/** Headroom on top of the publish timeout for the claim and the row update. */
+const TRANSACTION_MARGIN_MS = 5000;
+
 /**
  * Publishes committed outbox rows and marks them sent.
  *
@@ -24,9 +29,12 @@ export interface OutboxRow {
  * the row is marked sent, the row is published again. Consumers therefore
  * dedupe on the event id (the outbox row id), which every event carries.
  *
- * Several relays (one per replica) can run at once. Each claims its batch with
- * `FOR UPDATE SKIP LOCKED`, so a row is held by one relay at a time and the
- * others skip over it instead of waiting.
+ * Each row is handled in its own short transaction: claim one row with
+ * `FOR UPDATE SKIP LOCKED`, publish it with a timeout, mark it sent or failed,
+ * commit. Several relays (one per replica) can run at once; a row is held by
+ * one relay at a time and the others skip over it instead of waiting. Because
+ * transactions are per row, a slow broker costs one row's timeout, not the
+ * `sentAt` marks of a whole batch.
  */
 @Injectable()
 export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
@@ -75,77 +83,113 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Claims up to `batchSize` pending rows and publishes them in order.
-   * Returns how many were published. A failed publish is recorded on the row
-   * and ends the batch, so later events are not sent ahead of it, until the
-   * row has used up its attempts: then it is dead-lettered (`failedAt` set)
-   * and the batch carries on with the rows behind it.
+   * Handles up to `batchSize` pending rows, one transaction each, and returns
+   * how many rows were handled (sent, failed or dead-lettered).
+   *
+   * A failed publish is recorded on the row and ends the batch, so later events
+   * are not sent ahead of it. A row that has used up its attempts is
+   * dead-lettered (`failedAt` set) and the batch carries on behind it.
    */
   async processBatch(): Promise<number> {
+    let handled = 0;
+    for (let i = 0; i < this.config.batchSize; i++) {
+      const outcome = await this.processOne();
+      if (outcome === 'none') break;
+      handled++;
+      if (outcome === 'failed') break;
+    }
+    return handled;
+  }
+
+  /** Claims, publishes and marks one row in a single short transaction. */
+  private async processOne(): Promise<Outcome> {
     return this.prisma.$transaction(
-      async (tx) => {
-        const rows = await tx.$queryRaw<OutboxRow[]>`
+      async (tx): Promise<Outcome> => {
+        const [row] = await tx.$queryRaw<OutboxRow[]>`
           SELECT "id", "channel", "eventType", "aggregateId", "payload", "attempts", "traceContext"
           FROM "outbox_events"
           WHERE "sentAt" IS NULL AND "failedAt" IS NULL
             AND ("nextAttemptAt" IS NULL OR "nextAttemptAt" <= now())
           ORDER BY "createdAt", "id"
-          LIMIT ${this.config.batchSize}
+          LIMIT 1
           FOR UPDATE SKIP LOCKED`;
+        if (!row) return 'none';
 
-        let published = 0;
-        for (const row of rows) {
-          try {
-            // The relay runs from a timer with no active span, so restore the
-            // trace stored on the row: the Kafka publish and the BullMQ inject
-            // both read the active context.
-            await context.with(contextFromCarrier(row.traceContext), () =>
-              this.dispatch(row),
-            );
-          } catch (err) {
-            const message = (err as Error).message ?? String(err);
-            this.logger.warn(
-              `Outbox publish failed for ${row.eventType} ${row.id} (attempt ${row.attempts + 1}): ${message}`,
-            );
-            const deadLetter = row.attempts + 1 >= this.config.maxAttempts;
-            await tx.outboxEvent.update({
-              where: { id: row.id },
-              data: {
-                attempts: { increment: 1 },
-                lastError: message.slice(0, 500),
-                ...(deadLetter
-                  ? { failedAt: new Date() }
-                  : {
-                      nextAttemptAt: new Date(
-                        Date.now() +
-                          backoffDelayMs(
-                            row.attempts,
-                            this.config.backoffBaseMs,
-                            this.config.backoffCapMs,
-                          ),
-                      ),
-                    }),
-              },
-            });
-            if (deadLetter) {
-              this.logger.error(
-                `Outbox row ${row.id} (${row.eventType}) dead-lettered after ${row.attempts + 1} attempts: ${message}`,
-              );
-              continue;
-            }
-            break;
-          }
+        try {
+          await this.dispatchWithTimeout(row);
+        } catch (err) {
+          const message = (err as Error).message ?? String(err);
+          this.logger.warn(
+            `Outbox publish failed for ${row.eventType} ${row.id} (attempt ${row.attempts + 1}): ${message}`,
+          );
+          const deadLetter = row.attempts + 1 >= this.config.maxAttempts;
           await tx.outboxEvent.update({
             where: { id: row.id },
-            data: { sentAt: new Date(), attempts: { increment: 1 }, lastError: null },
+            data: {
+              attempts: { increment: 1 },
+              lastError: message.slice(0, 500),
+              ...(deadLetter
+                ? { failedAt: new Date() }
+                : {
+                    nextAttemptAt: new Date(
+                      Date.now() +
+                        backoffDelayMs(
+                          row.attempts,
+                          this.config.backoffBaseMs,
+                          this.config.backoffCapMs,
+                        ),
+                    ),
+                  }),
+            },
           });
-          published++;
+          if (deadLetter) {
+            this.logger.error(
+              `Outbox row ${row.id} (${row.eventType}) dead-lettered after ${row.attempts + 1} attempts: ${message}`,
+            );
+            return 'dead';
+          }
+          return 'failed';
         }
-        return published;
+
+        await tx.outboxEvent.update({
+          where: { id: row.id },
+          data: { sentAt: new Date(), attempts: { increment: 1 }, lastError: null },
+        });
+        return 'sent';
       },
-      // Row locks are held while publishing, so give the transaction room.
-      { maxWait: 5000, timeout: 30000 },
+      // The row lock is held while publishing, so the transaction must outlast
+      // the publish timeout (and then some).
+      { maxWait: 5000, timeout: this.config.publishTimeoutMs + TRANSACTION_MARGIN_MS },
     );
+  }
+
+  /**
+   * Runs the dispatch under the trace stored on the row and gives up after
+   * `publishTimeoutMs`. A timed-out publish may still complete later; that is
+   * safe because delivery is at-least-once and consumers dedupe by event id.
+   */
+  private async dispatchWithTimeout(row: OutboxRow): Promise<void> {
+    // The relay runs from a timer with no active span, so restore the trace
+    // stored on the row: the Kafka publish and the BullMQ inject both read the
+    // active context.
+    const work = context.with(contextFromCarrier(row.traceContext), () =>
+      this.dispatch(row),
+    );
+    // If the timeout wins, a later failure of `work` must not go unhandled.
+    work.catch(() => undefined);
+
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () => reject(new Error(`publish timed out after ${this.config.publishTimeoutMs} ms`)),
+        this.config.publishTimeoutMs,
+      );
+    });
+    try {
+      await Promise.race([work, timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   private async dispatch(row: OutboxRow): Promise<void> {

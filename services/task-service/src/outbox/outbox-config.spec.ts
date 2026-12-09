@@ -8,6 +8,7 @@ describe('loadOutboxConfig', () => {
       maxAttempts: 24,
       backoffBaseMs: 1000,
       backoffCapMs: 300000,
+      publishTimeoutMs: 5000,
     });
   });
 
@@ -18,6 +19,7 @@ describe('loadOutboxConfig', () => {
       OUTBOX_MAX_ATTEMPTS: '3',
       OUTBOX_BACKOFF_BASE_MS: '10',
       OUTBOX_BACKOFF_CAP_MS: '100',
+      OUTBOX_PUBLISH_TIMEOUT_MS: '750',
     });
     expect(config).toEqual({
       batchSize: 5,
@@ -25,6 +27,7 @@ describe('loadOutboxConfig', () => {
       maxAttempts: 3,
       backoffBaseMs: 10,
       backoffCapMs: 100,
+      publishTimeoutMs: 750,
     });
   });
 });

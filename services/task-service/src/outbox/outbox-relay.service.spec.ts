@@ -17,9 +17,17 @@ describe('OutboxRelayService', () => {
     ...over,
   });
 
+  // Each claim returns at most one row, then nothing once the queue is empty.
+  const feed = (...rows: OutboxRow[]) => {
+    const pending = [...rows];
+    tx.$queryRaw.mockImplementation(async () => (pending.length ? [pending.shift()] : []));
+  };
+
+  const claimSql = () => (tx.$queryRaw.mock.calls[0][0] as TemplateStringsArray).join('?');
+
   beforeEach(() => {
     tx = {
-      $queryRaw: jest.fn(),
+      $queryRaw: jest.fn().mockResolvedValue([]),
       outboxEvent: { update: jest.fn().mockResolvedValue({}) },
     };
     prisma = { $transaction: jest.fn((cb: (c: typeof tx) => unknown) => cb(tx)) };
@@ -31,24 +39,29 @@ describe('OutboxRelayService', () => {
     relay = new OutboxRelayService(prisma as any, taskQueue as any, kafka as any);
   });
 
-  it('claims pending rows with FOR UPDATE SKIP LOCKED', async () => {
-    tx.$queryRaw.mockResolvedValue([]);
-
+  it('claims one pending row with FOR UPDATE SKIP LOCKED', async () => {
     await relay.processBatch();
 
-    const sql = (tx.$queryRaw.mock.calls[0][0] as TemplateStringsArray).join('?');
+    const sql = claimSql();
     expect(sql).toContain('FOR UPDATE SKIP LOCKED');
+    expect(sql).toContain('LIMIT 1');
     expect(sql).toContain('"sentAt" IS NULL');
     expect(sql).toContain('"failedAt" IS NULL');
     expect(sql).toContain('ORDER BY "createdAt"');
   });
 
+  it('claims only rows that are due', async () => {
+    await relay.processBatch();
+
+    expect(claimSql()).toContain('("nextAttemptAt" IS NULL OR "nextAttemptAt" <= now())');
+  });
+
   it('publishes a Kafka row keyed by the aggregate and carrying the outbox id, then marks it sent', async () => {
-    tx.$queryRaw.mockResolvedValue([row()]);
+    feed(row());
 
-    const published = await relay.processBatch();
+    const handled = await relay.processBatch();
 
-    expect(published).toBe(1);
+    expect(handled).toBe(1);
     expect(kafka.publish).toHaveBeenCalledWith(
       'task.created',
       'task-1',
@@ -62,10 +75,10 @@ describe('OutboxRelayService', () => {
   });
 
   it('uses the outbox id as the BullMQ job id so a replay is deduplicated', async () => {
-    tx.$queryRaw.mockResolvedValue([
+    feed(
       row({ id: 'evt-2', channel: 'BULLMQ', eventType: 'task.created' }),
       row({ id: 'evt-3', channel: 'BULLMQ', eventType: 'task.completed' }),
-    ]);
+    );
 
     await relay.processBatch();
 
@@ -74,14 +87,74 @@ describe('OutboxRelayService', () => {
     expect(kafka.publish).not.toHaveBeenCalled();
   });
 
+  describe('transactions', () => {
+    it('opens one short transaction per row instead of one for the whole batch', async () => {
+      feed(row({ id: 'a' }), row({ id: 'b' }), row({ id: 'c' }));
+
+      const handled = await relay.processBatch();
+
+      expect(handled).toBe(3);
+      // three rows, plus the claim that found the queue empty
+      expect(prisma.$transaction).toHaveBeenCalledTimes(4);
+    });
+
+    it('sets a transaction timeout above the publish timeout', async () => {
+      await relay.processBatch();
+
+      const options = prisma.$transaction.mock.calls[0][1];
+      expect(options.timeout).toBe(relay.config.publishTimeoutMs + 5000);
+      expect(options.timeout).toBeGreaterThan(relay.config.publishTimeoutMs);
+    });
+
+    it('stops after batchSize rows', async () => {
+      relay.config.batchSize = 2;
+      feed(row({ id: 'a' }), row({ id: 'b' }), row({ id: 'c' }));
+
+      expect(await relay.processBatch()).toBe(2);
+      expect(kafka.publish).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('publish timeout', () => {
+    it('records a publish that never settles as a failure instead of hanging', async () => {
+      relay.config.publishTimeoutMs = 20;
+      feed(row());
+      kafka.publish.mockReturnValue(new Promise(() => undefined));
+
+      const handled = await relay.processBatch();
+
+      expect(handled).toBe(1);
+      const data = tx.outboxEvent.update.mock.calls[0][0].data;
+      expect(data.lastError).toBe('publish timed out after 20 ms');
+      expect(data.nextAttemptAt).toBeInstanceOf(Date);
+      expect(data).not.toHaveProperty('sentAt');
+    });
+
+    it('does not leave an unhandled rejection when the timed-out publish fails later', async () => {
+      relay.config.publishTimeoutMs = 10;
+      feed(row());
+      let fail!: (err: Error) => void;
+      kafka.publish.mockReturnValue(new Promise((_, reject) => (fail = reject)));
+      const unhandled = jest.fn();
+      process.on('unhandledRejection', unhandled);
+
+      await relay.processBatch();
+      fail(new Error('late failure'));
+      await new Promise((resolve) => setImmediate(resolve));
+
+      process.off('unhandledRejection', unhandled);
+      expect(unhandled).not.toHaveBeenCalled();
+    });
+  });
+
   describe('when a publish fails', () => {
     it('leaves the row pending, records the error and the attempt', async () => {
-      tx.$queryRaw.mockResolvedValue([row()]);
+      feed(row());
       kafka.publish.mockRejectedValue(new Error('broker unavailable'));
 
-      const published = await relay.processBatch();
+      const handled = await relay.processBatch();
 
-      expect(published).toBe(0);
+      expect(handled).toBe(1);
       expect(tx.outboxEvent.update).toHaveBeenCalledTimes(1);
       expect(tx.outboxEvent.update).toHaveBeenCalledWith({
         where: { id: 'evt-1' },
@@ -96,12 +169,13 @@ describe('OutboxRelayService', () => {
     });
 
     it('retries the same row on the next poll and marks it sent once the broker is back', async () => {
-      tx.$queryRaw.mockResolvedValue([row()]);
       kafka.publish
         .mockRejectedValueOnce(new Error('broker unavailable'))
         .mockResolvedValueOnce(undefined);
 
+      feed(row());
       await relay.processBatch();
+      feed(row());
       const second = await relay.processBatch();
 
       expect(second).toBe(1);
@@ -113,29 +187,71 @@ describe('OutboxRelayService', () => {
     });
 
     it('stops the batch so later events are not sent ahead of the failed one', async () => {
-      tx.$queryRaw.mockResolvedValue([
+      feed(
         row({ id: 'evt-1' }),
         row({ id: 'evt-2', eventType: 'task.updated' }),
         row({ id: 'evt-3', eventType: 'task.deleted' }),
-      ]);
+      );
       kafka.publish.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('boom'));
 
-      const published = await relay.processBatch();
+      const handled = await relay.processBatch();
 
-      expect(published).toBe(1);
+      expect(handled).toBe(2);
       expect(kafka.publish).toHaveBeenCalledTimes(2); // evt-3 never attempted
       const updatedIds = tx.outboxEvent.update.mock.calls.map((c) => c[0].where.id);
       expect(updatedIds).toEqual(['evt-1', 'evt-2']);
     });
 
+    describe('retry schedule', () => {
+      const NOW = 1_800_000_000_000;
+      let nowSpy: jest.SpyInstance;
+
+      beforeEach(() => {
+        nowSpy = jest.spyOn(Date, 'now').mockReturnValue(NOW);
+      });
+      afterEach(() => nowSpy.mockRestore());
+
+      it.each([
+        [0, 1000],
+        [1, 2000],
+        [8, 256000],
+        [9, 300000],
+        [15, 300000],
+      ])('after failure with %i prior attempts, schedules the next attempt %i ms later', async (attempts, delay) => {
+        feed(row({ attempts }));
+        kafka.publish.mockRejectedValue(new Error('broker unavailable'));
+
+        await relay.processBatch();
+
+        const data = tx.outboxEvent.update.mock.calls[0][0].data;
+        expect(data.nextAttemptAt).toEqual(new Date(NOW + delay));
+        expect(data).not.toHaveProperty('failedAt');
+      });
+
+      it('does not dead-letter a row through a burst of 10 consecutive failures', async () => {
+        kafka.publish.mockRejectedValue(new Error('broker down'));
+
+        for (let attempts = 0; attempts < 10; attempts++) {
+          feed(row({ attempts }));
+          await relay.processBatch();
+        }
+
+        expect(tx.outboxEvent.update).toHaveBeenCalledTimes(10);
+        for (const [call] of tx.outboxEvent.update.mock.calls) {
+          expect(call.data).not.toHaveProperty('failedAt');
+          expect(call.data.nextAttemptAt).toBeInstanceOf(Date);
+        }
+      });
+    });
+
     describe('dead letter after max attempts', () => {
-      it('marks the row failed on its last attempt', async () => {
-        tx.$queryRaw.mockResolvedValue([row({ attempts: 23 })]);
+      it('marks the row failed on its last attempt, without scheduling another', async () => {
+        feed(row({ attempts: 23 }));
         kafka.publish.mockRejectedValue(new Error('poison'));
 
-        const published = await relay.processBatch();
+        const handled = await relay.processBatch();
 
-        expect(published).toBe(0);
+        expect(handled).toBe(1);
         expect(tx.outboxEvent.update).toHaveBeenCalledWith({
           where: { id: 'evt-1' },
           data: {
@@ -147,7 +263,7 @@ describe('OutboxRelayService', () => {
       });
 
       it('does not mark the row failed before its last attempt', async () => {
-        tx.$queryRaw.mockResolvedValue([row({ attempts: 22 })]);
+        feed(row({ attempts: 22 }));
         kafka.publish.mockRejectedValue(new Error('poison'));
 
         await relay.processBatch();
@@ -156,18 +272,18 @@ describe('OutboxRelayService', () => {
       });
 
       it('keeps publishing the rows behind a dead-lettered row', async () => {
-        tx.$queryRaw.mockResolvedValue([
+        feed(
           row({ id: 'evt-poison', attempts: 23 }),
           row({ id: 'evt-2', eventType: 'task.updated' }),
           row({ id: 'evt-3', eventType: 'task.deleted' }),
-        ]);
+        );
         kafka.publish
           .mockRejectedValueOnce(new Error('poison'))
           .mockResolvedValue(undefined);
 
-        const published = await relay.processBatch();
+        const handled = await relay.processBatch();
 
-        expect(published).toBe(2);
+        expect(handled).toBe(3);
         expect(kafka.publish).toHaveBeenCalledTimes(3);
         const updates = tx.outboxEvent.update.mock.calls.map((c) => [
           c[0].where.id,
@@ -182,7 +298,7 @@ describe('OutboxRelayService', () => {
     });
 
     it('truncates a very long error message before storing it', async () => {
-      tx.$queryRaw.mockResolvedValue([row()]);
+      feed(row());
       kafka.publish.mockRejectedValue(new Error('x'.repeat(2000)));
 
       await relay.processBatch();
@@ -191,74 +307,11 @@ describe('OutboxRelayService', () => {
     });
 
     it('treats an unknown BullMQ event type as a failure instead of dropping it', async () => {
-      tx.$queryRaw.mockResolvedValue([row({ channel: 'BULLMQ', eventType: 'task.mystery' })]);
+      feed(row({ channel: 'BULLMQ', eventType: 'task.mystery' }));
 
-      const published = await relay.processBatch();
+      await relay.processBatch();
 
-      expect(published).toBe(0);
       expect(tx.outboxEvent.update.mock.calls[0][0].data.lastError).toContain('task.mystery');
-    });
-  });
-
-  describe('retry schedule', () => {
-    const NOW = 1_800_000_000_000;
-    let nowSpy: jest.SpyInstance;
-
-    beforeEach(() => {
-      nowSpy = jest.spyOn(Date, 'now').mockReturnValue(NOW);
-    });
-    afterEach(() => nowSpy.mockRestore());
-
-    it.each([
-      [0, 1000],
-      [1, 2000],
-      [8, 256000],
-      [9, 300000],
-      [15, 300000],
-    ])('after failure with %i prior attempts, schedules the next attempt %i ms later', async (attempts, delay) => {
-      tx.$queryRaw.mockResolvedValue([row({ attempts })]);
-      kafka.publish.mockRejectedValue(new Error('broker unavailable'));
-
-      await relay.processBatch();
-
-      const data = tx.outboxEvent.update.mock.calls[0][0].data;
-      expect(data.nextAttemptAt).toEqual(new Date(NOW + delay));
-      expect(data).not.toHaveProperty('failedAt');
-    });
-
-    it('claims only rows that are due', async () => {
-      tx.$queryRaw.mockResolvedValue([]);
-
-      await relay.processBatch();
-
-      const sql = (tx.$queryRaw.mock.calls[0][0] as TemplateStringsArray).join('?');
-      expect(sql).toContain('("nextAttemptAt" IS NULL OR "nextAttemptAt" <= now())');
-    });
-
-    it('does not dead-letter a row through a burst of 10 consecutive failures', async () => {
-      kafka.publish.mockRejectedValue(new Error('broker down'));
-
-      for (let attempts = 0; attempts < 10; attempts++) {
-        tx.$queryRaw.mockResolvedValue([row({ attempts })]);
-        await relay.processBatch();
-      }
-
-      expect(tx.outboxEvent.update).toHaveBeenCalledTimes(10);
-      for (const [call] of tx.outboxEvent.update.mock.calls) {
-        expect(call.data).not.toHaveProperty('failedAt');
-        expect(call.data.nextAttemptAt).toBeInstanceOf(Date);
-      }
-    });
-
-    it('does not set a next attempt on the dead-lettering failure', async () => {
-      tx.$queryRaw.mockResolvedValue([row({ attempts: 23 })]);
-      kafka.publish.mockRejectedValue(new Error('poison'));
-
-      await relay.processBatch();
-
-      const data = tx.outboxEvent.update.mock.calls[0][0].data;
-      expect(data.failedAt).toEqual(expect.any(Date));
-      expect(data).not.toHaveProperty('nextAttemptAt');
     });
   });
 
