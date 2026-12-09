@@ -2160,7 +2160,25 @@ describe('redactSpan database statements', () => {
     [`SELECT $$${DD} x$$, 1`, 'SELECT ?, ?'],
     [`SELECT "a${DD}b" FROM t ${DD} c\nWHERE x = 1`, `SELECT "a${DD}b" FROM t ${DD} c\nWHERE x = ?`],
     [`SELECT 1${DD}2`, `SELECT ?${DD}2`],
+    // A line comment ends at a carriage return as well as a line feed.
+    [`SELECT 1 ${DD} n\r WHERE k = 'abc123'`, `SELECT ? ${DD} n\r WHERE k = ?`],
+    [`SELECT 1 ${DD} n\r\nWHERE k = 'abc123'`, `SELECT ? ${DD} n\r\nWHERE k = ?`],
   ])('skips the comments in %j', (statement, expected) => {
+    expect(sql(statement)).toBe(expected);
+  });
+
+  // Unicode whitespace is not part of an identifier, so a number after it is a
+  // number (a no-break space, a line separator, an ideographic space).
+  it.each([
+    ['id = 42', 'id = ?'],
+    ['id =　42', 'id =　?'],
+    ['id = 42', 'id = ?'],
+    ['id =﻿42', 'id =﻿?'],
+    ['SELECT $1', 'SELECT $1'],
+    ['SELECT $$secret$$', 'SELECT ?'],
+    ['SELECT E\'a\\\'b\'', 'SELECT ?'],
+    ['SELECT é42', 'SELECT é42'],
+  ])('reads Unicode whitespace as a break in %j', (statement, expected) => {
     expect(sql(statement)).toBe(expected);
   });
 
@@ -2190,6 +2208,8 @@ describe('redactSpan database statements', () => {
     ['unicode dollar tags', '$é$'.repeat(6000)],
     ['named dollar tags', '$q1$x'.repeat(6000)],
     ['line comments', `${DD} a 'b\n`.repeat(3000)],
+    ['carriage return comments', `${DD} a 'b\r`.repeat(3000)],
+    ['no-break spaces', ' 1'.repeat(8 * 1024)],
     ['block comment openers', '/*'.repeat(8 * 1024)],
     ['hyphens', '-'.repeat(16 * 1024)],
   ])('finishes in linear time on %s', (_name, text) => {
@@ -2282,6 +2302,17 @@ describe('documented limits of the free-text scrubber', () => {
     expect(redactStatement('SELECT 1 /* hunter2 */')).toContain('hunter2');
     const tag = `$${'a'.repeat(65)}$`;
     expect(redactStatement(`SELECT ${tag}hunter2${tag}`)).toContain('hunter2');
+  });
+
+  it('does not nest block comments, so a quote after an inner close can pair wrongly', () => {
+    const span = {
+      name: 'n',
+      attributes: { 'db.statement': "SELECT 1 /* /* */ ' */ , 'abc123'" },
+    };
+    redactSpan(span as never);
+    // Postgres reads the whole of `/* /* */ ' */` as one comment; the scan ends it
+    // at the first `*/`, so the quote after it opens a literal and abc123 is left.
+    expect(span.attributes['db.statement']).toContain('abc123');
   });
 
   it('treats a double-quoted word in a statement as an identifier', () => {

@@ -37,11 +37,12 @@ import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';
  *  - the segments after the third of a JWE
  *  - a SQL double-quoted word is read as an identifier
  *  - SQL comment text is kept (only the free-text rules run on it)
+ *  - a SQL block comment does not nest: the first closing mark ends it, so a quote after an inner one can open a literal and what follows it can be left
  *  - a backslash does not escape a quote in a plain SQL `'...'` literal
  *  - a dollar-quote tag longer than 64 characters is not recognised
  *  - in free text the userinfo of a URL runs to the last `@` of the word, so an `@` later in it (`?email=a@b.c`) takes the text before it
- *  - in a URL attribute the userinfo ends at the first `/` after `scheme://`, and a `file:` URL has none
- *  - text over 32 KB is cut at the last break before the cap (a word over 1024 characters loses its last 1024) and marked `[TRUNCATED]`
+ *  - in a URL attribute the userinfo ends at the first `/` after `scheme://` (with no `/`, at the first `?` or `#`), and a `file:` URL has none
+ *  - text over 32 KB is cut at a word edge and marked `[TRUNCATED]`: a cut inside a word drops the whole word, so the result can be shorter than 32 KB, and text that is already cut is left as it is
  *  - a delimiter encoded twice in front of a scheme word (listed in an earlier review, not reproduced)
  * Keep secrets out of URL paths, span names and messages at the source.
  */
@@ -637,11 +638,12 @@ const DB_STATEMENT_ATTRIBUTES = new Set(['db.statement', 'db.query.text']);
 // One already in the statement is dropped first, so it cannot turn into `::`.
 const CAST_MARK = '';
 const CAST_MARK_PATTERN = //g;
-// Letters, digits, `_`, `$` and any non-ASCII character, as Postgres reads them.
-const IDENTIFIER_CHAR = /[A-Za-z0-9_$\u0080-￿]/;
+// Letters, digits, `_`, `$` and any non-ASCII character that is not whitespace
+// (a no-break space or an ideographic space ends a word), as Postgres reads them.
+const IDENTIFIER_CHAR = /[A-Za-z0-9_$]|[^\x00-\x7F\s]/;
 // `$$` or `$tag$`: the tag is a Postgres identifier that cannot start with a
 // digit or contain `$` (`$q1$`, `$é$`, `$_a$`).
-const DOLLAR_TAG = /^\$(?:[A-Za-z_\u0080-￿][A-Za-z0-9_\u0080-￿]*)?\$/;
+const DOLLAR_TAG = /^\$(?:(?:[A-Za-z_]|[^\x00-\x7F\s])(?:[A-Za-z0-9_]|[^\x00-\x7F\s])*)?\$/;
 
 function endOfString(sql: string, open: number, backslashEscapes: boolean): number {
   let i = open + 1;
@@ -675,7 +677,17 @@ function sanitizeSql(sql: string): string {
       // A comment: two hyphens to the end of the line, or `/* ... */`. It is kept as
       // text and not scanned, so a quote inside it opens no literal.
       const block = ch === '/';
-      const close = sql.indexOf(block ? '*/' : '\n', i + 2);
+      // A line comment ends at `\n` or `\r`. A block comment does not nest: it ends
+      // at the first `*/`.
+      let close = -1;
+      if (block) {
+        close = sql.indexOf('*/', i + 2);
+      } else {
+        // No slice of the rest: each comment must cost only its own length.
+        let at = i + 2;
+        while (at < sql.length && sql[at] !== '\n' && sql[at] !== '\r') at++;
+        close = at < sql.length ? at : -1;
+      }
       const end = close === -1 ? sql.length : close + (block ? 2 : 0);
       out += sql.slice(i, end);
       i = end;

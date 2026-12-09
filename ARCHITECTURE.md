@@ -843,11 +843,12 @@ The scrubber errs toward redacting too much: it takes the rest of an `Authorizat
 - the segments after the third of a JWE
 - a SQL double-quoted word is read as an identifier
 - SQL comment text is kept (only the free-text rules run on it)
+- a SQL block comment does not nest: the first closing mark ends it, so a quote after an inner one can open a literal and what follows it can be left
 - a backslash does not escape a quote in a plain SQL `'...'` literal
 - a dollar-quote tag longer than 64 characters is not recognised
 - in free text the userinfo of a URL runs to the last `@` of the word, so an `@` later in it (`?email=a@b.c`) takes the text before it
-- in a URL attribute the userinfo ends at the first `/` after `scheme://`, and a `file:` URL has none
-- text over 32 KB is cut at the last break before the cap (a word over 1024 characters loses its last 1024) and marked `[TRUNCATED]`
+- in a URL attribute the userinfo ends at the first `/` after `scheme://` (with no `/`, at the first `?` or `#`), and a `file:` URL has none
+- text over 32 KB is cut at a word edge and marked `[TRUNCATED]`: a cut inside a word drops the whole word, so the result can be shorter than 32 KB, and text that is already cut is left as it is
 - a delimiter encoded twice in front of a scheme word (listed in an earlier review, not reproduced)
 
 Keep secrets out of those places at the source.
