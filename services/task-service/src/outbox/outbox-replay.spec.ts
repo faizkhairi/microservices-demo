@@ -273,7 +273,7 @@ describe('replayDeadLettered', () => {
 
     const result = await replayDeadLettered(prisma, { id: 'job-1' }, opts({ force: false }));
 
-    expect(result).toEqual({ replayed: 1, replayedIds: ['job-1'], refused: [], failed: [] });
+    expect(result).toEqual({ replayed: 1, replayedIds: ['job-1'], refused: [], failed: [], skipped: [] });
     expect(executeRaw).not.toHaveBeenCalled();
     expect(findFirst).not.toHaveBeenCalled();
     expect(updateMany).toHaveBeenCalledWith({
@@ -344,7 +344,7 @@ describe('replayDeadLettered', () => {
 
       const result = await replayDeadLettered(prisma, { id: 'evt-1' }, opts({ force: true, retentionHours: 168, now: NOW }));
 
-      expect(result).toEqual({ replayed: 1, replayedIds: ['evt-1'], refused: [], failed: [] });
+      expect(result).toEqual({ replayed: 1, replayedIds: ['evt-1'], refused: [], failed: [], skipped: [] });
       expect(updateMany).toHaveBeenCalledTimes(1);
     });
 
@@ -353,7 +353,7 @@ describe('replayDeadLettered', () => {
 
       const result = await replayDeadLettered(prisma, { id: 'job-1' }, opts({ force: false, retentionHours: 168, now: NOW }));
 
-      expect(result).toEqual({ replayed: 1, replayedIds: ['job-1'], refused: [], failed: [] });
+      expect(result).toEqual({ replayed: 1, replayedIds: ['job-1'], refused: [], failed: [], skipped: [] });
       expect(updateMany).toHaveBeenCalledTimes(1);
     });
 
@@ -448,6 +448,64 @@ describe('replayDeadLettered', () => {
       expect(result.failed).toEqual([expect.objectContaining({ id: 'job-1', error: 'connection lost' })]);
     });
 
+    it('skips later rows of the SAME task and channel after a failure, so seq order is kept', async () => {
+      // A (seq 1) fails. If B (seq 2, same task) were replayed and sent, A would
+      // later be refused without --force. A different task is not affected.
+      const same = [dead('evt-A', 'task-1', 1), dead('evt-B', 'task-1', 2), dead('evt-C', 'task-2', 3)];
+      const { prisma, queryRaw, executeRaw } = makePrisma(same);
+      queryRaw.mockImplementation(async (_strings: unknown, aggregateId: unknown) => {
+        if (aggregateId === 'task-1') throw new Error('connection reset');
+        return [];
+      });
+
+      const result = await replayDeadLettered(prisma, { all: true }, opts());
+
+      expect(result.failed.map((f) => f.id)).toEqual(['evt-A']);
+      expect(result.skipped).toEqual([
+        expect.objectContaining({ id: 'evt-B', aggregateId: 'task-1', reason: expect.stringContaining('evt-A') }),
+      ]);
+      expect(result.replayedIds).toEqual(['evt-C']);
+      expect(executeRaw.mock.calls.map((c) => c[1])).toEqual(['evt-C']);
+      expect(queryRaw.mock.calls.filter((c) => c[1] === 'task-1')).toHaveLength(1);
+    });
+
+    it('does not skip a later row of the same task on another channel', async () => {
+      const mixed = [dead('evt-A', 'task-1', 1), dead('job-B', 'task-1', 2, 'BULLMQ')];
+      const { prisma, queryRaw, updateMany } = makePrisma(mixed);
+      queryRaw.mockRejectedValue(new Error('connection reset'));
+
+      const result = await replayDeadLettered(prisma, { all: true }, opts());
+
+      expect(result.skipped).toEqual([]);
+      expect(updateMany).toHaveBeenCalledTimes(1);
+      expect(result.replayedIds).toEqual(['job-B']);
+    });
+
+    it('makes runReplay report the skipped rows and exit 1', async () => {
+      const same = [dead('evt-A', 'task-1', 1), dead('evt-B', 'task-1', 2)];
+      const { prisma, queryRaw } = makePrisma(same);
+      queryRaw.mockRejectedValue(new Error('connection reset'));
+      const io = { log: jest.fn(), error: jest.fn() };
+
+      const code = await runReplay(prisma, { all: true, force: false }, io, SETTINGS);
+
+      expect(code).toBe(1);
+      expect(io.error).toHaveBeenCalledWith(expect.stringMatching(/Skipped evt-B: .*evt-A/));
+    });
+
+    it('words the failure as "may be unchanged", because a commit-time loss leaves the state unknown', async () => {
+      const { prisma, queryRaw } = makePrisma([dead('evt-A', 'task-1', 1)]);
+      queryRaw.mockRejectedValue(new Error('connection reset'));
+      const io = { log: jest.fn(), error: jest.fn() };
+
+      await runReplay(prisma, { id: 'evt-A', force: false }, io, SETTINGS);
+
+      const line = String(io.error.mock.calls[0][0]);
+      expect(line).toContain('may be unchanged');
+      expect(line).toContain('check its state before re-running');
+      expect(line).not.toMatch(/is unchanged/);
+    });
+
     it('makes runReplay print the failure and the replayed rows, and exit 1', async () => {
       const { prisma, queryRaw } = makePrisma(rows);
       failTask2(queryRaw);
@@ -461,12 +519,49 @@ describe('replayDeadLettered', () => {
     });
   });
 
+  describe('the unconditional batch (BULLMQ and --force)', () => {
+    const batch = [dead('job-1', 'task-1', 1, 'BULLMQ'), dead('job-2', 'task-2', 2, 'BULLMQ')];
+
+    it('reports a shortfall when the update changed fewer rows than it was given, with the ids tried', async () => {
+      const { prisma, updateMany } = makePrisma(batch);
+      updateMany.mockResolvedValueOnce({ count: 1 });
+
+      const result = await replayDeadLettered(prisma, { all: true }, opts());
+
+      expect(result.replayed).toBe(1);
+      expect(result.batchShortfall).toEqual({ attempted: ['job-1', 'job-2'], requeued: 1 });
+    });
+
+    it('has no shortfall when every row matched', async () => {
+      const { prisma } = makePrisma(batch);
+
+      const result = await replayDeadLettered(prisma, { all: true }, opts());
+
+      expect(result.batchShortfall).toBeUndefined();
+      expect(result.replayedIds).toEqual(['job-1', 'job-2']);
+    });
+
+    it('makes runReplay warn with the count and the ids, and exit 1', async () => {
+      const { prisma, updateMany } = makePrisma(batch);
+      updateMany.mockResolvedValueOnce({ count: 1 });
+      const io = { log: jest.fn(), error: jest.fn() };
+
+      const code = await runReplay(prisma, { all: true, force: false }, io, SETTINGS);
+
+      expect(code).toBe(1);
+      expect(io.log).toHaveBeenCalledWith('Re-queued 1 dead-lettered outbox row(s)');
+      const line = String(io.error.mock.calls[0][0]);
+      expect(line).toMatch(/Warning: 1 of 2/);
+      expect(line).toContain('job-1, job-2');
+    });
+  });
+
   it('does nothing when no matching row is dead-lettered', async () => {
     const { prisma, updateMany, executeRaw } = makePrisma([]);
 
     const result = await replayDeadLettered(prisma, { id: 'missing' }, opts({ force: false }));
 
-    expect(result).toEqual({ replayed: 0, replayedIds: [], refused: [], failed: [] });
+    expect(result).toEqual({ replayed: 0, replayedIds: [], refused: [], failed: [], skipped: [] });
     expect(updateMany).not.toHaveBeenCalled();
     expect(executeRaw).not.toHaveBeenCalled();
   });

@@ -91,6 +91,24 @@ export interface ReplayResult {
   refused: RefusedRow[];
   /** Rows whose re-queue threw (a timeout, a lost connection). They stay dead-lettered. */
   failed: FailedRow[];
+  /**
+   * Rows not tried because an earlier row of the same task and channel failed
+   * in this run: replaying them first would send them ahead of it. They stay
+   * dead-lettered.
+   */
+  skipped: SkippedRow[];
+  /**
+   * Set when the BULLMQ and --force update changed fewer rows than it was
+   * given. updateMany returns a count, not ids, so the ids tried are listed.
+   */
+  batchShortfall?: { attempted: string[]; requeued: number };
+}
+
+export interface SkippedRow {
+  id: string;
+  aggregateId: string;
+  channel: string;
+  reason: string;
 }
 
 export function parseReplayArgs(argv: string[]): ReplayArgs {
@@ -239,6 +257,9 @@ export async function replayDeadLettered(
   const timeoutMs = replayTransactionTimeoutMs(options);
   const refused: RefusedRow[] = [];
   const failed: FailedRow[] = [];
+  const skipped: SkippedRow[] = [];
+  // Task and channel pairs that have a failed row: later rows of the pair wait.
+  const blocked = new Map<string, string>();
   const replayedIds: string[] = [];
   const unconditional: typeof dead = [];
   const fail = (row: { id: string; aggregateId: string; channel: string }, err: unknown) =>
@@ -270,7 +291,22 @@ export async function replayDeadLettered(
       continue;
     }
     // One row failing (a transaction timeout, a lost connection) must not end
-    // the run: the rest are still replayed and the failure is reported.
+    // the run: the rest are still replayed and the failure is reported. But a
+    // later row of the same task and channel is not replayed after it: it would
+    // be sent first, and the failed row would then be refused as out of order.
+    const key = `${row.aggregateId}|${row.channel}`;
+    const blockedBy = blocked.get(key);
+    if (blockedBy !== undefined) {
+      skipped.push({
+        id: row.id,
+        aggregateId: row.aggregateId,
+        channel: row.channel,
+        reason:
+          `an earlier ${row.channel} event of task ${row.aggregateId} (row ${blockedBy}) failed in this run, so ` +
+          'replaying this one first would deliver it out of order. Fix the cause and re-run.',
+      });
+      continue;
+    }
     try {
       const changed = await requeueUnlessLaterSent(prisma, row, timeoutMs);
       if (changed > 0) {
@@ -280,10 +316,12 @@ export async function replayDeadLettered(
       }
     } catch (err) {
       fail(row, err);
+      blocked.set(key, row.id);
     }
   }
 
   let replayed = replayedIds.length;
+  let batchShortfall: ReplayResult['batchShortfall'];
   if (unconditional.length > 0) {
     try {
       const result = await prisma.outboxEvent.updateMany({
@@ -294,12 +332,14 @@ export async function replayDeadLettered(
       // updateMany returns a count, not ids: list them only when all matched.
       if (result.count === unconditional.length) {
         replayedIds.push(...unconditional.map((row) => row.id));
+      } else {
+        batchShortfall = { attempted: unconditional.map((row) => row.id), requeued: result.count };
       }
     } catch (err) {
       for (const row of unconditional) fail(row, err);
     }
   }
-  return { replayed, replayedIds, refused, failed };
+  return { replayed, replayedIds, refused, failed, skipped, ...(batchShortfall ? { batchShortfall } : {}) };
 }
 
 /** Runs a replay, prints the outcome, and returns the process exit code. */
@@ -309,7 +349,7 @@ export async function runReplay(
   out: Pick<Console, 'log' | 'error'> = console,
   settings: { retentionHours: number | null; publishTimeoutMs: number; now?: Date },
 ): Promise<number> {
-  const { replayed, replayedIds, refused, failed } = await replayDeadLettered(prisma, args, {
+  const { replayed, replayedIds, refused, failed, skipped, batchShortfall } = await replayDeadLettered(prisma, args, {
     force: args.force,
     ...settings,
   });
@@ -318,9 +358,19 @@ export async function runReplay(
     out.error(`Refused ${row.id}: ${row.reason}`);
   }
   for (const row of failed) {
-    out.error(`Failed ${row.id}: ${row.error}. The row is unchanged; check it and re-run.`);
+    out.error(`Failed ${row.id}: ${row.error}. The row may be unchanged; check its state before re-running.`);
   }
-  return refused.length > 0 || failed.length > 0 ? 1 : 0;
+  for (const row of skipped) {
+    out.error(`Skipped ${row.id}: ${row.reason}`);
+  }
+  if (batchShortfall) {
+    out.error(
+      `Warning: ${batchShortfall.requeued} of ${batchShortfall.attempted.length} row(s) in the BULLMQ and --force ` +
+        'batch were re-queued; the rest were no longer dead-lettered (re-queued or deleted by someone else) ' +
+        `or could not be matched. Rows tried: ${batchShortfall.attempted.join(', ')}. Check them before re-running.`,
+    );
+  }
+  return refused.length > 0 || failed.length > 0 || skipped.length > 0 || batchShortfall ? 1 : 0;
 }
 
 export interface ReplayCliDeps {
