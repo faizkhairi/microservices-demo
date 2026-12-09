@@ -261,8 +261,10 @@ npm run test:e2e
   (`FOR UPDATE`, no `SKIP LOCKED`), which waits for an in-flight relay to commit, and then runs the
   conditional `UPDATE` as a new statement with a fresh snapshot. A row that is not re-queued stays
   dead-lettered and is reported as refused. `--all` replays the safe rows and lists the refused ones. Add
-  `--force` to replay a refused row anyway. BULLMQ rows skip the check: order does not matter there, because
-  jobs are deduplicated by their job id.
+  `--force` to replay a refused row anyway. BULLMQ rows skip the check: notification jobs are independent, so
+  late delivery is harmless. A replayed row whose job was already enqueued is ignored by BullMQ through the
+  job id, but only while BullMQ still holds that job. No `removeOnComplete` or `removeOnFail` is set today;
+  setting one would let a replay enqueue a duplicate.
 
 - **Producer ordering.** The Kafka producer is idempotent with one request in flight and 5 retries
   (acks=all is forced). That orders sends that are in flight or queued on one producer, and makes a retry

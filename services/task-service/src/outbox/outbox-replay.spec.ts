@@ -29,7 +29,14 @@ describe('parseReplayArgs', () => {
 
   it('says in the help text that BULLMQ rows skip the ordering check', () => {
     expect(REPLAY_HELP).toMatch(/BULLMQ rows skip the check/);
+    expect(REPLAY_HELP).toMatch(/notification jobs are\s+independent/i);
+    expect(REPLAY_HELP).toMatch(/late\s+delivery is harmless/i);
+  });
+
+  it('says that BULLMQ dedup by job id depends on job retention', () => {
     expect(REPLAY_HELP).toMatch(/job id/i);
+    expect(REPLAY_HELP).toMatch(/removeOnComplete/);
+    expect(REPLAY_HELP).not.toMatch(/order does not matter/i);
   });
 
   it('says that the check locks the later rows first and waits for an in-flight publish', () => {

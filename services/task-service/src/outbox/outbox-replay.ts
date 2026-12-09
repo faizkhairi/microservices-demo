@@ -27,9 +27,12 @@ right now (in flight) to commit, and then re-queues the row only if no later
 row was sent. A row that is not re-queued stays dead-lettered and is reported
 as refused. --all replays the safe rows and lists the refused ones. Pass --force to
 replay a refused row anyway, when you have checked that its consumers can
-take it out of order. BULLMQ rows skip the check: order does not matter
-there, because jobs are deduplicated by their job id. The exit code is 1 when
-any row was refused or the arguments are wrong.
+take it out of order. BULLMQ rows skip the check: notification jobs are
+independent, so late delivery is harmless. A replayed row whose job was
+already enqueued is ignored by BullMQ through the job id, but only while
+BullMQ still holds that job. No removeOnComplete or removeOnFail is set
+today; setting one would let a replay enqueue a duplicate. The exit code is 1
+when any row was refused or the arguments are wrong.
 `;
 
 export type ReplayTarget = { id: string } | { all: true };
@@ -175,8 +178,8 @@ export async function replayDeadLettered(
   let replayed = 0;
 
   for (const row of dead) {
-    // --force replays regardless. BULLMQ rows are not order-sensitive (jobs are
-    // deduplicated by jobId), so the guard does not apply to them.
+    // --force replays regardless. The guard does not apply to BULLMQ rows:
+    // notification jobs are independent, so late delivery is harmless.
     if (options.force || row.channel === 'BULLMQ') {
       unconditional.push(row.id);
       continue;
