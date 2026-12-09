@@ -1,5 +1,5 @@
 import { of, throwError } from 'rxjs';
-import { KafkaProducerService } from './kafka-producer.service';
+import { KAFKA_PRODUCER_CONFIG, KafkaProducerService } from './kafka-producer.service';
 
 describe('KafkaProducerService.publish', () => {
   const makeService = (emit: jest.Mock) => {
@@ -43,5 +43,39 @@ describe('KafkaProducerService.publish', () => {
     await makeService(emit).publish('task.created', 'task-1', {}, 'evt-1');
 
     expect(acknowledged).toBe(true);
+  });
+});
+
+describe('Kafka producer options', () => {
+  // These pin the ordering settings: reverting any of them must turn a test red.
+  it('is idempotent, with one request in flight and a bounded retry count', () => {
+    expect(KAFKA_PRODUCER_CONFIG).toEqual({
+      allowAutoTopicCreation: true,
+      idempotent: true,
+      maxInFlightRequests: 1,
+      retry: { retries: 5 },
+    });
+  });
+
+  it('hands those options to the Kafka client when the module starts', async () => {
+    const constructed: any[] = [];
+    jest.resetModules();
+    jest.doMock('@nestjs/microservices', () => ({
+      ClientKafka: class {
+        constructor(options: unknown) {
+          constructed.push(options);
+        }
+        connect = jest.fn().mockResolvedValue(undefined);
+        close = jest.fn();
+      },
+    }));
+    const { KafkaProducerService: Fresh, KAFKA_PRODUCER_CONFIG: config } = require('./kafka-producer.service');
+
+    await new Fresh().onModuleInit();
+
+    expect(constructed).toHaveLength(1);
+    expect(constructed[0].producer).toEqual(config);
+    expect(constructed[0].producer).toMatchObject({ idempotent: true, maxInFlightRequests: 1 });
+    jest.dontMock('@nestjs/microservices');
   });
 });

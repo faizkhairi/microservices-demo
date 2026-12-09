@@ -258,6 +258,14 @@ npm run test:e2e
   was already sent, prints why, and exits 1. `--all` replays the safe rows and lists the refused ones. Add
   `--force` to replay a refused row anyway.
 
+- **Producer ordering.** The Kafka producer is idempotent with one request in flight and 5 retries
+  (acks=all is forced). That orders sends that are in flight or queued on one producer, and makes a retry of one batch safe. It does
+  not order a send the relay gave up on against later events once that send has failed and is waiting to
+  retry: its retry takes a later sequence number and can land after later events of the task, within about
+  ten seconds. A producer on another replica is not ordered against it at all. notification-service drops
+  such a repeat by event id; search-service does not yet, so a late `task.created` could re-index a task
+  that a `task.deleted` overtook.
+
 ### DevOps
 - ✅ **Docker Compose** — One-command local environment (17 containers)
 - ✅ **Kubernetes manifests** — Deployments, Services, ConfigMap, Secret template, Ingress, HPA in `k8s/`

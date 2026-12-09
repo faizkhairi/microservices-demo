@@ -232,18 +232,28 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
    *
    * What limits the damage: the row is retried after a backoff with the same
    * event id, and later rows of the same task wait behind it (see the claim
-   * query) until it is acknowledged. A second copy of an event is dropped by
-   * notification-service (unique sourceEventId) and, for BullMQ, by the jobId.
+   * query) until it is acknowledged. The producer is idempotent with one
+   * request in flight (see KAFKA_PRODUCER_CONFIG), which orders sends that are
+   * in flight or queued on the same producer: kafkajs takes a per-broker lock,
+   * so a send the relay timed out on, and is still waiting on the broker, is
+   * written before anything sent after it. A second copy of an event is dropped
+   * by notification-service (unique sourceEventId) and, for BullMQ, by the
+   * jobId.
    *
-   * What does not: nothing in the producer orders an abandoned send against
-   * later ones. It runs on kafkajs 2.x defaults (idempotent off, unlimited
-   * in-flight requests, 5 retries), and the key only puts one task on one
-   * partition, where order is the broker's arrival order. So a late copy of an
-   * event can land after a later event of the same task. The remaining risk is
-   * a consumer that does not dedupe by event id: search-service would re-index
-   * a task after a task.deleted that overtook the late task.created. Closing it
-   * needs an idempotent producer with a fenced retry, or event-id dedupe in
-   * search-service, neither done here.
+   * What it does not cover. Idempotence dedupes a retry of the SAME batch (same
+   * sequence number). When an attempt fails, kafkajs rolls the sequence back and
+   * the retry takes whatever sequence is next. So if the abandoned send is
+   * waiting out a retry backoff while the relay's own retry and the next event
+   * of the task go through, the abandoned send wakes up, takes a later sequence
+   * and is written as a new batch, after those events. The window is the
+   * producer's 5 retries (roughly ten seconds). A different replica's producer
+   * has its own producer id and is not ordered against this one at all, and a
+   * restart ends the abandoned send with the process. In those cases a late
+   * copy of an event can land after a later event of the same task. A consumer
+   * that dedupes by event id drops it (notification-service); search-service
+   * does not, so it could re-index a task after a task.deleted that overtook
+   * the late task.created. That stays open: it needs event-id dedupe or a
+   * per-task version check in search-service, which is not done here.
    */
   private async dispatchWithTimeout(row: OutboxRow): Promise<void> {
     // The relay runs from a timer with no active span, so restore the trace

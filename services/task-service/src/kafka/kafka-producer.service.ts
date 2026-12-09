@@ -2,6 +2,31 @@ import { Injectable, OnModuleInit, OnModuleDestroy, Logger } from '@nestjs/commo
 import { ClientKafka } from '@nestjs/microservices';
 import { lastValueFrom } from 'rxjs';
 
+/**
+ * kafkajs producer settings that keep one task's events in order.
+ *
+ * - idempotent: the broker drops a re-sent batch it already wrote (same
+ *   producer id and sequence number), so a retry after a lost response neither
+ *   duplicates nor reorders. kafkajs 2.2.4 refuses any acks other than -1 (all
+ *   in-sync replicas) for an idempotent producer, so acks=all is forced, and it
+ *   serialises produce requests per broker with a lock.
+ * - maxInFlightRequests 1: one unacknowledged request per connection.
+ * - retry.retries 5: bounded on purpose. kafkajs logs "Limiting retries for the
+ *   idempotent producer may invalidate EoS guarantees" at startup; that is
+ *   accepted, because the relay re-sends a failed row anyway and consumers
+ *   drop repeats. Unbounded retries would be worse here: every send the relay
+ *   gives up on would keep retrying in the background for as long as the
+ *   broker is down, and all of them would land when it came back.
+ *
+ * What this does not do is in OutboxRelayService.dispatchWithTimeout.
+ */
+export const KAFKA_PRODUCER_CONFIG = {
+  allowAutoTopicCreation: true,
+  idempotent: true,
+  maxInFlightRequests: 1,
+  retry: { retries: 5 },
+};
+
 @Injectable()
 export class KafkaProducerService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(KafkaProducerService.name);
@@ -13,9 +38,7 @@ export class KafkaProducerService implements OnModuleInit, OnModuleDestroy {
         clientId: 'task-service-producer',
         brokers: [(process.env.KAFKA_BROKERS || 'localhost:9092')],
       },
-      producer: {
-        allowAutoTopicCreation: true,
-      },
+      producer: KAFKA_PRODUCER_CONFIG,
     });
 
     await this.client.connect();
