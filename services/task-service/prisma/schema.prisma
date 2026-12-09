@@ -40,3 +40,25 @@ enum Priority {
   HIGH
   URGENT
 }
+
+// Transactional outbox: written in the same transaction as the task change, then
+// published by the relay. One row per destination so each can retry on its own.
+model OutboxEvent {
+  id          String        @id @default(uuid())
+  channel     OutboxChannel
+  eventType   String // e.g. task.created
+  aggregateId String // task id, used as the Kafka message key
+  payload     Json
+  attempts    Int           @default(0)
+  lastError   String?
+  createdAt   DateTime      @default(now())
+  sentAt      DateTime? // null until the event has been published
+
+  @@index([sentAt, createdAt])
+  @@map("outbox_events")
+}
+
+enum OutboxChannel {
+  KAFKA
+  BULLMQ
+}
