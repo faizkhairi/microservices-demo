@@ -620,6 +620,8 @@ describe('ProxyController against a recording downstream', () => {
       ['?q=%zz', '?q=%zz'], // a malformed escape is not rejected or decoded
       ['?next=/../y&z=a%20b+c', '?next=/../y&z=a%20b+c'],
       ['?', ''], // a lone question mark is dropped by the client
+      ['?a=b#z', '?a=b%23z'], // a raw # is not a fragment here: it is encoded like in the path
+      ['?a=b%23z#', '?a=b%23z%23'],
     ])('%s arrives as %s', async (sent, arrives) => {
       await send('GET', `/api/tasks/x${sent}`);
 
