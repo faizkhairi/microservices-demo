@@ -26,10 +26,12 @@ REFUSED when a later row for the same task and channel has already been sent,
 and the reason is printed. The check runs in a transaction: it first locks the
 later rows of the task, which waits for a relay that is publishing one of them
 right now (in flight) to commit, and then re-queues the row only if no later
-row was sent. A row that is not re-queued stays dead-lettered and is reported
-as refused. Sent rows are purged after OUTBOX_RETENTION_HOURS (168 by default),
-so a row created before that window is refused too, because its later events
-may be gone and the check could not see them. --all replays the safe rows and lists the refused ones. Pass --force to
+row was sent. A row that is not re-queued is reported as refused; it stays
+dead-lettered unless someone else already changed it. Sent rows are purged
+after OUTBOX_RETENTION_HOURS (168 by default), so a row created before that
+window is refused too, because its later events
+may be gone and the check could not see them. --all replays the safe rows and
+lists the refused ones. Pass --force to
 replay a refused row anyway, when you have checked that its consumers can
 take it out of order. BULLMQ rows skip the check: notification jobs are
 independent, so late delivery is harmless. A replayed row whose job was
@@ -65,8 +67,11 @@ else re-queued or deleted at the same time gives the same warning.
 A row refused because it is no longer dead-lettered (someone re-queued,
 sent or deleted it meanwhile) does not hold back later rows of its task: it
 is already out of the dead-letter set. A row that is still dead-lettered and
-its blocker cannot be found (most likely purged by retention) does hold back
+its blocker cannot be found (purged or deleted meanwhile) does hold back
 later rows of its task: check it, then re-run or use --force.
+
+--all replays the rows that were dead-lettered when it read them. A row
+dead-lettered while the run is going is left for the next run.
 
 The exit code is 1 when any row was refused or failed, when a shortfall was
 reported, or when the arguments are wrong.

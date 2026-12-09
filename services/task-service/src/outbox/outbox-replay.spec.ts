@@ -44,9 +44,27 @@ describe('parseReplayArgs', () => {
     expect(REPLAY_HELP).toMatch(/late\s+delivery is harmless/i);
   });
 
-  it('says in the help text that a no-longer-dead-lettered row does not hold back later rows', () => {
-    expect(REPLAY_HELP).toMatch(/no\s+longer\s+dead-lettered[^.]*does\s+not\s+hold\s+back\s+later/i);
-    expect(REPLAY_HELP).toMatch(/still\s+dead-lettered\s+and\s+its\s+blocker\s+cannot\s+be\s+found[^.]*does\s+hold\s+back/i);
+  it('ties each hold-back clause in the help text to its own case', () => {
+    // Case 1: refused because no longer dead-lettered -> does NOT hold back.
+    expect(REPLAY_HELP).toMatch(
+      /refused because it is no\s+longer\s+dead-lettered\s*\([^)]*\)\s+does\s+not\s+hold\s+back\s+later\s+rows/i,
+    );
+    // Case 2: still dead-lettered and its blocker cannot be found -> DOES hold back.
+    expect(REPLAY_HELP).toMatch(
+      /still\s+dead-lettered\s+and\s+its\s+blocker\s+cannot\s+be\s+found\s*\(purged\s+or\s+deleted\s+meanwhile\)\s+does\s+hold\s+back\s+later\s+rows/i,
+    );
+    expect(REPLAY_HELP).not.toMatch(/purged by retention/i);
+  });
+
+  it('does not say in the help text that every refused row stays dead-lettered', () => {
+    expect(REPLAY_HELP).not.toMatch(/A row that is not re-queued stays dead-lettered and is reported as refused/i);
+    expect(REPLAY_HELP).toMatch(/not re-queued is reported as\s+refused/i);
+    expect(REPLAY_HELP).toMatch(/unless\s+someone\s+else\s+already\s+changed\s+it/i);
+  });
+
+  it('says in the help text that --all replays the rows dead-lettered when it read them', () => {
+    expect(REPLAY_HELP).toMatch(/--all replays the rows that were dead-lettered when it read\s+them/i);
+    expect(REPLAY_HELP).toMatch(/dead-lettered while the run is going is left for the next\s+run/i);
   });
 
   it('says in the help text that a row older than the retention window is refused', () => {
