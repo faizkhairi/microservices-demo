@@ -211,6 +211,19 @@ describe('ProxyController circuit breaking', () => {
     });
 
     it.each([
+      'http://h%zz/api/tasks/a',
+      'http://h%2e%2e/api/tasks/a',
+      'http://user:p%zz@h:99/api/tasks/a',
+      'HTTP://GATEWAY.INVALID:3000/api/tasks/a',
+    ])('ignores the authority of the absolute-form target %s', async (target) => {
+      request.mockReturnValue(reply(200));
+
+      await controller.proxyTasks(makeReq(target), makeRes() as unknown as Response);
+
+      expect(request.mock.calls[0][0].url).toBe('http://task-service:4003/api/tasks/a');
+    });
+
+    it.each([
       ['/api/tasks/x?q=it\'s&x=%2F', '/api/tasks/x?q=it\'s&x=%2F'],
       ['/api/tasks/x?', '/api/tasks/x?'],
       ['/api/tasks?a=1&a=2&b=%20c+d', '/api/tasks?a=1&a=2&b=%20c+d'],

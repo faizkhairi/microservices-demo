@@ -209,8 +209,9 @@ export class ProxyController {
     prefix: string,
   ): { subPath: string; query: string } {
     const rawUrl = req.originalUrl ?? req.url;
-    // Origin-form (`/api/x?y`) or absolute-form (`http://host/api/x?y`, host
-    // ignored). `//host/path` would make the URL parser swap the host.
+    // Origin-form (`/api/x?y`) or absolute-form (`http://host/api/x?y`).
+    // Anything else, including a network-path reference such as `//host/x`,
+    // is not a path under this gateway.
     if (!/^(\/(?!\/)|https?:\/\/)/i.test(rawUrl)) {
       throw new BadRequestException('Invalid path');
     }
@@ -218,7 +219,10 @@ export class ProxyController {
     // fragment, which would split or cut a segment. Neither is a delimiter in
     // the path we were sent, so encode them, as before the parser was used.
     const queryStart = rawUrl.indexOf('?');
+    // The authority of an absolute-form target is discarded unread: only the
+    // path is validated and decoded.
     const pathPart = (queryStart === -1 ? rawUrl : rawUrl.slice(0, queryStart))
+      .replace(/^https?:\/\/[^/]*/i, '')
       .replace(/\\/g, '%5C')
       .replace(/#/g, '%23');
     // The query is forwarded as received: the URL parser would re-encode it.
