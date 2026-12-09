@@ -15,13 +15,16 @@ export interface CircuitState {
   };
 }
 
+/** How long the breaker waits for an action before counting it as a timeout. */
+export const BREAKER_TIMEOUT_MS = 5000;
+
 @Injectable()
 export class CircuitBreakerService {
   private readonly logger = new Logger(CircuitBreakerService.name);
   private readonly breakers = new Map<string, CircuitBreaker<any[], any>>();
 
   private readonly defaultOptions: CircuitBreaker.Options = {
-    timeout: 5000,                  // 5s timeout per request
+    timeout: BREAKER_TIMEOUT_MS,    // 5s timeout per request
     errorThresholdPercentage: 50,   // open when more than 50% of requests fail
     resetTimeout: 30000,            // try again after 30s
     volumeThreshold: 10,            // minimum 10 requests before evaluating, so a few calls cannot open it

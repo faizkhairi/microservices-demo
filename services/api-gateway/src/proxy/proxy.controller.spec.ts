@@ -82,6 +82,16 @@ describe('ProxyController circuit breaking', () => {
     ]);
   });
 
+  it('gives the downstream request a timeout just under the breaker timeout', async () => {
+    request.mockReturnValue(reply(200));
+
+    await call('proxyTasks');
+
+    // The breaker gives up after 5000 ms; axios must abort first so the
+    // request is cancelled instead of left running.
+    expect(request.mock.calls[0][0].timeout).toBe(4500);
+  });
+
   it('does not forward hop-by-hop headers or the client content-length', async () => {
     request.mockReturnValue(reply(200));
     const res = makeRes();

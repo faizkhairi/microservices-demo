@@ -2,7 +2,7 @@ import { All, BadRequestException, Controller, Req, Res } from '@nestjs/common';
 import { HttpService } from '@nestjs/axios';
 import { Request, Response } from 'express';
 import { firstValueFrom } from 'rxjs';
-import { CircuitBreakerService } from './circuit-breaker.service';
+import { BREAKER_TIMEOUT_MS, CircuitBreakerService } from './circuit-breaker.service';
 import { ProxyResult, UpstreamResponseError } from './upstream-response.error';
 
 /** Everything that varies per request travels here, never in a closure. */
@@ -12,6 +12,13 @@ interface ForwardRequest {
   headers: Record<string, string>;
   body: unknown;
 }
+
+/**
+ * Client timeout for the downstream call. It sits just under the breaker
+ * timeout so axios aborts the request itself: when only the breaker times out
+ * it stops waiting, but the request keeps running and holds its socket.
+ */
+const UPSTREAM_TIMEOUT_MS = BREAKER_TIMEOUT_MS - 500;
 
 /** Downstream statuses that mean "unavailable" and count as breaker failures. */
 const BREAKER_FAILURE_STATUSES: ReadonlySet<number> = new Set([502, 503, 504]);
@@ -152,6 +159,7 @@ export class ProxyController {
         url: request.url,
         headers: request.headers,
         data: request.body,
+        timeout: UPSTREAM_TIMEOUT_MS,
         validateStatus: () => true, // pass all status codes through
       }),
     );
