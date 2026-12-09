@@ -516,18 +516,24 @@ type ShutdownSignal = (typeof SIGNALS)[number];
  *
  * `sdk` is undefined when tracing is off; the hooks still run.
  *
- * Accepted limitation: main.ts calls onShutdown() only after NestFactory.create()
- * returns, because the hook needs the app. A signal that arrives while create()
- * is still running (module init, Prisma or Kafka connecting) finds no hooks, so
- * no onModuleDestroy runs: spans are flushed and the process exits 143 or 130,
- * and the OS drops any half-open connections. Closing a half-built app is not
- * safe (Nest has no abort for create()), so this is documented rather than
- * worked around; it affects only the first seconds of a start.
+ * What a signal covers depends on when it arrives, because main.ts calls
+ * onShutdown() right after NestFactory.create() returns (the hook needs the app):
  *
- * The listeners stay installed (`on`, not `once`) and the `shuttingDown` guard
- * ignores repeats. With `once`, a second identical signal (an impatient
- * Ctrl+C, or an orchestrator that re-sends SIGTERM) would find no listener, hit
- * Node's default action and kill the process before the close and the flush.
+ *  - During NestFactory.create(), which builds the providers (constructors and
+ *    async factory providers) but runs no onModuleInit: no hook exists yet, so
+ *    spans are flushed and the process exits 143 or 130 without any
+ *    onModuleDestroy. Nest cannot abort create() and closing a half-built app is
+ *    not safe, so this is accepted; it lasts only the first moments of a start.
+ *  - After create() returns, which includes everything that follows it:
+ *    app.listen() or app.init() (onModuleInit, for example Prisma connecting)
+ *    and connectMicroservice() plus startAllMicroservices() (Kafka connecting):
+ *    the hook is registered, so app.close() runs. A pending onModuleInit does
+ *    not make close() wait: Nest runs onModuleDestroy at once and close()
+ *    resolves, so the exit code is 143 or 130 (pinned by a spec below). What is
+ *    not pinned is a transport that is still connecting: if its disconnect waits
+ *    for the connect to finish, close() can run into APP_CLOSE_TIMEOUT_MS and the
+ *    exit code becomes 1 instead of 143. That was not tested against a real
+ *    Kafka broker.
  */
 export function registerShutdown(
   sdk: { shutdown(): Promise<void> } | undefined,

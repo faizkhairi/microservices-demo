@@ -1,4 +1,6 @@
 import { EventEmitter } from 'events';
+import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
 import {
   APP_CLOSE_TIMEOUT_MS,
   REDACTED_QUERY_PARAMS,
@@ -901,6 +903,45 @@ describe('registerShutdown', () => {
     expect(sdk.shutdown).toHaveBeenCalledTimes(1);
     expect(hooks[0]).not.toHaveBeenCalled();
     expect(proc.exit).toHaveBeenCalledWith(143);
+  });
+
+  it('closes an app whose onModuleInit is still pending and exits with the signal code', async () => {
+    // main.ts registers the app close right after NestFactory.create(), so a
+    // signal during app.listen() (onModuleInit, for example Prisma connecting)
+    // is covered. Nest does not wait for the pending init: onModuleDestroy runs
+    // and close() resolves, so the exit code is 143, not 1.
+    const events: string[] = [];
+    let finishInit: () => void = () => undefined;
+
+    @Injectable()
+    class SlowInit implements OnModuleInit, OnModuleDestroy {
+      onModuleInit() {
+        return new Promise<void>((resolve) => {
+          finishInit = resolve;
+        });
+      }
+      onModuleDestroy() {
+        events.push('destroy');
+      }
+    }
+
+    const moduleRef = await Test.createTestingModule({ providers: [SlowInit] }).compile();
+    const app = moduleRef.createNestApplication();
+    const init = app.init();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    const proc = makeProc();
+    const sdk = { shutdown: jest.fn().mockResolvedValue(undefined) };
+    registerShutdown(sdk, proc, SHUTDOWN_TIMEOUT_MS, [() => app.close()]);
+    proc.emit('SIGTERM');
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    expect(events).toEqual(['destroy']);
+    expect(sdk.shutdown).toHaveBeenCalledTimes(1);
+    expect(proc.exit).toHaveBeenCalledWith(143);
+
+    finishInit();
+    await init;
   });
 
   it('still exits when the exporter hangs', async () => {
