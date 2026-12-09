@@ -4,7 +4,9 @@ import { ExtractJwt, Strategy } from 'passport-jwt';
 
 export interface JwtPayload {
   sub: string;
-  email: string;
+  email?: string;
+  /** `service` on tokens signed by internal services; absent on user tokens. */
+  typ?: string;
   iat: number;
   exp: number;
 }
@@ -23,6 +25,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     return {
       userId: payload.sub,
       email: payload.email,
+      typ: payload.typ,
     };
   }
 }

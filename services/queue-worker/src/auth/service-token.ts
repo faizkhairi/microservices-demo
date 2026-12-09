@@ -6,7 +6,8 @@ const base64url = (input: Buffer | string): string =>
 /**
  * Signs a short-lived HS256 JWT with the shared `JWT_SECRET`, the same scheme
  * the other services verify with passport-jwt. The worker has no user token
- * of its own, so it identifies itself as a service. Uses node:crypto because
+ * of its own, so it identifies itself as a service with `typ: 'service'`,
+ * a claim auth-service never puts in the tokens it issues to users. Uses node:crypto because
  * this package has no JWT library.
  */
 export function signServiceToken(
@@ -19,7 +20,7 @@ export function signServiceToken(
   const now = Math.floor(Date.now() / 1000);
   const header = base64url(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
   const payload = base64url(
-    JSON.stringify({ sub: 'queue-worker', iat: now, exp: now + ttlSeconds }),
+    JSON.stringify({ sub: 'queue-worker', typ: 'service', iat: now, exp: now + ttlSeconds }),
   );
   const signature = createHmac('sha256', secret).update(`${header}.${payload}`).digest('base64url');
   return `${header}.${payload}.${signature}`;

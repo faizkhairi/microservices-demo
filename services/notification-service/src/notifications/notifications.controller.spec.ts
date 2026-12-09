@@ -113,8 +113,27 @@ describe('NotificationsController authentication', () => {
     expect(create).not.toHaveBeenCalled();
   });
 
-  it('creates the notification when the token is valid', async () => {
-    const token = jwt.sign({ sub: 'u1', email: 'a@b.c' });
+  it('rejects a user token with 403, so a user cannot notify another user', async () => {
+    // The shape auth-service issues: sub and email, no typ claim.
+    const userToken = jwt.sign({ sub: 'u2', email: 'u2@b.c' });
+
+    const res = await post('/notifications/send', body, { authorization: `Bearer ${userToken}` });
+
+    expect(res.status).toBe(403);
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('rejects a token that claims another typ with 403', async () => {
+    const token = jwt.sign({ sub: 'u2', typ: 'user' });
+
+    const res = await post('/notifications/send', body, { authorization: `Bearer ${token}` });
+
+    expect(res.status).toBe(403);
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('creates the notification when the token is a service token', async () => {
+    const token = jwt.sign({ sub: 'queue-worker', typ: 'service' });
 
     const res = await post('/notifications/send', body, { authorization: `Bearer ${token}` });
 

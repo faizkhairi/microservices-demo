@@ -70,6 +70,7 @@ describe('TaskProcessor', () => {
       const config = mockedAxios.post.mock.calls[0][2];
       const claims = verifyBearer(config?.headers?.Authorization, 'worker-test-secret');
       expect(claims.sub).toBe('queue-worker');
+      expect(claims.typ).toBe('service');
     },
   );
 
