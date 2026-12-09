@@ -146,21 +146,24 @@ npm run dev  # Runs on port 3000
 For **local development** (services run on host, databases in Docker):
 
 ```bash
+# Use the POSTGRES_PASSWORD value from your .env (databases listen on 127.0.0.1 only)
+export POSTGRES_PASSWORD=<value from .env>
+
 # Auth Service
 cd services/auth-service && npm install
-DATABASE_URL="postgresql://postgres:postgres@localhost:5432/auth_db" npx prisma migrate dev
+DATABASE_URL="postgresql://postgres:$POSTGRES_PASSWORD@localhost:5432/auth_db" npx prisma migrate dev
 
 # User Service
 cd services/user-service && npm install
-DATABASE_URL="postgresql://postgres:postgres@localhost:5433/user_db" npx prisma migrate dev
+DATABASE_URL="postgresql://postgres:$POSTGRES_PASSWORD@localhost:5433/user_db" npx prisma migrate dev
 
 # Task Service
 cd services/task-service && npm install
-DATABASE_URL="postgresql://postgres:postgres@localhost:5434/task_db" npx prisma migrate dev
+DATABASE_URL="postgresql://postgres:$POSTGRES_PASSWORD@localhost:5434/task_db" npx prisma migrate dev
 
 # Notification Service
 cd services/notification-service && npm install
-DATABASE_URL="postgresql://postgres:postgres@localhost:5435/notification_db" npx prisma migrate dev
+DATABASE_URL="postgresql://postgres:$POSTGRES_PASSWORD@localhost:5435/notification_db" npx prisma migrate dev
 ```
 
 ---
