@@ -51,7 +51,7 @@ export class SearchService implements OnModuleInit {
 
   async deleteTask(taskId: string) {
     await this.esService.delete({ index: TASKS_INDEX, id: taskId }).catch(() => {
-      // Ignore 404 — task may not have been indexed
+      // Ignore 404: the task may not have been indexed
     });
   }
 

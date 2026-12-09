@@ -22,8 +22,43 @@ spec:
         - name: {{ $svc.name }}
           image: "{{ $.Values.image.registry }}/{{ $svc.name }}:{{ $.Values.image.tag }}"
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          {{- if $svc.port }}
           ports:
             - containerPort: {{ $svc.port }}
+          {{- end }}
+          env:
+            {{- if $svc.portEnv }}
+            - name: {{ $svc.portEnv }}
+              value: {{ $svc.port | quote }}
+            {{- end }}
+            {{- range $name, $value := $svc.env }}
+            - name: {{ $name }}
+              value: {{ $value | quote }}
+            {{- end }}
+            {{- if $svc.dbSecretKey }}
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "microservices-demo.fullname" $ }}-secrets
+                  key: {{ $svc.dbSecretKey }}
+            {{- end }}
+            {{- if $svc.jwtSecret }}
+            - name: JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "microservices-demo.fullname" $ }}-secrets
+                  key: JWT_SECRET
+            {{- end }}
+            {{- if $svc.serviceJwtSecret }}
+            - name: SERVICE_JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "microservices-demo.fullname" $ }}-secrets
+                  key: SERVICE_JWT_SECRET
+            {{- end }}
+          envFrom:
+            - configMapRef:
+                name: {{ include "microservices-demo.fullname" $ }}-config
           resources:
             requests:
               memory: "128Mi"

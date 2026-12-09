@@ -39,6 +39,8 @@ API Gateway (NestJS) — Routing, Auth, Rate Limiting, Circuit Breaker
 | **Search Service** | 4005 | Elasticsearch full-text search (Kafka consumer) |
 | **Queue Worker** | — | BullMQ background job processor |
 
+Every published port is bound to `127.0.0.1`. The Search Service is unauthenticated (it takes `userId` from the query string), so it is for local use only and must not be exposed beyond loopback.
+
 ### Infrastructure
 
 | Component | Purpose |
@@ -72,6 +74,17 @@ cd microservices-demo
 
 # Copy environment variables
 cp .env.example .env
+
+# Set JWT_SECRET, SERVICE_JWT_SECRET, POSTGRES_PASSWORD and GRAFANA_ADMIN_PASSWORD
+# in .env. All four are required and ship empty, so compose fails until you fill
+# them in. Both JWT secrets need 32+ characters and must be different values:
+# JWT_SECRET signs user tokens, SERVICE_JWT_SECRET only signs and verifies the
+# worker-to-notification token. Generate values, then paste each after its name=
+openssl rand -base64 48   # for JWT_SECRET
+openssl rand -base64 48   # for SERVICE_JWT_SECRET (run again, do not reuse)
+openssl rand -hex 24      # for POSTGRES_PASSWORD (URL-safe) and GRAFANA_ADMIN_PASSWORD
+# The start-up check only catches obvious placeholders and repeated patterns,
+# so always use generated values, never ones you typed.
 
 # Start all services with Docker Compose
 docker compose up --build
@@ -146,21 +159,24 @@ npm run dev  # Runs on port 3000
 For **local development** (services run on host, databases in Docker):
 
 ```bash
+# Use the POSTGRES_PASSWORD value from your .env (databases listen on 127.0.0.1 only)
+export POSTGRES_PASSWORD=<value from .env>
+
 # Auth Service
 cd services/auth-service && npm install
-DATABASE_URL="postgresql://postgres:postgres@localhost:5432/auth_db" npx prisma migrate dev
+DATABASE_URL="postgresql://postgres:$POSTGRES_PASSWORD@localhost:5432/auth_db" npx prisma migrate dev
 
 # User Service
 cd services/user-service && npm install
-DATABASE_URL="postgresql://postgres:postgres@localhost:5433/user_db" npx prisma migrate dev
+DATABASE_URL="postgresql://postgres:$POSTGRES_PASSWORD@localhost:5433/user_db" npx prisma migrate dev
 
 # Task Service
 cd services/task-service && npm install
-DATABASE_URL="postgresql://postgres:postgres@localhost:5434/task_db" npx prisma migrate dev
+DATABASE_URL="postgresql://postgres:$POSTGRES_PASSWORD@localhost:5434/task_db" npx prisma migrate dev
 
 # Notification Service
 cd services/notification-service && npm install
-DATABASE_URL="postgresql://postgres:postgres@localhost:5435/notification_db" npx prisma migrate dev
+DATABASE_URL="postgresql://postgres:$POSTGRES_PASSWORD@localhost:5435/notification_db" npx prisma migrate dev
 ```
 
 ---
@@ -219,6 +235,7 @@ npm run test:e2e
 ### Security
 - ✅ **JWT authentication** — Stateless auth with 15-minute access tokens
 - ✅ **Refresh tokens** — 7-day expiration for secure re-authentication
+- ✅ **Refresh rotation**: Each refresh token works once. A token with a valid signature but no stored row gets a 401 and a warning with the user id, and nothing else is revoked. The cause is unknown: it could be a logout, a double submit or a replay
 - ✅ **Bcrypt password hashing** — Industry-standard (salt rounds: 10)
 - ✅ **Rate limiting** — 100 req/min per IP at API Gateway
 - ✅ **Owner-only access** — Users can only access their own data
@@ -320,7 +337,8 @@ helm install microservices-demo helm/microservices-demo/ -n microservices-demo -
 ```
 1. Frontend opens Socket.IO connection to Notification Service
    - Namespace: /notifications
-   - Auth: JWT in handshake auth.token
+   - Auth: JWT in handshake auth.token (or the Authorization header); a token in
+     the query string is rejected
    ↓
 2. Server joins socket to room user:{userId}
    ↓
@@ -391,8 +409,24 @@ tested.
 
 **What is not hardened:**
 - Secrets management: JWT secrets, DB credentials, and SMTP config are read
-  from plain environment variables with insecure defaults (e.g.
-  `your-secret-key`) as fallbacks. There is no vault/KMS integration.
+  from plain environment variables. `JWT_SECRET` and `SERVICE_JWT_SECRET` have
+  no fallback: services refuse to start without a value of 32 or more
+  characters with at least 10 different ones, no leading or trailing
+  whitespace, not a placeholder such as `REPLACE-ME` or `changeme`, and not one
+  short pattern repeated. These checks catch obvious placeholders only, so
+  generate real values with `openssl rand -base64 48`. `SERVICE_JWT_SECRET`
+  reaches only queue-worker and notification-service, so a service that
+  verifies user tokens cannot mint service tokens. There is no vault/KMS
+  integration.
+- Refresh token reuse is not detected or contained. A refresh token with no
+  stored row is logged, cause unknown (a logout, a double submit or a
+  replay look the same). There is no token family, so if a thief rotates a
+  stolen refresh token before the owner does, the thief holds a valid chain
+  until it expires or is logged out, and the owner's later attempt only
+  produces a 401 and a warning.
+  Revoking the whole family on reuse (the OAuth 2.0 Security BCP approach)
+  needs a `familyId` or `rotatedFromId` column on the refresh token table.
+  That schema change is pending a decision and is not done.
 - No multi-node deployment testing: the Kubernetes manifests and Helm chart
   are provided and dry-run validated, but have not been exercised against a
   real multi-node cluster under load.

@@ -1,6 +1,7 @@
 import { Processor, WorkerHost } from '@nestjs/bullmq';
 import { Job } from 'bullmq';
 import axios from 'axios';
+import { signServiceToken } from '../auth/service-token';
 
 @Processor('task')
 export class TaskProcessor extends WorkerHost {
@@ -21,6 +22,11 @@ export class TaskProcessor extends WorkerHost {
     }
   }
 
+  /** The notification service requires a JWT on every route that writes. */
+  private authConfig() {
+    return { headers: { Authorization: `Bearer ${signServiceToken()}` } };
+  }
+
   /**
    * Handle task.created job
    * Sends notification when a task is created
@@ -39,6 +45,7 @@ export class TaskProcessor extends WorkerHost {
           subject: 'New Task Created',
           message: `Your task "${title}" has been created successfully!`,
         },
+        this.authConfig(),
       );
 
       console.log(`✅ Sent notification for task ${taskId}`);
@@ -66,6 +73,7 @@ export class TaskProcessor extends WorkerHost {
           subject: 'Task Completed',
           message: `Congratulations! You completed "${title}"`,
         },
+        this.authConfig(),
       );
 
       console.log(`✅ Sent completion notification for task ${taskId}`);

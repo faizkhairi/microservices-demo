@@ -33,6 +33,11 @@ spec:
                 secretKeyRef:
                   name: app-secrets
                   key: JWT_SECRET
+            - name: SERVICE_JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: app-secrets
+                  key: SERVICE_JWT_SECRET
           envFrom:
             - configMapRef:
                 name: app-config
