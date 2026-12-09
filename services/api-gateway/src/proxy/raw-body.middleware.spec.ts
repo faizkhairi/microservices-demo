@@ -1,3 +1,4 @@
+import { EventEmitter } from 'events';
 import * as http from 'http';
 import { AddressInfo, Socket } from 'net';
 import { rawBody } from './raw-body.middleware';
@@ -312,5 +313,65 @@ describe('rawBody middleware', () => {
       expect(nextCalls).toHaveLength(0);
       expect(uncaught).toEqual([]);
     });
+  });
+});
+
+/**
+ * Every way the exchange can settle must leave no timer behind, or a finished
+ * request would keep a deadline or idle timer pending for up to 30 s.
+ */
+describe('rawBody middleware timers', () => {
+  const makeReq = (headers: Record<string, string>) => {
+    const req: any = new EventEmitter();
+    req.headers = headers;
+    req.readableEnded = false;
+    req.destroy = jest.fn();
+    return req;
+  };
+  const makeRes = () => {
+    const res: any = { headersSent: false, writableEnded: false, destroyed: false, socket: { destroyed: false } };
+    res.writeHead = jest.fn(() => {
+      res.headersSent = true;
+    });
+    res.end = jest.fn(() => {
+      res.writableEnded = true;
+    });
+    return res;
+  };
+
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  it('starts an idle and a deadline timer while the body is read', () => {
+    rawBody({ limit: 1000 })(makeReq({ 'content-length': '10' }), makeRes(), jest.fn());
+
+    expect(jest.getTimerCount()).toBe(2);
+  });
+
+  const paths: [string, Record<string, string>, (req: any) => void][] = [
+    ['a complete body', { 'content-length': '2' }, (req) => (req.emit('data', Buffer.from('ab')), req.emit('end'))],
+    ['an idle timeout', { 'content-length': '2' }, () => jest.advanceTimersByTime(200)],
+    ['the absolute deadline', { 'content-length': '2' }, (req) => {
+      // Progress inside the idle window, so only the deadline can fire.
+      for (let i = 0; i < 9; i++) {
+        jest.advanceTimersByTime(90);
+        req.emit('data', Buffer.from('x'));
+      }
+      jest.advanceTimersByTime(200);
+    }],
+    ['a stream error', { 'content-length': '2' }, (req) => req.emit('error', new Error('boom'))],
+    ['a client that left', { 'content-length': '2' }, (req) => req.emit('close')],
+    ['a body over the limit that ends', { 'content-length': '20' }, (req) => (req.emit('data', Buffer.alloc(20)), req.emit('end'))],
+    ['a body over twice the limit', { 'transfer-encoding': 'chunked' }, (req) => req.emit('data', Buffer.alloc(41))],
+    ['an announced length over twice the limit', { 'content-length': '41' }, () => undefined],
+  ];
+
+  it.each(paths)('leaves no timer behind after %s', (_name, headers, act) => {
+    const req = makeReq(headers);
+    rawBody({ limit: 10, idleTimeoutMs: 100, deadlineMs: 500 })(req, makeRes(), jest.fn());
+
+    act(req);
+
+    expect(jest.getTimerCount()).toBe(0);
   });
 });
