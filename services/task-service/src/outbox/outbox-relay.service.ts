@@ -3,7 +3,7 @@ import { context } from '@opentelemetry/api';
 import { PrismaService } from '../prisma/prisma.service';
 import { TaskQueueService } from '../queue/task-queue.service';
 import { KafkaProducerService } from '../kafka/kafka-producer.service';
-import { backoffDelayMs, loadOutboxConfig } from './outbox-config';
+import { backoffDelayMs, loadOutboxConfig, transactionTimeoutMs } from './outbox-config';
 import { TraceCarrier, contextFromCarrier } from '../queue/trace-context';
 
 export interface OutboxRow {
@@ -23,9 +23,6 @@ const PURGE_INTERVAL_MS = 60 * 60 * 1000;
 const PURGE_BATCH_SIZE = 1000;
 /** Upper bound on batches per purge run, so one run cannot monopolise the database. */
 const MAX_PURGE_BATCHES = 100;
-
-/** Headroom on top of the publish timeout for the claim and the row update. */
-const TRANSACTION_MARGIN_MS = 5000;
 
 /**
  * Publishes committed outbox rows and marks them sent.
@@ -217,7 +214,7 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
       },
       // The row lock is held while publishing, so the transaction must outlast
       // the publish timeout (and then some).
-      { maxWait: 5000, timeout: this.config.publishTimeoutMs + TRANSACTION_MARGIN_MS },
+      { maxWait: 5000, timeout: transactionTimeoutMs(this.config) },
     );
   }
 

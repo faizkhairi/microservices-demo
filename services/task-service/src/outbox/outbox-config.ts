@@ -1,5 +1,5 @@
 /**
- * Relay settings, read from the environment.
+ * Relay settings, read from the environment and validated at startup.
  *
  * Retry schedule. After a failed publish the row is retried after
  * `min(backoffBaseMs * 2^attempts, backoffCapMs)`, where `attempts` is the
@@ -25,19 +25,66 @@ export interface OutboxConfig {
   retentionHours: number;
 }
 
-const toInt = (value: string | undefined, fallback: number): number =>
-  value === undefined || value === '' ? fallback : parseInt(value, 10);
+/** Headroom on top of the publish timeout for the claim and the row update. */
+export const TRANSACTION_MARGIN_MS = 5000;
+
+/** Timeout of the per-row transaction: it must outlast the publish. */
+export const transactionTimeoutMs = (config: Pick<OutboxConfig, 'publishTimeoutMs'>): number =>
+  config.publishTimeoutMs + TRANSACTION_MARGIN_MS;
+
+/** Unset or empty falls back; anything else must parse as a whole number or it is invalid (NaN). */
+const toNumber = (value: string | undefined, fallback: number): number =>
+  value === undefined || value.trim() === '' ? fallback : Number(value);
 
 export function loadOutboxConfig(env: NodeJS.ProcessEnv = process.env): OutboxConfig {
-  return {
-    batchSize: toInt(env.OUTBOX_BATCH_SIZE, 50),
-    intervalMs: toInt(env.OUTBOX_POLL_INTERVAL_MS, 1000),
-    maxAttempts: toInt(env.OUTBOX_MAX_ATTEMPTS, 24),
-    backoffBaseMs: toInt(env.OUTBOX_BACKOFF_BASE_MS, 1000),
-    backoffCapMs: toInt(env.OUTBOX_BACKOFF_CAP_MS, 300_000),
-    publishTimeoutMs: toInt(env.OUTBOX_PUBLISH_TIMEOUT_MS, 5000),
-    retentionHours: toInt(env.OUTBOX_RETENTION_HOURS, 168),
+  const config: OutboxConfig = {
+    batchSize: toNumber(env.OUTBOX_BATCH_SIZE, 50),
+    intervalMs: toNumber(env.OUTBOX_POLL_INTERVAL_MS, 1000),
+    maxAttempts: toNumber(env.OUTBOX_MAX_ATTEMPTS, 24),
+    backoffBaseMs: toNumber(env.OUTBOX_BACKOFF_BASE_MS, 1000),
+    backoffCapMs: toNumber(env.OUTBOX_BACKOFF_CAP_MS, 300_000),
+    publishTimeoutMs: toNumber(env.OUTBOX_PUBLISH_TIMEOUT_MS, 5000),
+    retentionHours: toNumber(env.OUTBOX_RETENTION_HOURS, 168),
   };
+  validateOutboxConfig(config);
+  return config;
+}
+
+/**
+ * Fails fast with every problem listed, so a bad value stops the service at
+ * startup instead of misbehaving later (a batch size of 0 would make the drain
+ * loop in the relay spin forever).
+ */
+export function validateOutboxConfig(config: OutboxConfig): void {
+  const problems: string[] = [];
+  const atLeast = (name: string, value: number, min: number) => {
+    if (!Number.isInteger(value) || value < min) {
+      problems.push(`${name} must be an integer >= ${min} (got ${value})`);
+    }
+  };
+
+  atLeast('OUTBOX_BATCH_SIZE', config.batchSize, 1);
+  atLeast('OUTBOX_POLL_INTERVAL_MS', config.intervalMs, 100);
+  atLeast('OUTBOX_MAX_ATTEMPTS', config.maxAttempts, 1);
+  atLeast('OUTBOX_BACKOFF_BASE_MS', config.backoffBaseMs, 1);
+  atLeast('OUTBOX_BACKOFF_CAP_MS', config.backoffCapMs, 1);
+  atLeast('OUTBOX_PUBLISH_TIMEOUT_MS', config.publishTimeoutMs, 1);
+  atLeast('OUTBOX_RETENTION_HOURS', config.retentionHours, 1);
+
+  if (config.backoffCapMs < config.backoffBaseMs) {
+    problems.push(
+      `OUTBOX_BACKOFF_CAP_MS (${config.backoffCapMs}) must be >= OUTBOX_BACKOFF_BASE_MS (${config.backoffBaseMs})`,
+    );
+  }
+  if (config.publishTimeoutMs >= transactionTimeoutMs(config)) {
+    problems.push(
+      `OUTBOX_PUBLISH_TIMEOUT_MS (${config.publishTimeoutMs}) must be below the transaction timeout (${transactionTimeoutMs(config)})`,
+    );
+  }
+
+  if (problems.length > 0) {
+    throw new Error(`Invalid outbox configuration: ${problems.join('; ')}`);
+  }
 }
 
 /** Wait before the next attempt, given how many attempts have already failed. */

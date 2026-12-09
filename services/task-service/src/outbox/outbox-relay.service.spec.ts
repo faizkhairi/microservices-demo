@@ -118,7 +118,7 @@ describe('OutboxRelayService', () => {
       await relay.processBatch();
 
       const options = prisma.$transaction.mock.calls[0][1];
-      expect(options.timeout).toBe(relay.config.publishTimeoutMs + 5000);
+      expect(options.timeout).toBe(10000); // 5000 ms publish timeout + 5000 ms margin
       expect(options.timeout).toBeGreaterThan(relay.config.publishTimeoutMs);
     });
 
