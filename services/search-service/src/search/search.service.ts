@@ -58,12 +58,28 @@ const RETRYABLE_CLIENT_STATUSES = new Set([401, 403, 408, 429]);
 const CLUSTER_STATE_TYPES = new Set(['index_not_found_exception', 'index_closed_exception']);
 
 /**
- * Names of the Elasticsearch client errors that mean the request never got an
- * answer (no status): the connection failed, timed out, or no node is alive.
+ * Names of the Elasticsearch client errors (@elastic/transport 8.x) that carry
+ * no status and describe the connection or the server, never the event:
+ * - ConnectionError, TimeoutError, NoLivingConnectionsError: no answer.
+ * - RequestAbortedError: this service passes no abort signal, so it is a
+ *   dropped socket or a response over the client's size limit (the limits
+ *   apply to the response, not our request).
+ * - ProductNotSupportedError: a 2xx without the x-elastic-product header, so a
+ *   proxy or the wrong server sits at the URL.
+ * - DeserializationError: the RESPONSE body is not JSON (a proxy error page, a
+ *   truncated reply). The request side is SerializationError, which is ours.
+ * An operator fixes these, and dropping events meanwhile would lose data.
  * Matched by name because the client's error classes are not part of the
  * stable API surface this service imports.
  */
-const TRANSPORT_ERROR_NAMES = new Set(['ConnectionError', 'TimeoutError', 'NoLivingConnectionsError']);
+const TRANSPORT_ERROR_NAMES = new Set([
+  'ConnectionError',
+  'TimeoutError',
+  'NoLivingConnectionsError',
+  'RequestAbortedError',
+  'ProductNotSupportedError',
+  'DeserializationError',
+]);
 
 /**
  * True when a retry of the same event can succeed: a 5xx, 401 or 403 (a

@@ -46,7 +46,19 @@ describe('SearchService failure classification (retry or skip)', () => {
       expect(errorSpy).not.toHaveBeenCalled();
     });
 
-    it.each([['ConnectionError'], ['TimeoutError'], ['NoLivingConnectionsError']])(
+    // Client error classes read from @elastic/transport 8.x (lib/errors.js, Transport.js,
+    // Serializer.js). Each one here is infrastructure or the response side, never the event:
+    // RequestAbortedError (no abort signal is passed, so it is the response size limit or a
+    // dropped socket), ProductNotSupportedError (2xx without x-elastic-product: a proxy or the
+    // wrong server at the URL), DeserializationError (the RESPONSE body is not JSON).
+    it.each([
+      ['ConnectionError'],
+      ['TimeoutError'],
+      ['NoLivingConnectionsError'],
+      ['RequestAbortedError'],
+      ['ProductNotSupportedError'],
+      ['DeserializationError'],
+    ])(
       'rethrows a %s (no status, a real transport fault), so the event is retried',
       async (name) => {
         failWith(Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:9200'), { name }));
