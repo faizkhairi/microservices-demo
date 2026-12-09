@@ -789,9 +789,12 @@ function keepsQueryValue(name: string, value: string): boolean {
 // A sort or order value: up to 32 characters, words that start with a letter (then
 // letters, digits and `_`: `score_v2_desc`) joined by `, . : + -`, `%20`, `%2C`,
 // `%3A` or `%2B`. Another `%` is not allowed, a run of 8 hex digits is not (a hash),
-// and neither are more than 2 digits in all (a token has more).
+// and neither are more than 2 digits in all (a token has more), not counting the
+// digits of an allowed escape.
 function isSortValue(value: string): boolean {
-  if (value.length > 32 || /[0-9a-f]{8}/i.test(value) || (value.match(/[0-9]/g) ?? []).length > 2) {
+  // The digits of an allowed escape (`%20`) are not data: count on the decoded form.
+  const plain = value.replace(/%20|%2C|%3A|%2B/gi, ',');
+  if (value.length > 32 || /[0-9a-f]{8}/i.test(plain) || (plain.match(/[0-9]/g) ?? []).length > 2) {
     return false;
   }
   const words = value.split(/%20|%2C|%3A|%2B|[,.:+-]/i).filter((word) => word !== '');
