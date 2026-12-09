@@ -1,12 +1,7 @@
 import { EventEmitter } from 'events';
 import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { SpanStatusCode } from '@opentelemetry/api';
-import { resourceFromAttributes } from '@opentelemetry/resources';
-import {
-  BasicTracerProvider,
-  InMemorySpanExporter,
-  SimpleSpanProcessor,
-} from '@opentelemetry/sdk-trace-base';
+import { resources, tracing } from '@opentelemetry/sdk-node';
 import { Test } from '@nestjs/testing';
 import {
   APP_CLOSE_TIMEOUT_MS,
@@ -22,6 +17,10 @@ import {
   registerShutdown,
   startTracing,
 } from './tracing';
+
+// Taken from the sdk-node re-exports so the spec needs no package beyond the declared ones.
+const { resourceFromAttributes } = resources;
+const { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor } = tracing;
 
 // Timing budget for the linear-time specs. The input to redactText is capped at
 // MAX_TEXT_LENGTH (32 KB), and the adversarial inputs are that size. A linear
