@@ -130,6 +130,28 @@ describe('AuthService', () => {
       expect(storedToken).toBe(result.refreshToken);
     });
 
+    it('issues different tokens on every login, even within the same second', async () => {
+      const hashed = await bcrypt.hash(rawPassword, 4);
+      prisma.user.findUnique.mockResolvedValue({
+        id: 'user-1',
+        email: 'user@example.com',
+        password: hashed,
+      });
+      prisma.refreshToken.create.mockResolvedValue({});
+      // Freeze the clock so both logins get the same iat and exp.
+      const now = jest.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000);
+
+      try {
+        const first = await service.login({ email: 'user@example.com', password: rawPassword });
+        const second = await service.login({ email: 'user@example.com', password: rawPassword });
+
+        expect(second.refreshToken).not.toBe(first.refreshToken);
+        expect(second.accessToken).not.toBe(first.accessToken);
+      } finally {
+        now.mockRestore();
+      }
+    });
+
     it('rejects login when the user does not exist', async () => {
       prisma.user.findUnique.mockResolvedValue(null);
 

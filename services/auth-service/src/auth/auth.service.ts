@@ -5,6 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
+import { randomUUID } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
@@ -193,14 +194,22 @@ export class AuthService {
     const payload = { sub: userId, email };
 
     // Generate access token (15 minutes)
+    // Every token gets a random jwtid. Without it two tokens issued for the
+    // same user in the same second are identical strings, and the unique
+    // refresh_tokens.token column rejects the second one.
     const accessToken = this.jwtService.sign(payload, {
       expiresIn: process.env.JWT_EXPIRES_IN || '15m',
+      jwtid: randomUUID(),
     });
 
     // Generate refresh token (7 days)
-    const refreshToken = this.jwtService.sign({ ...payload, typ: REFRESH_TOKEN_TYP }, {
-      expiresIn: process.env.REFRESH_TOKEN_EXPIRES_IN || '7d',
-    });
+    const refreshToken = this.jwtService.sign(
+      { ...payload, typ: REFRESH_TOKEN_TYP },
+      {
+        expiresIn: process.env.REFRESH_TOKEN_EXPIRES_IN || '7d',
+        jwtid: randomUUID(),
+      },
+    );
 
     // Store refresh token in database
     const expiresAt = new Date();

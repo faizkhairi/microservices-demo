@@ -48,6 +48,10 @@ function createFakePrisma() {
         return { ...row, user: users.find((u) => u.id === row.userId) };
       },
       create: async ({ data }: { data: Omit<RefreshRow, 'id'> }) => {
+        // Like the real column, token is unique.
+        if (refreshTokens.some((r) => r.token === data.token)) {
+          throw new Error('Unique constraint failed on the fields: (`token`)');
+        }
         const row = { id: `rt-${++seq}`, ...data };
         refreshTokens.push(row);
         return row;
