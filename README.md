@@ -75,9 +75,11 @@ cd microservices-demo
 # Copy environment variables
 cp .env.example .env
 
-# Set JWT_SECRET in .env (required, 32+ characters; compose fails without it).
-# Generate a value, then paste it after JWT_SECRET=
-openssl rand -base64 48
+# Set JWT_SECRET, POSTGRES_PASSWORD and GRAFANA_ADMIN_PASSWORD in .env. All three
+# are required and ship empty, so compose fails until you fill them in.
+# JWT_SECRET needs 32+ characters. Generate values, then paste each after its name=
+openssl rand -base64 48   # for JWT_SECRET
+openssl rand -hex 24      # for POSTGRES_PASSWORD (URL-safe) and GRAFANA_ADMIN_PASSWORD
 
 # Start all services with Docker Compose
 docker compose up --build
