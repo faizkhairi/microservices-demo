@@ -75,4 +75,18 @@ describe('UsersController authentication', () => {
     expect(await get('/users/u1', token)).toBe(401);
     expect(findOne).not.toHaveBeenCalled();
   });
+
+  it('rejects a refresh token used as a bearer access token', async () => {
+    const token = jwt.sign({ sub: 'u1', email: 'u1@example.com', typ: 'refresh' });
+
+    expect(await get('/users/u1', token)).toBe(401);
+    expect(findOne).not.toHaveBeenCalled();
+  });
+
+  it('rejects a service token on a user route', async () => {
+    const token = jwt.sign({ sub: 'queue-worker', typ: 'service', aud: 'notification-service' });
+
+    expect(await get('/users/u1', token)).toBe(401);
+    expect(findOne).not.toHaveBeenCalled();
+  });
 });

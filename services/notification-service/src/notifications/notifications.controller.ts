@@ -13,7 +13,6 @@ import {
   HttpStatus,
 } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
-import { ServiceTokenGuard } from '../auth/service-token.guard';
 import { NotificationsService } from './notifications.service';
 import { CreateNotificationDto } from './dto/create-notification.dto';
 
@@ -23,12 +22,13 @@ export class NotificationsController {
 
   /**
    * POST /notifications/send
-   * Create notification. Service callers only: needs a valid JWT that carries
-   * the `typ: 'service'` claim (the queue worker signs one). A user token is
-   * rejected with 403, so a user cannot notify another user.
+   * Create notification. Service callers only: needs a valid HS256 JWT with
+   * `typ: 'service'` and `aud: 'notification-service'` (the queue worker signs
+   * one), checked by the 'service-jwt' strategy. Any other token, including a
+   * user token, is rejected with 401, so a user cannot notify another user.
    */
   @Post('send')
-  @UseGuards(AuthGuard('jwt'), ServiceTokenGuard)
+  @UseGuards(AuthGuard('service-jwt'))
   @HttpCode(HttpStatus.CREATED)
   async create(@Body() createNotificationDto: CreateNotificationDto) {
     return this.notificationsService.create(createNotificationDto);

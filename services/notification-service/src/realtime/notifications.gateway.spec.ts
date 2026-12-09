@@ -89,6 +89,26 @@ describe('NotificationsGateway', () => {
       expect(socket.join).not.toHaveBeenCalled();
     });
 
+    it('disconnects the client when the token is a service token', async () => {
+      const token = jwtService.sign({ sub: 'queue-worker', typ: 'service', aud: 'notification-service' });
+      const socket = makeSocket({ auth: { token } });
+
+      await gateway.handleConnection(socket);
+
+      expect(socket.disconnect).toHaveBeenCalledWith(true);
+      expect(socket.join).not.toHaveBeenCalled();
+    });
+
+    it('disconnects the client when the token is a refresh token', async () => {
+      const token = jwtService.sign({ sub: 'user-6', email: 'user6@example.com', typ: 'refresh' });
+      const socket = makeSocket({ auth: { token } });
+
+      await gateway.handleConnection(socket);
+
+      expect(socket.disconnect).toHaveBeenCalledWith(true);
+      expect(socket.join).not.toHaveBeenCalled();
+    });
+
     it('disconnects the client when the token was signed with a different secret', async () => {
       const otherJwt = new JwtService({ secret: 'a-different-secret' });
       const token = otherJwt.sign({ sub: 'user-4', email: 'user4@example.com' });

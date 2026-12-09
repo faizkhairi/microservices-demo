@@ -86,6 +86,10 @@ export class NotificationsGateway
         secret: getJwtSecret(),
         algorithms: ['HS256'],
       });
+      // Only user access tokens (no typ claim) may open a socket.
+      if (payload.typ !== undefined) {
+        return null;
+      }
       return payload.sub;
     } catch {
       return null;

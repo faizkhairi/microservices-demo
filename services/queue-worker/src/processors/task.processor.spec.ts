@@ -71,6 +71,7 @@ describe('TaskProcessor', () => {
       const claims = verifyBearer(config?.headers?.Authorization, 'worker-test-secret-0123456789-abcdefghij');
       expect(claims.sub).toBe('queue-worker');
       expect(claims.typ).toBe('service');
+      expect(claims.aud).toBe('notification-service');
     },
   );
 

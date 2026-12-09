@@ -147,4 +147,50 @@ describe('Auth endpoints over HTTP', () => {
 
     expect(me.status).toBe(401);
   });
+
+  it('rejects a refresh token used as a bearer access token', async () => {
+    const { refreshToken } = await registerAndLogin('bearer-refresh@example.com');
+
+    const me = await call('GET', '/auth/me', { token: refreshToken });
+
+    expect(me.status).toBe(401);
+  });
+
+  it('rejects a service token on a user route', async () => {
+    const { user } = await registerAndLogin('service-on-user@example.com');
+    const serviceToken = new JwtService({ secret: getJwtSecret() }).sign(
+      { sub: user.id, typ: 'service', aud: 'notification-service' },
+      { expiresIn: '1m' },
+    );
+
+    const me = await call('GET', '/auth/me', { token: serviceToken });
+
+    expect(me.status).toBe(401);
+  });
+
+  it('rejects an access token sent to /auth/refresh', async () => {
+    const { accessToken } = await registerAndLogin('access-on-refresh@example.com');
+
+    const res = await call('POST', '/auth/refresh', { body: { refreshToken: accessToken } });
+
+    expect(res.status).toBe(401);
+  });
+
+  it('still refreshes end to end: a new pair is issued and the new access token works', async () => {
+    const { refreshToken } = await registerAndLogin('refresh-flow@example.com');
+
+    const refreshed = await call('POST', '/auth/refresh', { body: { refreshToken } });
+
+    expect(refreshed.status).toBe(200);
+    expect(refreshed.json.message).toBe('Token refreshed successfully');
+    const me = await call('GET', '/auth/me', { token: refreshed.json.accessToken });
+    expect(me.status).toBe(200);
+    expect(me.json.email).toBe('refresh-flow@example.com');
+    // The new refresh token is itself a refresh token, not a bearer token.
+    expect((await call('GET', '/auth/me', { token: refreshed.json.refreshToken })).status).toBe(401);
+    expect(
+      (await call('POST', '/auth/refresh', { body: { refreshToken: refreshed.json.refreshToken } }))
+        .status,
+    ).toBe(200);
+  });
 });

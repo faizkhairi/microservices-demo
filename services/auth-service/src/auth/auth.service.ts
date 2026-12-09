@@ -10,6 +10,9 @@ import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
 import * as bcrypt from 'bcrypt';
 
+/** `typ` claim on refresh tokens. User access tokens carry no `typ`. */
+const REFRESH_TOKEN_TYP = 'refresh';
+
 @Injectable()
 export class AuthService {
   constructor(
@@ -93,6 +96,18 @@ export class AuthService {
    * Refresh access token using refresh token
    */
   async refreshTokens(refreshToken: string) {
+    // The token must be a genuine refresh token: valid signature and expiry,
+    // and the `refresh` marker, so an access token cannot be replayed here.
+    let claims: { typ?: string };
+    try {
+      claims = this.jwtService.verify(refreshToken, { algorithms: ['HS256'] });
+    } catch {
+      throw new UnauthorizedException('Invalid refresh token');
+    }
+    if (claims.typ !== REFRESH_TOKEN_TYP) {
+      throw new UnauthorizedException('Invalid refresh token');
+    }
+
     // Find refresh token in database
     const storedToken = await this.prisma.refreshToken.findUnique({
       where: { token: refreshToken },
@@ -183,7 +198,7 @@ export class AuthService {
     });
 
     // Generate refresh token (7 days)
-    const refreshToken = this.jwtService.sign(payload, {
+    const refreshToken = this.jwtService.sign({ ...payload, typ: REFRESH_TOKEN_TYP }, {
       expiresIn: process.env.REFRESH_TOKEN_EXPIRES_IN || '7d',
     });
 

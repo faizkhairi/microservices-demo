@@ -6,6 +6,9 @@ import { AuthService } from './auth.service';
 import { PrismaService } from '../prisma/prisma.service';
 
 describe('AuthService', () => {
+  const jwtService = new JwtService({ secret: 'test-secret' });
+  const signRefresh = (claims: Record<string, unknown> = {}) =>
+    jwtService.sign({ sub: 'user-1', email: 'user@example.com', typ: 'refresh', ...claims }, { expiresIn: '7d' });
   let service: AuthService;
   let prisma: {
     user: {
@@ -38,7 +41,7 @@ describe('AuthService', () => {
         { provide: PrismaService, useValue: prisma },
         {
           provide: JwtService,
-          useValue: new JwtService({ secret: 'test-secret' }),
+          useValue: jwtService,
         },
       ],
     }).compile();
@@ -117,6 +120,11 @@ describe('AuthService', () => {
       expect(decoded.sub).toBe('user-1');
       expect(decoded.email).toBe('user@example.com');
 
+      // User access tokens carry no typ claim; refresh tokens are marked.
+      expect(decoded).not.toHaveProperty('typ');
+      const refreshDecoded = jwt.verify(result.refreshToken) as { typ?: string };
+      expect(refreshDecoded.typ).toBe('refresh');
+
       expect(prisma.refreshToken.create).toHaveBeenCalledTimes(1);
       const storedToken = prisma.refreshToken.create.mock.calls[0][0].data.token;
       expect(storedToken).toBe(result.refreshToken);
@@ -150,17 +158,18 @@ describe('AuthService', () => {
 
   describe('refreshTokens', () => {
     it('issues new tokens and deletes the old refresh token when valid', async () => {
+      const oldToken = signRefresh();
       const future = new Date(Date.now() + 60_000);
       prisma.refreshToken.findUnique.mockResolvedValue({
         id: 'rt-1',
-        token: 'old-refresh-token',
+        token: oldToken,
         expiresAt: future,
         user: { id: 'user-1', email: 'user@example.com' },
       });
       prisma.refreshToken.create.mockResolvedValue({});
       prisma.refreshToken.delete.mockResolvedValue({});
 
-      const result = await service.refreshTokens('old-refresh-token');
+      const result = await service.refreshTokens(oldToken);
 
       expect(result.message).toBe('Token refreshed successfully');
       expect(typeof result.accessToken).toBe('string');
@@ -170,22 +179,44 @@ describe('AuthService', () => {
     it('rejects when the refresh token does not exist', async () => {
       prisma.refreshToken.findUnique.mockResolvedValue(null);
 
-      await expect(service.refreshTokens('missing-token')).rejects.toBeInstanceOf(
+      await expect(service.refreshTokens(signRefresh())).rejects.toBeInstanceOf(
         UnauthorizedException,
       );
     });
 
+    it('rejects an access token (no typ claim) even if its string is in the database', async () => {
+      const accessToken = jwtService.sign({ sub: 'user-1', email: 'user@example.com' });
+      prisma.refreshToken.findUnique.mockResolvedValue({
+        id: 'rt-1',
+        token: accessToken,
+        expiresAt: new Date(Date.now() + 60_000),
+        user: { id: 'user-1', email: 'user@example.com' },
+      });
+
+      await expect(service.refreshTokens(accessToken)).rejects.toBeInstanceOf(UnauthorizedException);
+      expect(prisma.refreshToken.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects a service token and a token that is not a JWT', async () => {
+      const serviceToken = jwtService.sign({ sub: 'queue-worker', typ: 'service' });
+
+      await expect(service.refreshTokens(serviceToken)).rejects.toBeInstanceOf(UnauthorizedException);
+      await expect(service.refreshTokens('not-a-jwt')).rejects.toBeInstanceOf(UnauthorizedException);
+      expect(prisma.refreshToken.create).not.toHaveBeenCalled();
+    });
+
     it('deletes and rejects an expired refresh token', async () => {
+      const expiredToken = signRefresh();
       const past = new Date(Date.now() - 60_000);
       prisma.refreshToken.findUnique.mockResolvedValue({
         id: 'rt-expired',
-        token: 'expired-token',
+        token: expiredToken,
         expiresAt: past,
         user: { id: 'user-1', email: 'user@example.com' },
       });
       prisma.refreshToken.delete.mockResolvedValue({});
 
-      await expect(service.refreshTokens('expired-token')).rejects.toBeInstanceOf(
+      await expect(service.refreshTokens(expiredToken)).rejects.toBeInstanceOf(
         UnauthorizedException,
       );
 

@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy } from 'passport-jwt';
 import { getJwtSecret } from './jwt-secret';
@@ -6,6 +6,8 @@ import { getJwtSecret } from './jwt-secret';
 export interface JwtPayload {
   sub: string;
   email: string;
+  /** Absent on user access tokens; `refresh` and `service` mark the other kinds. */
+  typ?: string;
   iat: number;
   exp: number;
 }
@@ -22,6 +24,11 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
   }
 
   async validate(payload: JwtPayload) {
+    // Only user access tokens (no typ claim) are accepted here. Refresh and
+    // service tokens share the secret but are for other routes.
+    if (payload.typ !== undefined) {
+      throw new UnauthorizedException('Not a user access token');
+    }
     return {
       userId: payload.sub,
       email: payload.email,
