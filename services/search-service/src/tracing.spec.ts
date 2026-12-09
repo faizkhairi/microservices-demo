@@ -233,6 +233,29 @@ describe('redactText', () => {
       expect(redactText(`Bearer ${JWT}`)).toBe('Bearer REDACTED');
     });
 
+    it.each([
+      ['key sk_JWT here', 'key REDACTED here'],
+      ['key v1-JWT here', 'key REDACTED here'],
+      ['/x?a=sk_JWT&keep=1', '/x?a=REDACTED&keep=1'],
+      ['x_y-z_JWT', 'REDACTED'],
+      ['path.JWT', 'path.REDACTED'],
+    ])('redacts a JWT that follows a prefix in %s', (template, expected) => {
+      const text = template.replace('JWT', JWT);
+      const out = redactText(text);
+      expect(out).toBe(expected);
+      expect(out).not.toContain('eyJ');
+    });
+
+    it('does not take eyJ in the middle of a word for a JWT header', () => {
+      const text = `see abceyJ.b.c and x${JWT.slice(0, 20)}.b.c`;
+      expect(redactText(text)).toBe(text);
+    });
+
+    it('redacts a second JWT after a dot-joined first one', () => {
+      const out = redactText(`${JWT}.${JWT}`);
+      expect(out).not.toContain('eyJ');
+    });
+
     it('redacts an unsecured JWT with an empty signature', () => {
       expect(redactText('x=eyJhbGciOiJub25lIn0.eyJzdWIiOiIxIn0.')).toBe('x=REDACTED');
     });
@@ -590,6 +613,10 @@ describe('redactText on adversarial input', () => {
     'Bearer then encoded spaces': 'Bearer' + '%20'.repeat(Math.ceil(SIZE / 3)),
     'Bearer then pluses': 'Bearer' + '+'.repeat(SIZE),
     'Bearer encoded spaces repeated': 'Bearer%20'.repeat(Math.ceil(SIZE / 9)),
+    'JWT header and underscores': '/' + 'eyJ_'.repeat(Math.ceil(SIZE / 4)),
+    'JWT header and dashes': '/' + 'eyJ-'.repeat(Math.ceil(SIZE / 4)),
+    'JWT header, underscores and dots': '/' + 'eyJ_a.'.repeat(Math.ceil(SIZE / 6)),
+    'prefixes then a lone dot': 'sk_'.repeat(Math.ceil(SIZE / 3)) + '.a',
     'array openers repeated': 'token=['.repeat(Math.ceil(SIZE / 7)),
     'array openers in JSON': '{"token":['.repeat(Math.ceil(SIZE / 10)),
     'escaped quotes repeated': '\\"password\\":\\"'.repeat(Math.ceil(SIZE / 14)),

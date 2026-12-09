@@ -174,9 +174,29 @@ const AUTH_SCHEME_CREDENTIAL = new RegExp(
 
 // Three base64url segments, the first one a JWT header (`{"` is `eyJ`). The
 // signature may be empty (unsecured JWT).
-// The lookbehind keeps a failed start from being retried at every `eyJ` inside
-// one long base64url run, which made the scan quadratic.
-const JWT_SHAPE = /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/g;
+// A prefix is allowed (`sk_eyJ...`, `v1-eyJ...`): the header may follow `_` or
+// `-` inside the first segment.
+// The pattern only finds three dotted segments, at the start of a run of
+// base64url characters (the lookbehind). It does not look for `eyJ` itself, so
+// a failed start is never retried at every `eyJ`, `_` or `-` inside one long
+// run, which made the scan quadratic. redactJwts then checks the first segment,
+// and the lookahead leaves the text unconsumed so a JWT after a dot (`a.eyJ...`)
+// is still found at its own start.
+const JWT_CANDIDATE =
+  /(?<![A-Za-z0-9_-])(?=(([A-Za-z0-9_-]+)\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*))/g;
+const JWT_HEADER_IN_SEGMENT = /(^|[_-])eyJ/;
+
+function redactJwts(text: string): string {
+  let out = '';
+  let last = 0;
+  for (const match of text.matchAll(JWT_CANDIDATE)) {
+    const start = match.index ?? 0;
+    if (start < last || !JWT_HEADER_IN_SEGMENT.test(match[2])) continue;
+    out += text.slice(last, start) + REDACTED;
+    last = start + match[1].length;
+  }
+  return last === 0 ? text : out + text.slice(last);
+}
 
 // `scheme://user:pass@host`. The password may itself contain `@`, so the
 // match runs to the last `@` before the path, query or fragment. A URL with
@@ -217,8 +237,7 @@ function redactDirect(text: string, withSchemes = true): string {
         .replace(AUTH_SCHEME_CREDENTIAL, `$1$2${REDACTED}`)
         .replace(ENCODED_AUTH_SCHEME, redactEncodedAuthScheme)
     : out;
-  return schemed
-    .replace(JWT_SHAPE, REDACTED)
+  return redactJwts(schemed)
     .replace(PARAM_EQUALS, redactParamValue)
     .replace(PARAM_COLON, redactParamValue)
     .replace(PARAM_COLON_QUOTED_KEY, redactParamValue);
