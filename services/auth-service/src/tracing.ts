@@ -659,7 +659,8 @@ const WORD_QUERY_NAMES = new Set(['sort', 'order']);
 function keepsQueryValue(name: string, value: string): boolean {
   const lower = name.toLowerCase();
   if (NUMERIC_QUERY_NAMES.has(lower)) return /^\d{1,9}$/.test(value);
-  if (WORD_QUERY_NAMES.has(lower)) return /^[A-Za-z0-9_.,:+-]{1,64}$/.test(value);
+  // Letters and `_ . , : + -` only, no digits: a hex or base64 token has digits.
+  if (WORD_QUERY_NAMES.has(lower)) return /^[A-Za-z_.,:+-]{1,32}$/.test(value);
   return false;
 }
 

@@ -1336,6 +1336,19 @@ describe('redactSpan URL attributes', () => {
     );
   });
 
+  it.each([
+    ['sort=9f86d081884c7d659a2feaa0c55ad015', 'sort=REDACTED'],
+    ['order=abc123', 'order=REDACTED'],
+    ['sort=' + 'a'.repeat(33), 'sort=REDACTED'],
+    ['sort=a|b', 'sort=REDACTED'],
+    ['sort=createdAt', 'sort=createdAt'],
+    ['sort=-created_at,+name', 'sort=-created_at,+name'],
+    ['order=user.name:asc', 'order=user.name:asc'],
+    ['sort=' + 'a'.repeat(32), 'sort=' + 'a'.repeat(32)],
+  ])('keeps a sort or order value only when it is a short word list without digits (%s)', (query, expected) => {
+    expect(redactAttribute('url.query', query)).toBe(expected);
+  });
+
   it('keeps the path segments (a secret in a path is not found)', () => {
     expect(redactAttribute('url.full', 'https://h/reset/9f86d081884c7d65/confirm')).toBe(
       'https://h/reset/9f86d081884c7d65/confirm',
