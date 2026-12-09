@@ -1,4 +1,5 @@
 import './tracing-init';
+import { onShutdown } from './tracing';
 import { NestFactory } from '@nestjs/core';
 import { ValidationPipe } from '@nestjs/common';
 import { MicroserviceOptions, Transport } from '@nestjs/microservices';
@@ -6,6 +7,8 @@ import { AppModule } from './app.module';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
+  // On SIGTERM or SIGINT, close the app (onModuleDestroy hooks) before spans flush.
+  onShutdown(() => app.close());
 
   // Connect Kafka microservice transport (hybrid: HTTP + Kafka consumer)
   app.connectMicroservice<MicroserviceOptions>({

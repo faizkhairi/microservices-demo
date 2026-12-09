@@ -2,7 +2,8 @@ import { Injectable, NestMiddleware } from '@nestjs/common';
 import { createHash, timingSafeEqual } from 'crypto';
 import { NextFunction, Request, Response } from 'express';
 
-const BEARER = /^Bearer (.+)$/;
+// The scheme name is case-insensitive (RFC 7235 section 2.1); the token is not.
+const BEARER = /^Bearer +(.+)$/i;
 
 /** Compares two strings in constant time, whatever their lengths. */
 export function safeEqual(a: string, b: string): boolean {

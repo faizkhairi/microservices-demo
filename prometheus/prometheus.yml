@@ -11,3 +11,8 @@ scrape_configs:
     static_configs:
       - targets: ['api-gateway:4000']
     metrics_path: /metrics
+    # Uncomment when METRICS_TOKEN is set on the gateway (see "Observability"
+    # in the README). It needs the metrics_token volume in docker-compose.yml.
+    # authorization:
+    #   type: Bearer
+    #   credentials_file: /etc/prometheus/metrics_token
