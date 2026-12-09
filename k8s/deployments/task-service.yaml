@@ -15,6 +15,7 @@ spec:
       labels:
         app: task-service
     spec:
+      terminationGracePeriodSeconds: 20
       containers:
         - name: task-service
           image: microservices-demo/task-service:latest

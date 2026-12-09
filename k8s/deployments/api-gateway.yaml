@@ -15,6 +15,7 @@ spec:
       labels:
         app: api-gateway
     spec:
+      terminationGracePeriodSeconds: 20
       containers:
         - name: api-gateway
           image: microservices-demo/api-gateway:latest

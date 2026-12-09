@@ -15,6 +15,7 @@ spec:
       labels:
         app: auth-service
     spec:
+      terminationGracePeriodSeconds: 20
       containers:
         - name: auth-service
           image: microservices-demo/auth-service:latest

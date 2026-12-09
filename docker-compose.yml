@@ -174,6 +174,7 @@ services:
       context: ./services/api-gateway
       dockerfile: Dockerfile
     container_name: api-gateway
+    stop_grace_period: 20s
     environment:
       OTEL_SERVICE_NAME: api-gateway
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
@@ -199,6 +200,7 @@ services:
       context: ./services/auth-service
       dockerfile: Dockerfile
     container_name: auth-service
+    stop_grace_period: 20s
     environment:
       OTEL_SERVICE_NAME: auth-service
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
@@ -218,6 +220,7 @@ services:
       context: ./services/user-service
       dockerfile: Dockerfile
     container_name: user-service
+    stop_grace_period: 20s
     environment:
       OTEL_SERVICE_NAME: user-service
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
@@ -239,6 +242,7 @@ services:
       context: ./services/task-service
       dockerfile: Dockerfile
     container_name: task-service
+    stop_grace_period: 20s
     environment:
       OTEL_SERVICE_NAME: task-service
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
@@ -263,6 +267,7 @@ services:
       context: ./services/notification-service
       dockerfile: Dockerfile
     container_name: notification-service
+    stop_grace_period: 20s
     environment:
       OTEL_SERVICE_NAME: notification-service
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
@@ -288,6 +293,7 @@ services:
       context: ./services/search-service
       dockerfile: Dockerfile
     container_name: search-service
+    stop_grace_period: 20s
     environment:
       OTEL_SERVICE_NAME: search-service
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
@@ -307,6 +313,7 @@ services:
       context: ./services/queue-worker
       dockerfile: Dockerfile
     container_name: queue-worker
+    stop_grace_period: 20s
     environment:
       OTEL_SERVICE_NAME: queue-worker
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318

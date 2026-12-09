@@ -15,6 +15,7 @@ spec:
       labels:
         app: search-service
     spec:
+      terminationGracePeriodSeconds: 20
       containers:
         - name: search-service
           image: microservices-demo/search-service:latest

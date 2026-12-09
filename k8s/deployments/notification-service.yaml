@@ -15,6 +15,7 @@ spec:
       labels:
         app: notification-service
     spec:
+      terminationGracePeriodSeconds: 20
       containers:
         - name: notification-service
           image: microservices-demo/notification-service:latest

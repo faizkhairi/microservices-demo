@@ -15,6 +15,7 @@ spec:
       labels:
         app: user-service
     spec:
+      terminationGracePeriodSeconds: 20
       containers:
         - name: user-service
           image: microservices-demo/user-service:latest
