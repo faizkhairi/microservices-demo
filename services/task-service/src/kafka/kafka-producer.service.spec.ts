@@ -57,25 +57,33 @@ describe('Kafka producer options', () => {
     });
   });
 
-  it('hands those options to the Kafka client when the module starts', async () => {
-    const constructed: any[] = [];
-    jest.resetModules();
-    jest.doMock('@nestjs/microservices', () => ({
-      ClientKafka: class {
-        constructor(options: unknown) {
-          constructed.push(options);
-        }
-        connect = jest.fn().mockResolvedValue(undefined);
-        close = jest.fn();
-      },
-    }));
-    const { KafkaProducerService: Fresh, KAFKA_PRODUCER_CONFIG: config } = require('./kafka-producer.service');
+  describe('with a faked Kafka client', () => {
+    // Undo the fake and the module registry even when an assertion fails, so a
+    // red test cannot leak the mock into the specs that follow.
+    afterEach(() => {
+      jest.dontMock('@nestjs/microservices');
+      jest.resetModules();
+    });
 
-    await new Fresh().onModuleInit();
+    it('hands those options to the Kafka client when the module starts', async () => {
+      const constructed: any[] = [];
+      jest.resetModules();
+      jest.doMock('@nestjs/microservices', () => ({
+        ClientKafka: class {
+          constructor(options: unknown) {
+            constructed.push(options);
+          }
+          connect = jest.fn().mockResolvedValue(undefined);
+          close = jest.fn();
+        },
+      }));
+      const { KafkaProducerService: Fresh, KAFKA_PRODUCER_CONFIG: config } = require('./kafka-producer.service');
 
-    expect(constructed).toHaveLength(1);
-    expect(constructed[0].producer).toEqual(config);
-    expect(constructed[0].producer).toMatchObject({ idempotent: true, maxInFlightRequests: 1 });
-    jest.dontMock('@nestjs/microservices');
+      await new Fresh().onModuleInit();
+
+      expect(constructed).toHaveLength(1);
+      expect(constructed[0].producer).toEqual(config);
+      expect(constructed[0].producer).toMatchObject({ idempotent: true, maxInFlightRequests: 1 });
+    });
   });
 });
