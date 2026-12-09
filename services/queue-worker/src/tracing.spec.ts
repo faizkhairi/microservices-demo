@@ -66,6 +66,85 @@ describe('redactText', () => {
     const text = '/x?keep=1&mytoken=abc&tokens=2&design=3';
     expect(redactText(text)).toBe(text);
   });
+
+  describe('credential names', () => {
+    const CREDENTIAL_NAMES = [
+      'password',
+      'passwd',
+      'pwd',
+      'secret',
+      'access_token',
+      'refresh_token',
+      'id_token',
+      'api_key',
+      'apikey',
+      'key',
+      'code',
+      'client_secret',
+      'authorization',
+      'auth',
+    ];
+
+    it('lists every credential name for the http instrumentation too', () => {
+      expect(REDACTED_QUERY_PARAMS).toEqual(expect.arrayContaining(CREDENTIAL_NAMES));
+    });
+
+    it.each(CREDENTIAL_NAMES)('redacts the value of %s', (name) => {
+      expect(redactText(`/x?keep=1&${name}=abc123&other=2`)).toBe(
+        `/x?keep=1&${name}=REDACTED&other=2`,
+      );
+      expect(redactText(`/x?${name.toUpperCase()}=abc123`)).toBe(
+        `/x?${name.toUpperCase()}=REDACTED`,
+      );
+    });
+
+    it('keeps names that only contain a credential name', () => {
+      const text = '/x?passwords=1&keyboard=2&barcode=3&authors=4&secrets=5&mykey=6';
+      expect(redactText(text)).toBe(text);
+    });
+  });
+
+  describe('value shapes, whatever the name', () => {
+    const JWT =
+      'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk';
+
+    it.each([
+      ['Bearer abc.DEF-123_x~+/=', 'Bearer REDACTED'],
+      ['bearer abc123', 'bearer REDACTED'],
+      ['BEARER   abc123', 'BEARER   REDACTED'],
+      ['Basic dXNlcjpwYXNz', 'Basic REDACTED'],
+      ['basic dXNlcjpwYXNz==', 'basic REDACTED'],
+    ])('redacts the credential in %s', (text, expected) => {
+      expect(redactText(text)).toBe(expected);
+    });
+
+    it('redacts a credential inside a longer message', () => {
+      expect(redactText('upstream said "Bearer abc123" (401)')).toBe(
+        'upstream said "Bearer REDACTED" (401)',
+      );
+    });
+
+    it('redacts a JWT under any name or none', () => {
+      expect(redactText(`/x?jwt=${JWT}&keep=1`)).toBe('/x?jwt=REDACTED&keep=1');
+      expect(redactText(`session ${JWT} expired`)).toBe('session REDACTED expired');
+      expect(redactText(`Bearer ${JWT}`)).toBe('Bearer REDACTED');
+    });
+
+    it('redacts an unsecured JWT with an empty signature', () => {
+      expect(redactText('x=eyJhbGciOiJub25lIn0.eyJzdWIiOiIxIn0.')).toBe('x=REDACTED');
+    });
+
+    it('redacts the whole value of authorization=Bearer <x>', () => {
+      const out = redactText('/x?authorization=Bearer abc123&keep=1');
+      expect(out).not.toContain('abc123');
+      expect(out).toBe('/x?authorization=REDACTED REDACTED&keep=1');
+    });
+
+    it('does not mistake ordinary dotted text for a JWT', () => {
+      const text = 'see eyJ.only and a.b.c and version 1.2.3';
+      expect(redactText(text)).toBe(text);
+    });
+  });
 });
 
 describe('redactSpan', () => {

@@ -12,9 +12,13 @@ type ReadableSpanLike = Parameters<SpanExporterLike['export']>[0][number];
  * Query parameters whose value is scrubbed from every span.
  *
  * `token` carries the JWT in the Socket.IO handshake (`?token=`), so it must
- * never reach a trace backend. The rest are signed-URL parameters. This list is
- * ours: setting it on the http instrumentation replaces that library's own
+ * never reach a trace backend. The rest are credential names (passwords, OAuth
+ * tokens, API keys, authorization codes) and signed-URL parameters. This list
+ * is ours: setting it on the http instrumentation replaces that library's own
  * default list, so the signed-URL names are repeated here on purpose.
+ *
+ * Names are not enough on their own (a secret can sit under any name), so
+ * redactText also matches the shape of `Bearer`/`Basic` credentials and JWTs.
  */
 export const REDACTED_QUERY_PARAMS = [
   'token',
@@ -25,6 +29,20 @@ export const REDACTED_QUERY_PARAMS = [
   'X-Amz-Signature',
   'X-Amz-Credential',
   'X-Amz-Security-Token',
+  'password',
+  'passwd',
+  'pwd',
+  'secret',
+  'access_token',
+  'refresh_token',
+  'id_token',
+  'api_key',
+  'apikey',
+  'key',
+  'code',
+  'client_secret',
+  'authorization',
+  'auth',
 ];
 
 export const REDACTED = 'REDACTED';
@@ -38,9 +56,27 @@ const SENSITIVE_PARAM = new RegExp(
   'gi',
 );
 
-/** Replaces the value of every sensitive query parameter found in `text`. */
+// An HTTP credential: the scheme word and the token68 that follows it. It
+// matches prose such as "Bearer token missing" as well, which is the safe side
+// to err on.
+const AUTH_SCHEME_CREDENTIAL = /\b(Bearer|Basic)(\s+)[A-Za-z0-9\-._~+/]+=*/gi;
+
+// Three base64url segments, the first one a JWT header (`{"` is `eyJ`). The
+// signature may be empty (unsecured JWT).
+const JWT_SHAPE = /eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/g;
+
+/**
+ * Replaces credentials found in `text`: `Bearer`/`Basic` values, JWT-shaped
+ * values (whatever they are called) and the value of every sensitive query
+ * parameter. The scheme word is kept as written (`basic x` becomes
+ * `basic REDACTED`). The scheme rule runs first so that
+ * `authorization=Bearer abc` loses the part after the space too.
+ */
 export function redactText(text: string): string {
-  return text.replace(SENSITIVE_PARAM, `$1$2=${REDACTED}`);
+  return text
+    .replace(AUTH_SCHEME_CREDENTIAL, `$1$2${REDACTED}`)
+    .replace(JWT_SHAPE, REDACTED)
+    .replace(SENSITIVE_PARAM, `$1$2=${REDACTED}`);
 }
 
 function redactValue(value: unknown): unknown {
