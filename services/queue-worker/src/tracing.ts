@@ -68,13 +68,30 @@ const PARAM_START = '(^|[?&;,#\\[{\\s"\'(])';
 const PARAM_NAMES = `(${REDACTED_QUERY_PARAMS.map(escapeRegExp).join('|')})`;
 
 // A quoted value (the quotes are kept), or an unterminated quote up to the next
-// space, so `password='hunter2` cannot leave `hunter2` behind.
-const QUOTED_VALUE = '"[^"]*"|\'[^\']*\'|["\'][^\\s&#"\']*';
+// space, so `password='hunter2` cannot leave `hunter2` behind. Three more
+// shapes come first or last: a value whose quotes are escaped (\"x\", JSON
+// inside a JSON string), and an array (["a","b"]), which is redacted whole. An
+// array is only taken when its closing bracket is within 512 characters (a
+// longer scan from every `[` would be quadratic); otherwise it runs to the next
+// space.
+const QUOTED_VALUE = [
+  String.raw`\\"[^"]*\\"`,
+  String.raw`\\["'][^\s&#"']*`,
+  String.raw`"[^"]*"`,
+  String.raw`'[^']*'`,
+  String.raw`["'][^\s&#"']*`,
+  String.raw`\[[^\]]{0,512}\]`,
+  String.raw`\[[^\s\]]*`,
+].join('|');
+
+// The closing quote of a key, with its escaping backslash when the key sits in
+// an escaped JSON string (\"password\":).
+const KEY_QUOTE = String.raw`\\?["']`;
 
 // `name=value`, `name='value'`, `"name"="value"`. An unquoted value runs to the
 // next separator.
 const PARAM_EQUALS = new RegExp(
-  `${PARAM_START}${PARAM_NAMES}(["']?)(=)(${QUOTED_VALUE}|[^&#\\s"')]*)`,
+  `${PARAM_START}${PARAM_NAMES}((?:${KEY_QUOTE})?)(=)(${QUOTED_VALUE}|[^&#\\s"')]*)`,
   'gi',
 );
 
@@ -112,11 +129,11 @@ const STRONG_PARAM_NAMES = `(${STRONG_COLON_NAMES.map(escapeRegExp).join('|')})`
 // (`password: my secret`) loses only its first word to the match; the rest of
 // it stays in the text, because a space also ends an ordinary value.
 const COLON_VALUE = `(\\s*:\\s*)(?!//)(${QUOTED_VALUE}|[^\\s,;}\\])"']+)`;
-const PARAM_COLON = new RegExp(`${PARAM_START}${STRONG_PARAM_NAMES}(["']?)${COLON_VALUE}`, 'gi');
+const PARAM_COLON = new RegExp(`${PARAM_START}${STRONG_PARAM_NAMES}((?:${KEY_QUOTE})?)${COLON_VALUE}`, 'gi');
 
 // `"name": value` with the closing quote of the key present (JSON, a quoted
 // object literal), for every listed name.
-const PARAM_COLON_QUOTED_KEY = new RegExp(`${PARAM_START}${PARAM_NAMES}(["'])${COLON_VALUE}`, 'gi');
+const PARAM_COLON_QUOTED_KEY = new RegExp(`${PARAM_START}${PARAM_NAMES}(${KEY_QUOTE})${COLON_VALUE}`, 'gi');
 
 /** Keeps the quotes around a redacted value, so JSON and quoted text stay shaped. */
 function redactParamValue(
@@ -127,13 +144,16 @@ function redactParamValue(
   operator: string,
   value: string,
 ): string {
-  const quote = value[0] === '"' || value[0] === "'" ? value[0] : '';
+  // The opening quote, with its backslash when the quotes are escaped (\").
+  const open = /^\\?["']/.exec(value)?.[0] ?? '';
   let replacement: string = REDACTED;
-  if (quote) {
+  if (open) {
     replacement =
-      value.length > 1 && value.endsWith(quote)
-        ? `${quote}${REDACTED}${quote}`
-        : `${quote}${REDACTED}`;
+      value.length > open.length && value.endsWith(open)
+        ? `${open}${REDACTED}${open}`
+        : `${open}${REDACTED}`;
+  } else if (value[0] === '[') {
+    replacement = value.endsWith(']') ? `[${REDACTED}]` : `[${REDACTED}`;
   }
   return `${start}${name}${closeQuote}${operator}${replacement}`;
 }

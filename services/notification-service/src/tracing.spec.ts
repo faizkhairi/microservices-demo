@@ -515,6 +515,37 @@ describe('redactText with quoted, JSON and colon forms', () => {
     );
   });
 
+  it.each([
+    ['\\"password\\":\\"x\\"', '\\"password\\":\\"REDACTED\\"'],
+    ['{\\"token\\": \\"abc123\\", \\"a\\": 1}', '{\\"token\\": \\"REDACTED\\", \\"a\\": 1}'],
+    ['"body":"{\\"secret\\":\\"abc123\\"}"', '"body":"{\\"secret\\":\\"REDACTED\\"}"'],
+    ['\\"password\\"=\\"abc123\\"', '\\"password\\"=\\"REDACTED\\"'],
+  ])('redacts a JSON value whose quotes are escaped in %s', (text, expected) => {
+    const out = redactText(text);
+    expect(out).toBe(expected);
+    expect(out).not.toContain('abc123');
+  });
+
+  it.each([
+    ['{"token":["a","b"]}', '{"token":[REDACTED]}'],
+    ['{"token": ["a b", "c"], "n": 1}', '{"token": [REDACTED], "n": 1}'],
+    ['{"tokens":["x"],"token":["b","c"]}', '{"tokens":["x"],"token":[REDACTED]}'],
+    ['{"password":["x"]}', '{"password":[REDACTED]}'],
+    ['/x?token=["a","b"]&keep=1', '/x?token=[REDACTED]&keep=1'],
+    ['{"token":["a","b"', '{"token":[REDACTED'],
+  ])('redacts every element of an array value in %s', (text, expected) => {
+    const out = redactText(text);
+    expect(out).toBe(expected);
+    expect(out).not.toMatch(/"[abc]"/);
+  });
+
+  it('only takes the first word of an unquoted colon value (a known limit)', () => {
+    // A space also ends an ordinary value (`password: x, user: y`), so the rest
+    // of `password: my secret` stays in the text. Quote it to hide all of it.
+    expect(redactText('password: my secret')).toBe('password: REDACTED secret');
+    expect(redactText('password: "my secret"')).toBe('password: "REDACTED"');
+  });
+
   it('redacts an Authorization header written as text', () => {
     const out = redactText('Authorization: Bearer abc123');
     expect(out).not.toContain('abc123');
@@ -559,6 +590,9 @@ describe('redactText on adversarial input', () => {
     'Bearer then encoded spaces': 'Bearer' + '%20'.repeat(Math.ceil(SIZE / 3)),
     'Bearer then pluses': 'Bearer' + '+'.repeat(SIZE),
     'Bearer encoded spaces repeated': 'Bearer%20'.repeat(Math.ceil(SIZE / 9)),
+    'array openers repeated': 'token=['.repeat(Math.ceil(SIZE / 7)),
+    'array openers in JSON': '{"token":['.repeat(Math.ceil(SIZE / 10)),
+    'escaped quotes repeated': '\\"password\\":\\"'.repeat(Math.ceil(SIZE / 14)),
     'Bearer then encoded slashes': 'Bearer%20' + '%2F'.repeat(Math.ceil(SIZE / 3)),
     'Bearer then escapes without a tail': 'Bearer%20' + '%25'.repeat(Math.ceil(SIZE / 3)),
     'Bearer then mixed escapes repeated': 'Bearer%20a%2F'.repeat(Math.ceil(SIZE / 13)),
