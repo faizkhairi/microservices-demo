@@ -638,14 +638,26 @@ describe('redactText input cap', () => {
     });
 
     // The password holds a character that ends a word in other text (`&` `,` `;`
-    // `|` `(` `)`). Inside a URL the whole word goes, so no `user:pa` is left.
-    it.each(['&', ',', ';', '|', '(', ')'])('does not leave the start of a URL password that holds %s', (c) => {
-      const token = `https://user:pa${c}ss1234word@host/x`;
-      const text = straddling(token, 'https://user:pa'.length + 1);
-      expect(text.slice(MAX_TEXT_LENGTH - 16, MAX_TEXT_LENGTH)).toBe(`https://user:pa${c}`);
-      const out = redactFull(text);
-      expect(out).not.toContain('user:pa');
-      expect(out.endsWith(`a ${TRUNCATION_MARKER}`)).toBe(true);
+    // `|` `(` `)` and the quotes). Inside a URL the whole word goes, so no `user:pa`
+    // is left, whether the cut falls after that character or just before it.
+    it.each(['&', ',', ';', '|', '(', ')', "'", '"'].flatMap((c) => [[c, 1], [c, 0]] as const))(
+      'does not leave the start of a URL password that holds %s (cut %i after the start)',
+      (c, after) => {
+        const token = `https://user:pa${c}ss1234word@host/x`;
+        const text = straddling(token, 'https://user:pa'.length + after);
+        expect(text.slice(MAX_TEXT_LENGTH - 15 - after, MAX_TEXT_LENGTH)).toBe(
+          `https://user:pa${after === 1 ? c : ''}`,
+        );
+        const out = redactFull(text);
+        expect(out).not.toContain('user:pa');
+        expect(out.endsWith(`a ${TRUNCATION_MARKER}`)).toBe(true);
+      },
+    );
+
+    it('drops a quoted URL whole when the cut falls inside it', () => {
+      const text = straddling(`"https://user:pa'ss1234word@host/x"`, 20);
+      expect(redactFull(text).endsWith(`a ${TRUNCATION_MARKER}`)).toBe(true);
+      expect(redactFull(text)).not.toContain('https');
     });
 
     it('keeps the complete parts of a word that is not a URL, up to its last break', () => {
