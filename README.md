@@ -37,7 +37,7 @@ API Gateway (NestJS): Routing, Circuit Breaker
 | **Task Service** | 4003 | Task CRUD + BullMQ queue + Kafka event publishing |
 | **Notification Service** | 4004 | Email + in-app notifications, Kafka consumer, **WebSocket push** (Socket.IO) |
 | **Search Service** | 4005 | Elasticsearch full-text search (Kafka consumer) |
-| **Queue Worker** | — | BullMQ background job processor |
+| **Queue Worker** | n/a | BullMQ background job processor |
 
 ### Infrastructure
 
@@ -88,23 +88,23 @@ docker compose up --build
 ## 📦 Tech Stack
 
 ### Backend
-- **NestJS** — Enterprise Node.js framework
-- **Prisma ORM** — Type-safe database client
+- **NestJS**: Enterprise Node.js framework
+- **Prisma ORM**: Type-safe database client
 - **PostgreSQL 16**: Relational database, one instance per service
-- **Passport + JWT** — Authentication strategy
-- **BullMQ + Redis** — Job queue for async processing
-- **Kafka (KafkaJS)** — Event streaming bus between services
-- **Elasticsearch** — Full-text search indexing
-- **opossum** — Circuit breaker for downstream call resilience
-- **Nodemailer** — SMTP email sending
+- **Passport + JWT**: Authentication strategy
+- **BullMQ + Redis**: Job queue for async processing
+- **Kafka (KafkaJS)**: Event streaming bus between services
+- **Elasticsearch**: Full-text search indexing
+- **opossum**: Circuit breaker for downstream call resilience
+- **Nodemailer**: SMTP email sending
 
 ### DevOps & Observability
-- **Docker** — Containerization
-- **Docker Compose** — Multi-container orchestration (17 containers)
-- **Kubernetes + Helm** — Production deployment manifests and chart
-- **Prometheus + Grafana** — Metrics scraping and dashboards
-- **GitHub Actions** — CI/CD pipeline
-- **Mailpit** — Email testing (catches all emails in dev)
+- **Docker**: Containerization
+- **Docker Compose**: Multi-container orchestration (17 containers)
+- **Kubernetes + Helm**: Production deployment manifests and chart
+- **Prometheus + Grafana**: Metrics scraping and dashboards
+- **GitHub Actions**: CI/CD pipeline
+- **Mailpit**: Email testing (catches all emails in dev)
 
 ---
 
@@ -173,7 +173,7 @@ npm test
 
 ## 📖 Documentation
 
-- [Architecture Design](./ARCHITECTURE.md) — Detailed system design
+- [Architecture Design](./ARCHITECTURE.md): Detailed system design
 - [Architecture Decision Records](./docs/adr/README.md): why the system is built this way
 - [API Gateway](./services/api-gateway): Routing, circuit breaker
 - [Auth Service](./services/auth-service): JWT authentication
@@ -188,40 +188,40 @@ npm test
 ## 🔑 Key Features
 
 ### Microservices Architecture
-- ✅ **Database per service** — Each service owns its data (no shared DB)
+- ✅ **Database per service**: Each service owns its data (no shared DB)
 - ✅ **API Gateway pattern**: Centralized routing and circuit breaking
-- ✅ **Service decomposition** — Clear domain boundaries (auth, users, tasks, notifications, search)
+- ✅ **Service decomposition**: Clear domain boundaries (auth, users, tasks, notifications, search)
 
 ### Message-Driven Architecture
 - ✅ **BullMQ + Redis**: Async job processing; jobs run once, no retry or dead-letter queue is configured (see ADR 002)
-- ✅ **Kafka event bus** — `task.created` / `task.updated` / `task.deleted` topic consumed by Notification and Search services independently
-- ✅ **Real-time notifications** — Socket.IO WebSocket gateway pushes in-app alerts on Kafka events
-- ✅ **Decoupled services** — Task Service publishes events; it never calls Notification or Search directly
+- ✅ **Kafka event bus**: `task.created` / `task.updated` / `task.deleted` topic consumed by Notification and Search services independently
+- ✅ **Real-time notifications**: Socket.IO WebSocket gateway pushes in-app alerts on Kafka events
+- ✅ **Decoupled services**: Task Service publishes events; it never calls Notification or Search directly
 
 ### Search & Caching
-- ✅ **Elasticsearch full-text search** — Search Service indexes tasks via Kafka consumer, exposes `GET /search?q=`
-- ✅ **Redis cache-aside** — User profile reads (60s TTL) and task list reads (30s TTL), invalidated on write
+- ✅ **Elasticsearch full-text search**: Search Service indexes tasks via Kafka consumer, exposes `GET /search?q=`
+- ✅ **Redis cache-aside**: User profile reads (60s TTL) and task list reads (30s TTL), invalidated on write
 
 ### Resilience
 - ✅ **Circuit breaker (opossum)**: API Gateway trips a per-service circuit when a service is unreachable, times out or answers 502/503/504 (at least half of the calls failing once 10 have been seen); other statuses, 500 included, pass through and do not count. Exposes `GET /health/circuit`
-- ✅ **Health checks** — Every service has a `/health` endpoint
+- ✅ **Health checks**: Every service has a `/health` endpoint
 
 ### Security
-- ✅ **JWT authentication** — Stateless auth with 15-minute access tokens
-- ✅ **Refresh tokens** — 7-day expiration for secure re-authentication
-- ✅ **Bcrypt password hashing** — Industry-standard (salt rounds: 10)
-- ✅ **Owner-only access** — Users can only access their own data
+- ✅ **JWT authentication**: Stateless auth with 15-minute access tokens
+- ✅ **Refresh tokens**: 7-day expiration for secure re-authentication
+- ✅ **Bcrypt password hashing**: Industry-standard (salt rounds: 10)
+- ✅ **Owner-only access**: Users can only access their own data
 
 ### Observability
 - ✅ **Prometheus metrics**: `/metrics` endpoint on API Gateway in Prometheus format; Prometheus scrapes only that service
-- ✅ **Grafana dashboards** — Auto-provisioned datasource + dashboard on container start
+- ✅ **Grafana dashboards**: Auto-provisioned datasource + dashboard on container start
 - ✅ **Service-scoped logging**: NestJS `Logger` or console output to stdout; no structured logging library
 
 ### DevOps
-- ✅ **Docker Compose** — One-command local environment (17 containers)
-- ✅ **Kubernetes manifests** — Deployments, Services, ConfigMap, Secret template, Ingress, HPA in `k8s/`
-- ✅ **Helm chart** — Templated multi-service deploy in `helm/microservices-demo/`
-- ✅ **CI/CD pipeline** — GitHub Actions builds all services
+- ✅ **Docker Compose**: One-command local environment (17 containers)
+- ✅ **Kubernetes manifests**: Deployments, Services, ConfigMap, Secret template, Ingress, HPA in `k8s/`
+- ✅ **Helm chart**: Templated multi-service deploy in `helm/microservices-demo/`
+- ✅ **CI/CD pipeline**: GitHub Actions builds all services
 
 ---
 
@@ -331,15 +331,15 @@ Try it locally with `examples/websocket-client.html`.
 
 ## 🎯 What This Demonstrates
 
-✅ **Microservices expertise** — Service decomposition, API Gateway, database per service
-✅ **Message-driven architecture** — BullMQ job queues + Kafka event streaming for async processing
-✅ **Search & caching** — Elasticsearch full-text search, Redis cache-aside with invalidation
-✅ **Resilience patterns** — Circuit breaker (opossum) to prevent cascading failures
-✅ **Observability** — Prometheus metrics + Grafana dashboards
-✅ **Modern stack mastery** — NestJS, Prisma, PostgreSQL, Redis, Kafka, Elasticsearch
-✅ **DevOps capabilities** — Docker Compose, Kubernetes manifests, Helm chart
+✅ **Microservices expertise**: Service decomposition, API Gateway, database per service
+✅ **Message-driven architecture**: BullMQ job queues + Kafka event streaming for async processing
+✅ **Search & caching**: Elasticsearch full-text search, Redis cache-aside with invalidation
+✅ **Resilience patterns**: Circuit breaker (opossum) to prevent cascading failures
+✅ **Observability**: Prometheus metrics + Grafana dashboards
+✅ **Modern stack mastery**: NestJS, Prisma, PostgreSQL, Redis, Kafka, Elasticsearch
+✅ **DevOps capabilities**: Docker Compose, Kubernetes manifests, Helm chart
 ✅ **Enterprise patterns**: JWT auth, circuit breaking, health checks
-✅ **Scalability** — Each service can scale independently, HPA-driven autoscaling
+✅ **Scalability**: Each service can scale independently, HPA-driven autoscaling
 
 ---
 
@@ -389,7 +389,7 @@ tested.
 
 ## 📝 License
 
-MIT License — See [LICENSE](./LICENSE) for details.
+MIT License. See [LICENSE](./LICENSE) for details.
 
 ---
 

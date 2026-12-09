@@ -1,4 +1,4 @@
-# Microservices Demo — Architecture Design
+# Microservices Demo: Architecture Design
 
 **Tech Stack:** NestJS (7 services)
 **Purpose:** Reference implementation of microservices patterns demonstrating enterprise architecture concepts
@@ -11,11 +11,11 @@
 
 A **7-service microservices architecture** showcasing:
 - **API Gateway pattern**: Single entry point with routing and circuit breaking
-- **Service decomposition** — Domain-driven design with clear service boundaries
-- **Database per service** — Each service owns its data (PostgreSQL per service)
-- **Message-driven architecture** — Async processing with BullMQ + Redis
-- **JWT authentication** — Secure inter-service communication
-- **Docker orchestration** — Multi-container local development environment
+- **Service decomposition**: Domain-driven design with clear service boundaries
+- **Database per service**: Each service owns its data (PostgreSQL per service)
+- **Message-driven architecture**: Async processing with BullMQ + Redis
+- **JWT authentication**: Secure inter-service communication
+- **Docker orchestration**: Multi-container local development environment
 - **Modern stack**: NestJS, Prisma ORM, PostgreSQL, Redis
 
 ---
@@ -61,7 +61,7 @@ A **7-service microservices architecture** showcasing:
 
 ## Service Breakdown
 
-### 1. **API Gateway (NestJS)** — Port 4000
+### 1. **API Gateway (NestJS)**: Port 4000
 **Responsibility:** Single entry point for all client requests
 
 **Tech Stack:**
@@ -107,7 +107,7 @@ NOTIFICATION_SERVICE_URL=http://notification-service:4004
 
 ---
 
-### 2. **Auth Service (NestJS)** — Port 4001
+### 2. **Auth Service (NestJS)**: Port 4001
 **Responsibility:** Authentication and JWT token management
 
 **Tech Stack:**
@@ -136,11 +136,11 @@ model RefreshToken {
 ```
 
 **API Endpoints:**
-- `POST /auth/register` — Create new user (password → bcrypt hash)
-- `POST /auth/login` — Email + password → JWT access token (15min) + refresh token (7d)
-- `POST /auth/refresh` — Refresh token → new access token
-- `POST /auth/logout` — Invalidate refresh token
-- `GET /auth/me` — Get current user from JWT (protected)
+- `POST /auth/register`: Create new user (password → bcrypt hash)
+- `POST /auth/login`: Email + password → JWT access token (15min) + refresh token (7d)
+- `POST /auth/refresh`: Refresh token → new access token
+- `POST /auth/logout`: Invalidate refresh token
+- `GET /auth/me`: Get current user from JWT (protected)
 
 **Token Structure:**
 ```json
@@ -162,7 +162,7 @@ REFRESH_TOKEN_EXPIRES_IN=7d
 
 ---
 
-### 3. **User Service (NestJS)** — Port 4002
+### 3. **User Service (NestJS)**: Port 4002
 **Responsibility:** User profile and account management
 
 **Tech Stack:**
@@ -184,10 +184,10 @@ model UserProfile {
 ```
 
 **API Endpoints:**
-- `GET /users/:id` — Get user profile (protected)
-- `PATCH /users/:id` — Update user profile (protected, owner only)
-- `GET /users` — List users with pagination (protected, admin only)
-- `DELETE /users/:id` — Soft delete user (protected, admin only)
+- `GET /users/:id`: Get user profile (protected)
+- `PATCH /users/:id`: Update user profile (protected, owner only)
+- `GET /users`: List users with pagination (protected, admin only)
+- `DELETE /users/:id`: Soft delete user (protected, admin only)
 
 **Authorization:**
 - All endpoints require valid JWT token
@@ -202,7 +202,7 @@ JWT_SECRET=your-secret-key
 
 ---
 
-### 4. **Task Service (NestJS)** — Port 4003
+### 4. **Task Service (NestJS)**: Port 4003
 **Responsibility:** Task management and business logic
 
 **Tech Stack:**
@@ -241,11 +241,11 @@ enum Priority {
 ```
 
 **API Endpoints:**
-- `POST /tasks` — Create task (protected, queues welcome email)
-- `GET /tasks` — List user's tasks with filtering/pagination (protected)
-- `GET /tasks/:id` — Get task details (protected, owner only)
-- `PATCH /tasks/:id` — Update task (protected, owner only)
-- `DELETE /tasks/:id` — Delete task (protected, owner only)
+- `POST /tasks`: Create task (protected, queues welcome email)
+- `GET /tasks`: List user's tasks with filtering/pagination (protected)
+- `GET /tasks/:id`: Get task details (protected, owner only)
+- `PATCH /tasks/:id`: Update task (protected, owner only)
+- `DELETE /tasks/:id`: Delete task (protected, owner only)
 
 **Business Logic:**
 - When task is created → publish `task.created` job to BullMQ → Queue Worker sends notification
@@ -261,7 +261,7 @@ REDIS_PORT=6379
 
 ---
 
-### 5. **Notification Service (NestJS)** — Port 4004
+### 5. **Notification Service (NestJS)**: Port 4004
 **Responsibility:** Multi-channel notifications (email, in-app)
 
 **Tech Stack:**
@@ -299,13 +299,13 @@ enum NotificationChannel {
 
 **API Endpoints:**
 - `POST /notifications/send`: Create a notification (service callers only: needs a JWT with the `typ: service` claim, which the queue worker signs; a user token gets 403)
-- `GET /notifications` — Get user's notifications (protected)
-- `PATCH /notifications/:id/read` — Mark as read (protected)
-- `DELETE /notifications/:id` — Delete notification (protected)
+- `GET /notifications`: Get user's notifications (protected)
+- `PATCH /notifications/:id/read`: Mark as read (protected)
+- `DELETE /notifications/:id`: Delete notification (protected)
 
 **Email Templates:**
-- `task-created.hbs` — Welcome email when user creates first task
-- `task-completed.hbs` — Congratulations email
+- `task-created.hbs`: Welcome email when user creates first task
+- `task-completed.hbs`: Congratulations email
 
 **Environment Variables:**
 ```env
@@ -319,7 +319,7 @@ SMTP_PASS=
 
 ---
 
-### 6. **Queue Worker (NestJS)** — Background Process
+### 6. **Queue Worker (NestJS)**: Background Process
 **Responsibility:** Async job processing with BullMQ
 
 **Tech Stack:**
@@ -764,14 +764,14 @@ docker compose up
 
 ## Future Enhancements
 
-1. **GraphQL Federation** — Replace REST with GraphQL gateway
-2. **Event Sourcing** — Audit trail with event store (EventStoreDB)
-3. **CQRS** — Separate read/write models for tasks
-4. **Service Mesh** — Istio for advanced traffic management
-5. **Real-time Updates** — WebSockets for live notifications ✅ (`Socket.IO` gateway on Notification Service)
-6. **Admin Dashboard** — Separate admin UI for user/task management
-7. **Multi-Tenancy** — Tenant isolation at database level
-8. **Advanced RBAC** — Fine-grained permissions (Casbin or OPA)
+1. **GraphQL Federation**: Replace REST with GraphQL gateway
+2. **Event Sourcing**: Audit trail with event store (EventStoreDB)
+3. **CQRS**: Separate read/write models for tasks
+4. **Service Mesh**: Istio for advanced traffic management
+5. **Real-time Updates**: WebSockets for live notifications ✅ (`Socket.IO` gateway on Notification Service)
+6. **Admin Dashboard**: Separate admin UI for user/task management
+7. **Multi-Tenancy**: Tenant isolation at database level
+8. **Advanced RBAC**: Fine-grained permissions (Casbin or OPA)
 
 ---
 
