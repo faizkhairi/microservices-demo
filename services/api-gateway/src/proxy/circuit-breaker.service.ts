@@ -62,6 +62,12 @@ export class CircuitBreakerService {
        * time left of resetTimeout since the circuit opened, rounded up and at
        * least 1. While half-open a probe is already in flight, so 1. Undefined
        * while the circuit is closed.
+       *
+       * This relies on opossum calling open() synchronously inside fail(),
+       * before it runs the fallback: the call that trips the circuit then
+       * already sees `opened` and an `openedAt` stamp. If a future opossum
+       * defers that, the tripping call would lose its header; the tests that
+       * expect Retry-After on the tripping 503 and 504 would go red.
        */
       const retryAfterSeconds = (): string | undefined => {
         if (breaker.halfOpen) return '1';
