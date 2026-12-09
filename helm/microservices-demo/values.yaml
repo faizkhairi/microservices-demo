@@ -16,7 +16,6 @@ services:
     port: 4000
     replicas: 2
     portEnv: GATEWAY_PORT
-    jwtSecret: true
     env:
       AUTH_SERVICE_URL: "http://auth-service:4001"
       USER_SERVICE_URL: "http://user-service:4002"
