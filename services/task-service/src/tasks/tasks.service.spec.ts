@@ -9,7 +9,15 @@ describe('TasksService', () => {
   let service: TasksService;
   // Reads go through the client, writes go through the transaction client.
   let prisma: {
-    task: { findMany: jest.Mock; count: jest.Mock; findUnique: jest.Mock };
+    task: {
+      findMany: jest.Mock;
+      count: jest.Mock;
+      findUnique: jest.Mock;
+      create: jest.Mock;
+      update: jest.Mock;
+      updateMany: jest.Mock;
+      delete: jest.Mock;
+    };
     $transaction: jest.Mock;
   };
   let tx: {
@@ -39,7 +47,17 @@ describe('TasksService', () => {
       outboxEvent: { createMany: jest.fn().mockResolvedValue({ count: 0 }) },
     };
     prisma = {
-      task: { findMany: jest.fn(), count: jest.fn(), findUnique: jest.fn() },
+      // Write methods exist on the plain client so that a write which bypassed
+      // the transaction would be recorded (and fail the tests) instead of throwing.
+      task: {
+        findMany: jest.fn(),
+        count: jest.fn(),
+        findUnique: jest.fn(),
+        create: jest.fn(),
+        update: jest.fn(),
+        updateMany: jest.fn(),
+        delete: jest.fn(),
+      },
       $transaction: jest.fn((cb: (client: typeof tx) => unknown) => cb(tx)),
     };
     cacheManager = {
@@ -89,17 +107,29 @@ describe('TasksService', () => {
     });
 
     it('writes nothing outside the transaction client', async () => {
-      tx.task.create.mockResolvedValue({ id: 'task-1', userId: ownerId, title: 't' });
+      const task = { id: 'task-1', userId: ownerId, title: 't', status: TaskStatus.PENDING };
+      tx.task.create.mockResolvedValue(task);
+      tx.task.update.mockResolvedValue(task);
+      tx.task.delete.mockResolvedValue(task);
+      prisma.task.findUnique.mockResolvedValue(task);
 
       await service.create(ownerId, { title: 't' } as any);
+      await service.update('task-1', ownerId, { title: 'renamed' });
+      await service.remove('task-1', ownerId);
 
-      // The read client has no write methods, so any write that bypassed the
-      // transaction would have thrown.
-      expect(Object.keys(prisma.task)).not.toContain('create');
-      expect(tx.outboxEvent.createMany).toHaveBeenCalledTimes(1);
+      // Every write went through the transaction client...
+      expect(tx.task.create).toHaveBeenCalledTimes(1);
+      expect(tx.task.update).toHaveBeenCalledTimes(1);
+      expect(tx.task.delete).toHaveBeenCalledTimes(1);
+      expect(tx.outboxEvent.createMany).toHaveBeenCalledTimes(3);
+      // ...and none through the plain client, where it would not roll back with the outbox write.
+      expect(prisma.task.create).not.toHaveBeenCalled();
+      expect(prisma.task.update).not.toHaveBeenCalled();
+      expect(prisma.task.updateMany).not.toHaveBeenCalled();
+      expect(prisma.task.delete).not.toHaveBeenCalled();
     });
 
-    it('fails and leaves the cache alone when the outbox write fails', async () => {
+    it('rejects, and leaves the cache alone, when the outbox write fails', async () => {
       tx.task.create.mockResolvedValue({ id: 'task-1', userId: ownerId, title: 't' });
       tx.outboxEvent.createMany.mockRejectedValue(new Error('outbox insert failed'));
 
@@ -107,8 +137,16 @@ describe('TasksService', () => {
         'outbox insert failed',
       );
 
-      // The error escapes the transaction callback, which is what makes the
-      // database roll the task insert back.
+      // The task insert ran on the transaction client, in the same callback as
+      // the failing outbox write, and that callback (and so the transaction)
+      // rejected. Rolling the insert back is the database's job; proving it
+      // needs a live Postgres, which these unit tests do not have.
+      expect(tx.task.create).toHaveBeenCalledTimes(1);
+      expect(prisma.task.create).not.toHaveBeenCalled();
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+      await expect(prisma.$transaction.mock.results[0].value).rejects.toThrow(
+        'outbox insert failed',
+      );
       expect(cacheManager.del).not.toHaveBeenCalled();
     });
   });
