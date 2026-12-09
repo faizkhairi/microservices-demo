@@ -774,8 +774,12 @@ function redactAuthority(url: string): string {
   const start = URL_AUTHORITY_START.exec(url);
   if (!start || start[1]?.toLowerCase() === 'file') return url;
   const from = start[0].length;
+  // With a slash after the host the authority runs to it, whatever it holds. With
+  // none, the first `?` or `#` ends it: an `@` after that is query or fragment.
   const slash = url.indexOf('/', from);
-  const authority = url.slice(from, slash === -1 ? url.length : slash);
+  const stop = slash === -1 ? url.slice(from).search(/[?#]/) : -1;
+  const end = slash !== -1 ? slash : stop === -1 ? url.length : from + stop;
+  const authority = url.slice(from, end);
   const at = authority.lastIndexOf('@');
   if (at === -1) return url;
   const replacement = authority.slice(0, at).includes(':') ? `${REDACTED}:${REDACTED}` : REDACTED;

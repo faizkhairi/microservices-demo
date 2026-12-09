@@ -1439,6 +1439,19 @@ describe('redactSpan URL attributes', () => {
     expect(redactAttribute('url.full', value)).toBe(expected);
   });
 
+  // With no slash after the host, the authority ends at the first ? or #, so an @
+  // in the query or fragment is not userinfo.
+  it.each([
+    ['http://host:8080?email=a@b.com', 'http://host:8080?email=REDACTED'],
+    ['http://host?a=1#x@y', 'http://host?a=REDACTED#REDACTED'],
+    ['http://host:8080#x@h', 'http://host:8080#REDACTED'],
+    ['//host?email=a@b.com', '//host?email=REDACTED'],
+    ['https://u:p@h?x=1', 'https://REDACTED:REDACTED@h?x=REDACTED'],
+    ['https://tok@h#f', 'https://REDACTED@h#REDACTED'],
+  ])('with no slash after the host, ends the userinfo at the first ? or # in %s', (value, expected) => {
+    expect(redactAttribute('url.full', value)).toBe(expected);
+  });
+
   it('does not take an @ after the first slash for userinfo in the URL rule', () => {
     expect(redactAttribute('url.path', '/a/@scope/pkg')).toBe('/a/@scope/pkg');
     expect(redactAttribute('url.full', 'https://h/a/b?a=1')).toBe('https://h/a/b?a=REDACTED');
