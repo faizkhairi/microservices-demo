@@ -116,6 +116,14 @@ const REPLAY_TX_TIMEOUT_MS = 60_000;
  * which is harmless: the transaction is short. Not run against a live
  * database here.
  *
+ * Residual race. A later row inserted after the lock read, and claimed and
+ * locked by the relay before the UPDATE runs, is invisible to both: it was
+ * not in the lock read's result, and its sentAt is still NULL when the UPDATE
+ * looks. The dead row is then re-queued and can be delivered after that later
+ * row. The window is the gap between two statements of one short transaction.
+ * Closing it needs a lock that blocks inserts for the task (an advisory lock
+ * the relay also takes, or SERIALIZABLE), which is more than this CLI is worth.
+ *
  * Returns the number of rows changed. 0 means the row was not re-queued: a
  * later row was sent (including one that committed during the wait), or the
  * row is no longer dead-lettered, or the later row that blocked it has been

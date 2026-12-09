@@ -271,6 +271,10 @@ npm run test:e2e
   real PostgreSQL, because there is no Docker in this environment. Its unit tests use a mocked `$transaction`,
   `$queryRaw` and `$executeRaw`, and check the statement text by substring and the call order. They prove the
   shape (lock first, then update, in one READ COMMITTED transaction), not the locking behaviour itself.
+  Residual: a later row inserted after the lock read, and claimed by the relay before the `UPDATE` runs, is
+  invisible to both statements, so the dead row can still be re-queued and delivered after it. The window is
+  the gap between the two statements; closing it would need a lock that also blocks the relay's claim for
+  the task, which the CLI does not take.
 
 - **Producer ordering.** The Kafka producer is idempotent with one request in flight and 5 retries
   (acks=all is forced). That orders sends that are in flight or queued on one producer, and makes a retry
