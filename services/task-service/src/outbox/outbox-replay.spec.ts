@@ -199,13 +199,26 @@ describe('replayDeadLettered', () => {
     expect(findFirst).toHaveBeenCalledTimes(1);
   });
 
-  it('blames the later row when it committed while the lock read was waiting', async () => {
-    // The lock read waited for an in-flight relay to commit its later row; the
-    // UPDATE then saw it, matched nothing, and the follow-up read finds it.
-    const { prisma } = makePrisma([dead('evt-1', 'task-1', 5)], ['evt-1']);
+  it('refuses the row and blames the later row when that row commits during the lock wait', async () => {
+    // The relay is publishing a later row and holds its lock; sentAt is still
+    // null. The lock read resolves only after that relay commits (the mock
+    // marks the later row as sent first), so only a UPDATE that runs after the
+    // lock read sees it. An UPDATE that ran before the lock read would
+    // re-queue the row: sentLater is still empty at that point.
+    const sentLater: string[] = [];
+    const { prisma, queryRaw, executeRaw, findFirst } = makePrisma([dead('evt-1', 'task-1', 5)], sentLater);
+    queryRaw.mockImplementationOnce(async () => {
+      await new Promise((resolve) => setImmediate(resolve));
+      sentLater.push('evt-1');
+      return [];
+    });
 
     const result = await replayDeadLettered(prisma, { id: 'evt-1' }, { force: false });
 
+    expect(result.replayed).toBe(0);
+    expect(await executeRaw.mock.results[0].value).toBe(0);
+    expect(queryRaw.mock.invocationCallOrder[0]).toBeLessThan(executeRaw.mock.invocationCallOrder[0]);
+    expect(executeRaw.mock.invocationCallOrder[0]).toBeLessThan(findFirst.mock.invocationCallOrder[0]);
     expect(result.refused[0].reason).toContain('later-of-evt-1');
     expect(result.refused[0].reason).toMatch(/already sent/i);
   });
