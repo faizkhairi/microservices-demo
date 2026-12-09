@@ -171,6 +171,16 @@ describe('SearchService external versioning (seq)', () => {
       expect(warnSpy).not.toHaveBeenCalled();
     });
 
+    it('re-creates the document when an index with a higher seq follows a delete', async () => {
+      await service.indexTask('task-1', 'user-1', 'before', 'PENDING', 5);
+      await service.deleteTask('task-1', 12);
+
+      await service.indexTask('task-1', 'user-1', 'after', 'PENDING', 30);
+
+      expect(live('task-1')).toEqual(expect.objectContaining({ version: 30, deleted: false }));
+      expect((live('task-1')?.source as any).title).toBe('after');
+    });
+
     it('still rejects on an error that is not a version conflict', async () => {
       es.index.mockRejectedValueOnce(Object.assign(new Error('boom'), { meta: { statusCode: 500 } }));
 
