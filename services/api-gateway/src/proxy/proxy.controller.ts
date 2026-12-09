@@ -221,7 +221,8 @@ export class ProxyController {
     const pathPart = (queryStart === -1 ? rawUrl : rawUrl.slice(0, queryStart))
       .replace(/\\/g, '%5C')
       .replace(/#/g, '%23');
-    const safeUrl = pathPart + (queryStart === -1 ? '' : rawUrl.slice(queryStart));
+    // The query is forwarded as received: the URL parser would re-encode it.
+    const query = queryStart === -1 ? '' : rawUrl.slice(queryStart);
     // The URL parser also collapses dot segments, so they are refused on the
     // raw path before it can hide them.
     for (const raw of pathPart.split('/')) {
@@ -229,12 +230,11 @@ export class ProxyController {
     }
     let parsed: URL;
     try {
-      parsed = new URL(safeUrl, 'http://gateway.invalid');
+      parsed = new URL(pathPart, 'http://gateway.invalid');
     } catch {
       throw new BadRequestException('Invalid path');
     }
     const rawPath = parsed.pathname;
-    const query = parsed.search;
 
     // Express matches the route prefix case-insensitively, so slice by length.
     const routePrefix = `/api/${prefix}`;
