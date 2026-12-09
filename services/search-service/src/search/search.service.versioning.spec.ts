@@ -277,6 +277,20 @@ describe('SearchService external versioning (seq)', () => {
 
       await expect(service.deleteTask('task-1', 3)).resolves.toBeUndefined();
     });
+
+    it('resolves quietly when a versioned delete (id, seq) gets a 404 for a task that was never indexed', async () => {
+      const errorSpy = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+      es.delete.mockRejectedValueOnce(
+        Object.assign(new Error('not_found'), { meta: { statusCode: 404, body: { result: 'not_found' } } }),
+      );
+
+      await expect(service.deleteTask('never-indexed', 12)).resolves.toBeUndefined();
+
+      // The request did carry the external version (so ES records the tombstone), and nothing was logged as a failure.
+      expect(es.delete).toHaveBeenCalledWith({ index: 'tasks', id: 'never-indexed', version: 12, version_type: 'external' });
+      expect(errorSpy).not.toHaveBeenCalled();
+      expect(warnSpy).not.toHaveBeenCalled();
+    });
   });
 
   describe('events without a seq (sent before the relay added it)', () => {
