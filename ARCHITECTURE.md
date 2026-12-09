@@ -118,7 +118,7 @@ API_GATEWAY_URL=http://localhost:4000
 
 **Environment Variables:**
 ```env
-JWT_SECRET=your-secret-key
+JWT_SECRET=<generate with: openssl rand -base64 48>
 AUTH_SERVICE_URL=http://auth-service:4001
 USER_SERVICE_URL=http://user-service:4002
 TASK_SERVICE_URL=http://task-service:4003
@@ -175,7 +175,7 @@ model RefreshToken {
 **Environment Variables:**
 ```env
 DATABASE_URL=postgresql://postgres:postgres@auth-db:5432/auth_db
-JWT_SECRET=your-secret-key
+JWT_SECRET=<generate with: openssl rand -base64 48>
 JWT_EXPIRES_IN=15m
 REFRESH_TOKEN_EXPIRES_IN=7d
 ```
@@ -217,7 +217,7 @@ model UserProfile {
 **Environment Variables:**
 ```env
 DATABASE_URL=postgresql://postgres:postgres@user-db:5432/user_db
-JWT_SECRET=your-secret-key
+JWT_SECRET=<generate with: openssl rand -base64 48>
 ```
 
 ---
@@ -274,7 +274,7 @@ enum Priority {
 **Environment Variables:**
 ```env
 DATABASE_URL=postgresql://postgres:postgres@task-db:5432/task_db
-JWT_SECRET=your-secret-key
+JWT_SECRET=<generate with: openssl rand -base64 48>
 REDIS_HOST=redis
 REDIS_PORT=6379
 ```
@@ -331,7 +331,7 @@ enum NotificationChannel {
 **Environment Variables:**
 ```env
 DATABASE_URL=postgresql://postgres:postgres@notification-db:5432/notification_db
-JWT_SECRET=your-secret-key
+JWT_SECRET=<generate with: openssl rand -base64 48>
 SMTP_HOST=mailpit
 SMTP_PORT=1025
 SMTP_USER=
