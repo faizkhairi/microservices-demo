@@ -162,9 +162,10 @@ describe('rawBody middleware', () => {
 
       expect(res.status).toBe(413);
       expect(res.headers.connection).toBe('close');
-      // The server really hangs up, and never read the rest of the body.
+      // Not draining: no body reader is attached once the 413 is out.
+      expect(requests[0].listenerCount('data')).toBe(0);
+      // The server really hangs up.
       await until(() => sockets[0].destroyed);
-      expect(requests[0].readableEnded).toBe(false);
       expect(nextCalls).toHaveLength(0);
       expect(uncaught).toEqual([]);
     });
