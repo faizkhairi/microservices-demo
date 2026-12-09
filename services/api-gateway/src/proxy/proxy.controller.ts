@@ -214,14 +214,22 @@ export class ProxyController {
     if (!/^(\/(?!\/)|https?:\/\/)/i.test(rawUrl)) {
       throw new BadRequestException('Invalid path');
     }
-    // The URL parser collapses dot segments, so they are refused on the raw
-    // path before it can hide them. A backslash is a separator to the parser.
-    for (const raw of rawUrl.split(/[?#]/, 1)[0].split(/[/\\]/)) {
+    // The URL parser reads a backslash as "/" and "#" as the start of a
+    // fragment, which would split or cut a segment. Neither is a delimiter in
+    // the path we were sent, so encode them, as before the parser was used.
+    const queryStart = rawUrl.indexOf('?');
+    const pathPart = (queryStart === -1 ? rawUrl : rawUrl.slice(0, queryStart))
+      .replace(/\\/g, '%5C')
+      .replace(/#/g, '%23');
+    const safeUrl = pathPart + (queryStart === -1 ? '' : rawUrl.slice(queryStart));
+    // The URL parser also collapses dot segments, so they are refused on the
+    // raw path before it can hide them.
+    for (const raw of pathPart.split('/')) {
       this.decodeSegment(raw);
     }
     let parsed: URL;
     try {
-      parsed = new URL(rawUrl, 'http://gateway.invalid');
+      parsed = new URL(safeUrl, 'http://gateway.invalid');
     } catch {
       throw new BadRequestException('Invalid path');
     }

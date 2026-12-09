@@ -210,6 +210,19 @@ describe('ProxyController circuit breaking', () => {
       expect(request.mock.calls[0][0].url).toBe('http://task-service:4003/api/tasks/a%2Fb/c?x=1&y=%2F');
     });
 
+    it('keeps a literal backslash or hash inside its segment, as it was before the URL parser', async () => {
+      request.mockReturnValue(reply(200));
+
+      // The URL parser would read a backslash as "/" and "#" as a fragment.
+      await controller.proxyTasks(makeReq('/api/tasks/a\\b/c#d'), makeRes() as unknown as Response);
+      await controller.proxyTasks(makeReq('/api/tasks/a\\..\\b'), makeRes() as unknown as Response);
+
+      expect(request.mock.calls.map((c) => c[0].url)).toEqual([
+        'http://task-service:4003/api/tasks/a%5Cb/c%23d',
+        'http://task-service:4003/api/tasks/a%5C..%5Cb',
+      ]);
+    });
+
     it.each([
       'http://gateway.invalid/api/tasks/a/../b',
       'http://gateway.invalid/api/tasks/%2e%2e/b',
