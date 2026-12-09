@@ -345,6 +345,28 @@ describe('redactText with percent-encoded input', () => {
       expect(out).not.toMatch(/def|ghi|cjpw/);
     });
 
+    it.each([
+      ['/x?h=%20Bearer%20abc123&keep=1', '/x?h=%20Bearer%20REDACTED&keep=1'],
+      ['/x?h=%22Bearer%20abc123%22', '/x?h=%22Bearer%20REDACTED%22'],
+      ['/x?h=%7BBearer%20abc123%7D', '/x?h=%7BBearer%20REDACTED%7D'],
+      [
+        '/x?hdr=%7B%22a%22%3A%22Bearer%20abc123%22%7D',
+        '/x?hdr=%7B%22a%22%3A%22Bearer%20REDACTED%22%7D',
+      ],
+      ['/x?h=%22Bearer abc123', '/x?h=%22Bearer REDACTED'],
+      ['/x?h=%20Bearer%20abc%2Fdef', '/x?h=%20Bearer%20REDACTED'],
+      ['/x?h=%20Basic%20dXNlcjpwYXNz', '/x?h=%20Basic%20REDACTED'],
+    ])('finds the scheme word after a percent escape (%s)', (text, expected) => {
+      const out = redactText(text);
+      expect(out).toBe(expected);
+      expect(out).not.toMatch(/abc123|dXNl|%2Fdef/);
+    });
+
+    it('still needs the scheme word to start a word', () => {
+      expect(redactText('/x?h=notBearer%20abc123')).toBe('/x?h=notBearer%20abc123');
+      expect(redactText('notBearer abc123')).toBe('notBearer abc123');
+    });
+
     it('does not blank a route that merely contains the word Basic', () => {
       expect(redactText('/docs/Basic%20auth')).toBe('/docs/Basic%20auth');
       expect(redactText('GET /docs/Basic%20auth')).toBe('GET /docs/Basic%20auth');

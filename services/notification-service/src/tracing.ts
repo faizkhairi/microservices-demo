@@ -107,7 +107,16 @@ function redactParamValue(
 // An HTTP credential: the scheme word and the token68 that follows it. It
 // matches prose such as "Bearer token missing" as well, which is the safe side
 // to err on.
-const AUTH_SCHEME_CREDENTIAL = /\b(Bearer|Basic)(\s+)[A-Za-z0-9\-._~+/]+=*/gi;
+//
+// The scheme word must start a word, but `\b` is wrong for that: after a percent
+// escape (`%20Bearer`, `%22Bearer`, `%7BBearer`) the hex digit before it is a
+// word character too. So the word may follow anything that is not a letter, or
+// a complete `%XX`. Both lookbehinds have a fixed width.
+const SCHEME_START = '(?:(?<![A-Za-z])|(?<=%[0-9a-f]{2}))';
+const AUTH_SCHEME_CREDENTIAL = new RegExp(
+  `${SCHEME_START}(Bearer|Basic)(\\s+)[A-Za-z0-9\\-._~+/]+=*`,
+  'gi',
+);
 
 // Three base64url segments, the first one a JWT header (`{"` is `eyJ`). The
 // signature may be empty (unsecured JWT).
@@ -131,8 +140,10 @@ const URL_USERINFO = /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/)[^\s/?#"'<>@:]*:[^
 // The token may hold `/`, `+` and `=` written as `%2F`, `%2B` and `%3D` (also
 // encoded twice, `%252F`); each alternative starts with a different character,
 // so the scan stays linear.
-const ENCODED_AUTH_SCHEME =
-  /\b(Bearer|Basic)((?:%(?:25)*20|\+)+)((?:[A-Za-z0-9\-._~+/]|%(?:25)*(?:2[BF]|3D))+=*)/gi;
+const ENCODED_AUTH_SCHEME = new RegExp(
+  `${SCHEME_START}(Bearer|Basic)((?:%(?:25)*20|\\+)+)((?:[A-Za-z0-9\\-._~+/]|%(?:25)*(?:2[BF]|3D))+=*)`,
+  'gi',
+);
 const BASE64_LOOKING = /^(?=.{8})(?=.*[A-Z0-9+/=])/;
 
 function redactEncodedAuthScheme(
