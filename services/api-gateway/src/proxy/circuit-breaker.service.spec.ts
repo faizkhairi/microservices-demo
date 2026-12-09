@@ -82,6 +82,17 @@ describe('CircuitBreakerService', () => {
     expect(service.getStates()[0].state).toBe('halfOpen');
   });
 
+  it('keeps the default reset time when an override sets resetTimeout to undefined', async () => {
+    service.getOrCreate('odd-service', failingAction, { resetTimeout: undefined });
+
+    let lastResult: unknown;
+    for (let i = 0; i < 10; i++) {
+      lastResult = await service.fire('odd-service', failingAction);
+    }
+
+    expect(lastResult).toEqual(expect.objectContaining({ status: 503, retryAfter: '30' }));
+  });
+
   it('reuses the same breaker instance for repeated calls with the same name', async () => {
     await service.fire('notification-service', succeedingAction);
     await service.fire('notification-service', succeedingAction);

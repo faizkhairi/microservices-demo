@@ -51,8 +51,12 @@ export class CircuitBreakerService {
   ): CircuitBreaker<any[], any> {
     if (!this.breakers.has(name)) {
       // Built once: the breaker and the Retry-After countdown read the same value.
-      const options: CircuitBreaker.Options = { ...this.defaultOptions, ...overrides, name };
-      const resetTimeout = options.resetTimeout!;
+      // An override that is explicitly undefined must not wipe a default.
+      const defined = Object.fromEntries(
+        Object.entries(overrides).filter(([, value]) => value !== undefined),
+      );
+      const options: CircuitBreaker.Options = { ...this.defaultOptions, ...defined, name };
+      const resetTimeout = options.resetTimeout ?? this.defaultOptions.resetTimeout!;
       const breaker = new CircuitBreaker(action, options);
 
       breaker.on('open', () => {
