@@ -42,9 +42,21 @@ judges the rows against the wrong window. Only those two settings are read;
 other bad OUTBOX_* variables do not stop the command. --skip-retention
 turns off the retention refusal only, and keeps the ordering check: use it
 when this shell cannot carry the relay's OUTBOX_RETENTION_HOURS and you know
-the later events of the row were not purged. --force skips both checks. The exit code is 1
-when any row was refused or failed, or the arguments are wrong. A row that fails (for example a
-timeout) does not stop the run: the others are replayed, and the failures are listed.
+the later events of the row were not purged. --force skips both checks and
+reads neither OUTBOX_RETENTION_HOURS nor OUTBOX_PUBLISH_TIMEOUT_MS.
+
+A row that fails (a timeout, a lost connection) does not stop the run, and
+the rows of other tasks are still replayed. A failed row may be unchanged (a
+connection lost at commit leaves its state unknown): check it before
+re-running. Later KAFKA rows of the same task are SKIPPED and listed after a
+row that failed or was refused, because sending them first would put the
+earlier row out of order; fix the cause or use --force, then re-run. BULLMQ
+and --force rows are updated in one batch, and the update reports a count
+only: when it changes fewer rows than it was given (a shortfall), a warning
+lists the ids tried, the outcome per row is unknown, and a row that someone
+else re-queued or deleted at the same time gives the same warning. The exit
+code is 1 when any row was refused or failed, when a shortfall was reported,
+or when the arguments are wrong.
 `;
 
 export type ReplayTarget = { id: string } | { all: true };

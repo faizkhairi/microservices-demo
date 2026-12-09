@@ -49,6 +49,19 @@ describe('parseReplayArgs', () => {
     expect(REPLAY_HELP).toMatch(/created before that window is refused/i);
   });
 
+  it('says in the help text what skipped rows and a batch shortfall mean', () => {
+    expect(REPLAY_HELP).toMatch(/skipped/i);
+    expect(REPLAY_HELP).toMatch(/same\s+task/i);
+    expect(REPLAY_HELP).toMatch(/failed or was\s+refused/i);
+    expect(REPLAY_HELP).toMatch(/shortfall|fewer rows/i);
+    expect(REPLAY_HELP).toMatch(/outcome per row is\s+unknown/i);
+    expect(REPLAY_HELP).toMatch(/may be\s+unchanged/i);
+  });
+
+  it('says in the help text that --force reads neither OUTBOX_RETENTION_HOURS nor OUTBOX_PUBLISH_TIMEOUT_MS', () => {
+    expect(REPLAY_HELP).toMatch(/--force[^.]*neither/i);
+  });
+
   it('says that BULLMQ dedup by job id depends on job retention', () => {
     expect(REPLAY_HELP).toMatch(/job id/i);
     expect(REPLAY_HELP).toMatch(/removeOnComplete/);

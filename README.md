@@ -273,17 +273,19 @@ npm run test:e2e
   shape (lock first, then update, in one READ COMMITTED transaction), not the locking behaviour itself.
   Run the replay with the relay's environment: the retention refusal reads `OUTBOX_RETENTION_HOURS` and the
   transaction timeout is derived from `OUTBOX_PUBLISH_TIMEOUT_MS` (the relay's lock hold plus a margin, so a
-  raised publish timeout is covered). Only those two variables are read; another bad `OUTBOX_*` value does not
-  stop it. `--skip-retention` turns off the retention refusal alone and keeps the ordering check, for a shell
-  that cannot carry the relay's retention value when you know the later events were not purged; `--force`
-  skips both checks, and also does not read `OUTBOX_RETENTION_HOURS`. A row that fails (a timeout, a lost
-  connection) does not end an `--all` run: the other tasks' rows are still replayed and the BULLMQ and
-  `--force` update still runs, but later rows of the same task and channel are skipped and listed, because
-  sending them first would put the failed row out of order. The output lists the rows re-queued, failed and
-  skipped; a failed row may be unchanged (a connection lost at commit leaves its state unknown), so check it
-  before re-running. If the BULLMQ and `--force` update changes fewer rows than it was given, a warning gives
-  the count and the ids tried. The exit code is 1 when any row was refused, failed or skipped, or the batch
-  fell short.
+  raised publish timeout is covered). Those are the only two variables read; another bad `OUTBOX_*` value does
+  not stop it. `--skip-retention` turns off the retention refusal alone and keeps the ordering check, for a
+  shell that cannot carry the relay's retention value when you know the later events were not purged.
+  `--force` skips both checks and reads neither variable (a forced run takes no row lock).
+  A row that fails (a timeout, a lost connection) does not end an `--all` run: the rows of other tasks are
+  still replayed and the BULLMQ and `--force` update still runs. Later KAFKA rows of the same task are
+  skipped and listed after a row that failed or was refused (for age or by the ordering guard), because
+  sending them first would leave the earlier row out of order. A failed row may be unchanged (a connection
+  lost at commit leaves its state unknown), so check its state before re-running. BULLMQ and `--force` rows
+  are updated in one batch that reports a count only. When it changes fewer rows than it was given, a warning
+  gives the count and the ids tried: the ids are the rows tried and the outcome per row is unknown. A row that
+  someone else re-queued or deleted at the same time gives the same warning, and the exit code is 1. The exit
+  code is also 1 when any row was refused or failed.
   Residual: a later row inserted after the lock read, and claimed by the relay before the `UPDATE` runs, is
   invisible to both statements, so the dead row can still be re-queued and delivered after it. The window is
   the gap between the two statements; closing it would need a lock that also blocks the relay's claim for
