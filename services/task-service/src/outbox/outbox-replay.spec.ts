@@ -527,6 +527,22 @@ describe('replayDeadLettered', () => {
       expect(executeRaw.mock.calls.map((c) => c[1])).toEqual(['evt-A', 'evt-C']);
     });
 
+    it('does not block later rows when the refusal is only that the row is no longer dead-lettered', async () => {
+      // A was already re-queued by someone else: the UPDATE changes nothing and
+      // no later sent row exists. That is not an ordering problem, so B (same
+      // task) is replayed rather than skipped with an out-of-order reason.
+      const same = [dead('evt-A', 'task-1', 1), dead('evt-B', 'task-1', 2)];
+      const { prisma, executeRaw } = makePrisma(same);
+      executeRaw.mockResolvedValueOnce(0);
+
+      const result = await replayDeadLettered(prisma, { all: true }, opts());
+
+      expect(result.refused.map((r) => r.id)).toEqual(['evt-A']);
+      expect(result.refused[0].reason).toMatch(/no longer dead-lettered/i);
+      expect(result.skipped).toEqual([]);
+      expect(result.replayedIds).toEqual(['evt-B']);
+    });
+
     it('makes runReplay report the skipped rows and exit 1', async () => {
       const same = [dead('evt-A', 'task-1', 1), dead('evt-B', 'task-1', 2)];
       const { prisma, queryRaw } = makePrisma(same);

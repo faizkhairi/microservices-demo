@@ -228,7 +228,7 @@ async function requeueUnlessLaterSent(
 async function explainRefusal(
   prisma: ReplayDb,
   row: { id: string; aggregateId: string; channel: string; seq: bigint },
-): Promise<RefusedRow> {
+): Promise<{ refused: RefusedRow; blocksLater: boolean }> {
   const later = await prisma.outboxEvent.findFirst({
     where: {
       aggregateId: row.aggregateId,
@@ -245,7 +245,14 @@ async function explainRefusal(
     : 'it was not re-queued: it is no longer dead-lettered (already re-queued or deleted by someone else), ' +
       'or the later event that blocked it has since been purged by retention. Nothing was changed; check ' +
       'the row and re-run if it is still dead-lettered.';
-  return { id: row.id, aggregateId: row.aggregateId, channel: row.channel, reason };
+  // Only a later sent row is an ordering problem. Without one, the row was not
+  // re-queued because it is no longer dead-lettered (or its blocker was
+  // purged), which says nothing about the task's later rows, so they are not
+  // held back.
+  return {
+    refused: { id: row.id, aggregateId: row.aggregateId, channel: row.channel, reason },
+    blocksLater: Boolean(later),
+  };
 }
 
 export async function replayDeadLettered(
@@ -334,8 +341,11 @@ export async function replayDeadLettered(
       if (changed > 0) {
         replayedIds.push(row.id);
       } else {
-        refused.push(await explainRefusal(prisma, row));
-        blocked.set(key, { id: row.id, cause: 'refused' });
+        const explained = await explainRefusal(prisma, row);
+        refused.push(explained.refused);
+        if (explained.blocksLater) {
+          blocked.set(key, { id: row.id, cause: 'refused' });
+        }
       }
     } catch (err) {
       fail(row, err);
