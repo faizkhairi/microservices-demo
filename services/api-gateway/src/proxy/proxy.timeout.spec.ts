@@ -90,8 +90,10 @@ async function expectSocketClosedByUpstreamDeadline(harness: Harness) {
   expect(harness.breakerStats()).toEqual(
     expect.objectContaining({ fires: 1, failures: 1, timeouts: 0 }),
   );
-  expect(res.status).toBe(503);
-  expect(JSON.parse(res.body)).toEqual(expect.objectContaining({ statusCode: 503 }));
+  expect(res.status).toBe(504);
+  expect(JSON.parse(res.body)).toEqual(
+    expect.objectContaining({ statusCode: 504, error: 'Gateway Timeout' }),
+  );
 
   const closedAfterMs = await harness.socketClosed;
   expect(closedAfterMs).toBeGreaterThanOrEqual(UPSTREAM_DEADLINE_MS - LOWER_SLACK_MS);
@@ -107,7 +109,7 @@ describe('ProxyController downstream timeout', () => {
     });
     afterAll(() => harness.close());
 
-    it('answers 503 and closes the downstream socket before the breaker timeout', async () => {
+    it('answers 504 and closes the downstream socket before the breaker timeout', async () => {
       await expectSocketClosedByUpstreamDeadline(harness);
     }, 15_000);
   });
@@ -132,7 +134,7 @@ describe('ProxyController downstream timeout', () => {
 
     // The client's idle timeout never fires here, because bytes keep arriving.
     // Only an absolute deadline on the whole call can close the socket.
-    it('answers 503 and closes the downstream socket before the breaker timeout', async () => {
+    it('answers 504 and closes the downstream socket before the breaker timeout', async () => {
       await expectSocketClosedByUpstreamDeadline(harness);
     }, 15_000);
   });

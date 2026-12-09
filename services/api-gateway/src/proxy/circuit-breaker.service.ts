@@ -15,6 +15,9 @@ export interface CircuitState {
   };
 }
 
+/** Error codes that mean the call timed out or was aborted at its deadline. */
+const TIMEOUT_CODES: ReadonlySet<string> = new Set(['ETIMEDOUT', 'ECONNABORTED', 'ERR_CANCELED']);
+
 /** How long the breaker waits for an action before counting it as a timeout. */
 export const BREAKER_TIMEOUT_MS = 5000;
 
@@ -61,17 +64,35 @@ export class CircuitBreakerService {
           return err.result;
         }
 
+        // The call ran out of time: the breaker's own timeout, the client
+        // deadline (AbortSignal, reported by axios as ERR_CANCELED) or axios
+        // idle timeout. The downstream is slow, not refusing, so 504.
+        if (TIMEOUT_CODES.has(err?.code)) {
+          return {
+            status: 504,
+            data: {
+              statusCode: 504,
+              error: 'Gateway Timeout',
+              message: `Service ${name} did not answer in time`,
+            },
+          };
+        }
+
+        // opossum runs fail(), which opens the circuit once the threshold is
+        // crossed, before it calls the fallback, so the call that trips the
+        // circuit already reports 'open' (opossum lib/circuit.js, handleError).
+        // A call rejected while the circuit is open or probing has EOPENBREAKER.
+        const open = breaker.opened || err?.code === 'EOPENBREAKER';
         return {
           status: 503,
           data: {
             statusCode: 503,
             error: 'Service Unavailable',
             message: `Service ${name} is currently unavailable`,
-            // opossum runs fail(), which opens the circuit once the threshold is
-            // crossed, before it calls the fallback, so the call that trips the
-            // circuit already reports 'open' (opossum lib/circuit.js, handleError).
             circuit: breaker.opened ? 'open' : breaker.halfOpen ? 'halfOpen' : 'closed',
           },
+          // Tell the client when the breaker will let a probe through.
+          ...(open ? { retryAfter: String(Math.ceil(this.defaultOptions.resetTimeout! / 1000)) } : {}),
         };
       });
 

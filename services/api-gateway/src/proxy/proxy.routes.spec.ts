@@ -304,13 +304,19 @@ describe('ProxyController breaker over real HTTP', () => {
     await app.close();
   });
 
-  function get(path: string): Promise<{ status: number; body: string }> {
+  function get(path: string): Promise<{ status: number; body: string; retryAfter?: string }> {
     return new Promise((resolve, reject) => {
       http
         .get({ host: '127.0.0.1', port, path }, (res) => {
           let body = '';
           res.on('data', (chunk) => (body += chunk));
-          res.on('end', () => resolve({ status: res.statusCode ?? 0, body }));
+          res.on('end', () =>
+            resolve({
+              status: res.statusCode ?? 0,
+              body,
+              retryAfter: res.headers['retry-after'] as string | undefined,
+            }),
+          );
         })
         .on('error', reject);
     });
@@ -344,6 +350,7 @@ describe('ProxyController breaker over real HTTP', () => {
     expect(JSON.parse(res.body)).toEqual(
       expect.objectContaining({ statusCode: 503, circuit: 'open' }),
     );
+    expect(res.retryAfter).toBe('30');
     expect(request).not.toHaveBeenCalled();
   });
 });

@@ -302,13 +302,27 @@ describe('ProxyController circuit breaking', () => {
       expect(res.setHeader).not.toHaveBeenCalled();
     });
 
-    it('does not set it on the breaker fallback 503', async () => {
+    it('sets the breaker reset time (30 s) on the open-circuit fallback 503, not the downstream value', async () => {
       request.mockReturnValue(withRetryAfter(502, '7'));
       for (let i = 0; i < 10; i++) await call('proxyTasks');
       const res = await call('proxyTasks');
 
+      expect(res.status).toHaveBeenCalledWith(503);
       expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ circuit: 'open' }));
-      expect(res.setHeader).not.toHaveBeenCalled();
+      expect(res.setHeader).toHaveBeenCalledWith('Retry-After', '30');
+    });
+
+    it('sets it on the call that trips the circuit too, but not while the circuit is closed', async () => {
+      request.mockImplementation(() => {
+        throw new Error('connect ECONNREFUSED');
+      });
+      for (let i = 0; i < 9; i++) {
+        const res = await call('proxyUsers');
+        expect(res.setHeader).not.toHaveBeenCalled();
+      }
+      const tripping = await call('proxyUsers');
+
+      expect(tripping.setHeader).toHaveBeenCalledWith('Retry-After', '30');
     });
   });
 
@@ -424,17 +438,37 @@ describe('ProxyController circuit breaking', () => {
     );
   });
 
-  it('counts a client timeout as a breaker failure and answers 503', async () => {
+  it.each([
+    ['axios idle timeout', 'ECONNABORTED'],
+    ['AbortSignal deadline', 'ERR_CANCELED'],
+    ['breaker timeout', 'ETIMEDOUT'],
+  ])('answers 504 for a %s and still counts it as a breaker failure', async (_name, code) => {
     request.mockImplementation(() =>
-      throwError(() => Object.assign(new Error('timeout of 4500ms exceeded'), { code: 'ECONNABORTED' })),
+      throwError(() => Object.assign(new Error('timeout of 4500ms exceeded'), { code })),
     );
 
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < 9; i++) {
       const res = await call('proxyTasks');
-      expect(res.status).toHaveBeenLastCalledWith(503);
+      expect(res.status).toHaveBeenLastCalledWith(504);
+      expect(res.json).toHaveBeenLastCalledWith(
+        expect.objectContaining({ statusCode: 504, error: 'Gateway Timeout' }),
+      );
+      expect(res.setHeader).not.toHaveBeenCalled();
     }
+    await call('proxyTasks');
 
     expect(breaker.getStates()[0].state).toBe('open');
+    expect(breaker.getStates()[0].stats.failures).toBe(10);
+  });
+
+  it('answers 503, not 504, for an error that is not a timeout', async () => {
+    request.mockImplementation(() =>
+      throwError(() => Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' })),
+    );
+
+    const res = await call('proxyTasks');
+
+    expect(res.status).toHaveBeenCalledWith(503);
   });
 
   it('isolates services: one open circuit does not affect the others', async () => {

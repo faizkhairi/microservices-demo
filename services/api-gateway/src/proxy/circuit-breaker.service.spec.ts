@@ -44,6 +44,8 @@ describe('CircuitBreakerService', () => {
         circuit: 'open',
         message: expect.stringContaining('task-service'),
       }),
+      // resetTimeout is 30 s: when the breaker will let a probe through.
+      retryAfter: '30',
     });
 
     // While open, fire() short-circuits to the fallback without invoking the
