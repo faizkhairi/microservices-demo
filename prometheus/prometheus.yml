@@ -2,28 +2,12 @@ global:
   scrape_interval: 15s
   evaluation_interval: 15s
 
+# Only the API gateway exposes /metrics (prom-client plus the HTTP request
+# metrics the Grafana dashboard queries). The other services do not register a
+# metrics endpoint, so scraping them would only produce permanently down
+# targets. Add a job here when a service gains a /metrics route.
 scrape_configs:
   - job_name: 'api-gateway'
     static_configs:
       - targets: ['api-gateway:4000']
-    metrics_path: /metrics
-
-  - job_name: 'task-service'
-    static_configs:
-      - targets: ['task-service:4003']
-    metrics_path: /metrics
-
-  - job_name: 'notification-service'
-    static_configs:
-      - targets: ['notification-service:4004']
-    metrics_path: /metrics
-
-  - job_name: 'auth-service'
-    static_configs:
-      - targets: ['auth-service:4001']
-    metrics_path: /metrics
-
-  - job_name: 'user-service'
-    static_configs:
-      - targets: ['user-service:4002']
     metrics_path: /metrics

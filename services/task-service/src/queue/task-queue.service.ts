@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { Queue } from 'bullmq';
+import { injectTraceContext } from './trace-context';
 
 @Injectable()
 export class TaskQueueService {
@@ -23,7 +24,7 @@ export class TaskQueueService {
   async publishTaskCreated(userId: string, taskId: string, title: string, jobId?: string) {
     await this.taskQueue.add(
       'task.created',
-      { userId, taskId, title },
+      injectTraceContext({ userId, taskId, title }),
       jobId ? { jobId } : undefined,
     );
     console.log(`📤 Published task.created job for task ${taskId}`);
@@ -35,7 +36,7 @@ export class TaskQueueService {
   async publishTaskCompleted(userId: string, taskId: string, title: string, jobId?: string) {
     await this.taskQueue.add(
       'task.completed',
-      { userId, taskId, title },
+      injectTraceContext({ userId, taskId, title }),
       jobId ? { jobId } : undefined,
     );
     console.log(`📤 Published task.completed job for task ${taskId}`);

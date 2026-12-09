@@ -175,6 +175,8 @@ services:
       dockerfile: Dockerfile
     container_name: api-gateway
     environment:
+      OTEL_SERVICE_NAME: api-gateway
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
       GATEWAY_PORT: 4000
       AUTH_SERVICE_URL: http://auth-service:4001
       USER_SERVICE_URL: http://user-service:4002
@@ -182,6 +184,7 @@ services:
       NOTIFICATION_SERVICE_URL: http://notification-service:4004
       SEARCH_SERVICE_URL: http://search-service:4005
       CORS_ORIGIN: http://localhost:3000
+      METRICS_TOKEN: ${METRICS_TOKEN:-}
     ports:
       - "4000:4000"
     depends_on:
@@ -197,6 +200,8 @@ services:
       dockerfile: Dockerfile
     container_name: auth-service
     environment:
+      OTEL_SERVICE_NAME: auth-service
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
       AUTH_SERVICE_PORT: 4001
       DATABASE_URL: postgresql://postgres:postgres@auth-db:5432/auth_db
       JWT_SECRET: ${JWT_SECRET:-your-super-secret-jwt-key-change-in-production-min-32-chars}
@@ -214,6 +219,8 @@ services:
       dockerfile: Dockerfile
     container_name: user-service
     environment:
+      OTEL_SERVICE_NAME: user-service
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
       USER_SERVICE_PORT: 4002
       DATABASE_URL: postgresql://postgres:postgres@user-db:5432/user_db
       JWT_SECRET: ${JWT_SECRET:-your-super-secret-jwt-key-change-in-production-min-32-chars}
@@ -233,6 +240,8 @@ services:
       dockerfile: Dockerfile
     container_name: task-service
     environment:
+      OTEL_SERVICE_NAME: task-service
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
       TASK_SERVICE_PORT: 4003
       DATABASE_URL: postgresql://postgres:postgres@task-db:5432/task_db
       JWT_SECRET: ${JWT_SECRET:-your-super-secret-jwt-key-change-in-production-min-32-chars}
@@ -255,6 +264,8 @@ services:
       dockerfile: Dockerfile
     container_name: notification-service
     environment:
+      OTEL_SERVICE_NAME: notification-service
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
       NOTIFICATION_SERVICE_PORT: 4004
       DATABASE_URL: postgresql://postgres:postgres@notification-db:5432/notification_db
       JWT_SECRET: ${JWT_SECRET:-your-super-secret-jwt-key-change-in-production-min-32-chars}
@@ -278,6 +289,8 @@ services:
       dockerfile: Dockerfile
     container_name: search-service
     environment:
+      OTEL_SERVICE_NAME: search-service
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
       SEARCH_SERVICE_PORT: 4005
       ELASTICSEARCH_NODE: http://elasticsearch:9200
       KAFKA_BROKERS: kafka:29092
@@ -295,6 +308,8 @@ services:
       dockerfile: Dockerfile
     container_name: queue-worker
     environment:
+      OTEL_SERVICE_NAME: queue-worker
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
       REDIS_HOST: redis
       REDIS_PORT: 6379
       NOTIFICATION_SERVICE_URL: http://notification-service:4004
@@ -307,6 +322,16 @@ services:
   # ============================================
   # OBSERVABILITY
   # ============================================
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.57
+    container_name: jaeger
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports:
+      # Loopback only: the UI has no auth. Services send traces to
+      # http://jaeger:4318 over the compose network, so 4318 is not published.
+      - "127.0.0.1:16686:16686"  # Jaeger UI
 
   prometheus:
     image: prom/prometheus:latest
