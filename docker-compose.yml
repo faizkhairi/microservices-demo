@@ -182,7 +182,7 @@ services:
       NOTIFICATION_SERVICE_URL: http://notification-service:4004
       CORS_ORIGIN: http://localhost:3000
     ports:
-      - "4000:4000"
+      - "127.0.0.1:4000:4000"
     depends_on:
       - auth-service
       - user-service
@@ -202,7 +202,7 @@ services:
       JWT_EXPIRES_IN: 15m
       REFRESH_TOKEN_EXPIRES_IN: 7d
     ports:
-      - "4001:4001"
+      - "127.0.0.1:4001:4001"
     depends_on:
       auth-db:
         condition: service_healthy
@@ -219,7 +219,7 @@ services:
       REDIS_HOST: redis
       REDIS_PORT: 6379
     ports:
-      - "4002:4002"
+      - "127.0.0.1:4002:4002"
     depends_on:
       user-db:
         condition: service_healthy
@@ -239,7 +239,7 @@ services:
       REDIS_PORT: 6379
       KAFKA_BROKERS: kafka:29092
     ports:
-      - "4003:4003"
+      - "127.0.0.1:4003:4003"
     depends_on:
       task-db:
         condition: service_healthy
@@ -262,7 +262,7 @@ services:
       SMTP_FROM: noreply@microservices-demo.local
       KAFKA_BROKERS: kafka:29092
     ports:
-      - "4004:4004"
+      - "127.0.0.1:4004:4004"
     depends_on:
       notification-db:
         condition: service_healthy
@@ -281,7 +281,7 @@ services:
       ELASTICSEARCH_NODE: http://elasticsearch:9200
       KAFKA_BROKERS: kafka:29092
     ports:
-      - "4005:4005"
+      - "127.0.0.1:4005:4005"
     depends_on:
       elasticsearch:
         condition: service_healthy

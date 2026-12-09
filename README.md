@@ -39,6 +39,8 @@ API Gateway (NestJS) — Routing, Auth, Rate Limiting, Circuit Breaker
 | **Search Service** | 4005 | Elasticsearch full-text search (Kafka consumer) |
 | **Queue Worker** | — | BullMQ background job processor |
 
+Every published port is bound to `127.0.0.1`. The Search Service is unauthenticated (it takes `userId` from the query string), so it is for local use only and must not be exposed beyond loopback.
+
 ### Infrastructure
 
 | Component | Purpose |
