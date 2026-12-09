@@ -1,4 +1,4 @@
-import { All, Controller, Param, Req, Res } from '@nestjs/common';
+import { All, Controller, Req, Res } from '@nestjs/common';
 import { HttpService } from '@nestjs/axios';
 import { Request, Response } from 'express';
 import { firstValueFrom } from 'rxjs';
@@ -27,9 +27,8 @@ export class ProxyController {
     private readonly circuitBreaker: CircuitBreakerService,
   ) {}
 
-  @All('api/auth/*path')
+  @All(['api/auth', 'api/auth/*'])
   async proxyAuth(
-    @Param('path') path: string,
     @Req() req: Request,
     @Res() res: Response,
   ) {
@@ -39,15 +38,13 @@ export class ProxyController {
         url: process.env.AUTH_SERVICE_URL || 'http://auth-service:4001',
         prefix: 'auth',
       },
-      path,
       req,
       res,
     );
   }
 
-  @All('api/users/*path')
+  @All(['api/users', 'api/users/*'])
   async proxyUsers(
-    @Param('path') path: string,
     @Req() req: Request,
     @Res() res: Response,
   ) {
@@ -57,15 +54,13 @@ export class ProxyController {
         url: process.env.USER_SERVICE_URL || 'http://user-service:4002',
         prefix: 'users',
       },
-      path,
       req,
       res,
     );
   }
 
-  @All('api/tasks/*path')
+  @All(['api/tasks', 'api/tasks/*'])
   async proxyTasks(
-    @Param('path') path: string,
     @Req() req: Request,
     @Res() res: Response,
   ) {
@@ -75,15 +70,13 @@ export class ProxyController {
         url: process.env.TASK_SERVICE_URL || 'http://task-service:4003',
         prefix: 'tasks',
       },
-      path,
       req,
       res,
     );
   }
 
-  @All('api/notifications/*path')
+  @All(['api/notifications', 'api/notifications/*'])
   async proxyNotifications(
-    @Param('path') path: string,
     @Req() req: Request,
     @Res() res: Response,
   ) {
@@ -95,7 +88,6 @@ export class ProxyController {
           'http://notification-service:4004',
         prefix: 'notifications',
       },
-      path,
       req,
       res,
     );
@@ -132,11 +124,14 @@ export class ProxyController {
 
   private async forward(
     target: Target,
-    path: string,
     req: Request,
     res: Response,
   ) {
-    const url = `${target.url}/api/${target.prefix}/${path}${req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : ''}`;
+    // Express 4 fills params[0] from the trailing `*`; it is undefined when
+    // the request is the bare prefix, so never interpolate it directly.
+    const subPath: string = (req.params as Record<string, string>)?.[0] ?? '';
+    const query = req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : '';
+    const url = `${target.url}/api/${target.prefix}${subPath ? `/${subPath}` : ''}${query}`;
 
     // Strip hop-by-hop headers before forwarding
     const { host, connection, 'transfer-encoding': te, ...forwardHeaders } = req.headers as Record<string, string>;

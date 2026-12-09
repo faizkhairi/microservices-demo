@@ -1,0 +1,129 @@
+import * as http from 'http';
+import { AddressInfo } from 'net';
+import { INestApplication } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import { HttpService } from '@nestjs/axios';
+import { of } from 'rxjs';
+import { ProxyModule } from './proxy.module';
+
+/**
+ * Boots the real Nest app on an ephemeral port and drives it over HTTP, so
+ * the route patterns are matched by Express itself. The downstream service is
+ * a stubbed HttpService that records the exact URL the gateway would call.
+ * (supertest is not a dependency of this package, so node:http is used.)
+ */
+describe('ProxyController routes over real HTTP', () => {
+  let app: INestApplication;
+  let port: number;
+  let request: jest.Mock;
+
+  const env = {
+    AUTH_SERVICE_URL: 'http://auth.test',
+    USER_SERVICE_URL: 'http://user.test',
+    TASK_SERVICE_URL: 'http://task.test',
+    NOTIFICATION_SERVICE_URL: 'http://notification.test',
+  };
+  const saved: Record<string, string | undefined> = {};
+
+  beforeAll(async () => {
+    for (const [key, value] of Object.entries(env)) {
+      saved[key] = process.env[key];
+      process.env[key] = value;
+    }
+    request = jest.fn(() => of({ status: 200, data: { ok: true } } as any));
+
+    const moduleRef = await Test.createTestingModule({ imports: [ProxyModule] })
+      .overrideProvider(HttpService)
+      .useValue({ request })
+      .compile();
+    app = moduleRef.createNestApplication();
+    await app.listen(0);
+    port = (app.getHttpServer().address() as AddressInfo).port;
+  });
+
+  afterAll(async () => {
+    await app.close();
+    for (const key of Object.keys(env)) {
+      if (saved[key] === undefined) delete process.env[key];
+      else process.env[key] = saved[key];
+    }
+  });
+
+  beforeEach(() => request.mockClear());
+
+  function get(path: string): Promise<{ status: number; body: string }> {
+    return new Promise((resolve, reject) => {
+      http
+        .get({ host: '127.0.0.1', port, path }, (res) => {
+          let body = '';
+          res.on('data', (chunk) => (body += chunk));
+          res.on('end', () => resolve({ status: res.statusCode ?? 0, body }));
+        })
+        .on('error', reject);
+    });
+  }
+
+  const downstreamUrl = () => request.mock.calls[0][0].url as string;
+
+  it('forwards the bare prefix without a trailing slash or "undefined"', async () => {
+    const res = await get('/api/tasks');
+
+    expect(res.status).toBe(200);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(downstreamUrl()).toBe('http://task.test/api/tasks');
+  });
+
+  it('forwards a single subpath', async () => {
+    const res = await get('/api/tasks/abc');
+
+    expect(res.status).toBe(200);
+    expect(downstreamUrl()).toBe('http://task.test/api/tasks/abc');
+  });
+
+  it('forwards a nested subpath', async () => {
+    await get('/api/tasks/abc/comments/7');
+
+    expect(downstreamUrl()).toBe('http://task.test/api/tasks/abc/comments/7');
+  });
+
+  it('keeps the query string on a subpath', async () => {
+    await get('/api/tasks/abc?status=done&page=2');
+
+    expect(downstreamUrl()).toBe(
+      'http://task.test/api/tasks/abc?status=done&page=2',
+    );
+  });
+
+  it('keeps the query string on the bare prefix', async () => {
+    await get('/api/tasks?status=done');
+
+    expect(downstreamUrl()).toBe('http://task.test/api/tasks?status=done');
+  });
+
+  it('does not add a trailing slash when the request has one', async () => {
+    await get('/api/tasks/');
+
+    expect(downstreamUrl()).toBe('http://task.test/api/tasks');
+  });
+
+  it('does not swallow a subpath that starts with the letters "path"', async () => {
+    await get('/api/tasks/abcpath');
+
+    expect(downstreamUrl()).toBe('http://task.test/api/tasks/abcpath');
+  });
+
+  it.each([
+    ['auth', 'http://auth.test'],
+    ['users', 'http://user.test'],
+    ['tasks', 'http://task.test'],
+    ['notifications', 'http://notification.test'],
+  ])('routes /api/%s (bare and subpath) to its own service', async (prefix, base) => {
+    await get(`/api/${prefix}`);
+    await get(`/api/${prefix}/x/y?z=1`);
+
+    expect(request.mock.calls.map((c) => c[0].url)).toEqual([
+      `${base}/api/${prefix}`,
+      `${base}/api/${prefix}/x/y?z=1`,
+    ]);
+  });
+});

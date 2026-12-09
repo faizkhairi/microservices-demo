@@ -10,10 +10,11 @@ import { HealthModule } from '../health/health.module';
 
 type RequestMock = jest.Mock<ReturnType<HttpService['request']>>;
 
-function makeReq(url: string, method = 'GET'): Request {
+function makeReq(url: string, method = 'GET', subPath?: string): Request {
   return {
     method,
     url,
+    params: subPath === undefined ? {} : { 0: subPath },
     headers: { host: 'gateway', authorization: 'Bearer t' },
     body: undefined,
   } as unknown as Request;
@@ -38,7 +39,7 @@ describe('ProxyController circuit breaking', () => {
     path = 'list',
   ) => {
     const res = makeRes();
-    await controller[method](path, makeReq(`/api/x/${path}?a=1`), res as unknown as Response);
+    await controller[method](makeReq(`/api/x/${path}?a=1`, 'GET', path), res as unknown as Response);
     return res;
   };
 
@@ -217,7 +218,7 @@ describe('Circuit breaker wiring', () => {
     const health = moduleRef.get(HealthController);
     const res = makeRes();
     for (let i = 0; i < 3; i++) {
-      await proxy.proxyNotifications('x', makeReq('/api/notifications/x'), res as unknown as Response);
+      await proxy.proxyNotifications(makeReq('/api/notifications/x', 'GET', 'x'), res as unknown as Response);
     }
 
     expect(health.getCircuitStates().circuits).toEqual([
