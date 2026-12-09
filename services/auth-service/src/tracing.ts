@@ -633,7 +633,7 @@ export const REDACTION_FAILED = 'redaction-failed';
 const EXPORT_SUCCESS = 0;
 const EXPORT_FAILED = 1;
 
-const COMMAND_ATTRIBUTES = ['process.command_args', 'process.command_line'];
+const COMMAND_ATTRIBUTES = ['process.command', 'process.command_args', 'process.command_line'];
 
 /**
  * Keeps the executable and the script path of a command line and replaces
@@ -690,6 +690,7 @@ function scrubbedResource<T extends ResourceLike>(resource: T): T {
     let next = scrubbed[key];
     if (isCredentialKey(key)) next = redactWholeValue(next);
     else if (COMMAND_ATTRIBUTES.includes(key)) next = redactCommandAttribute(next);
+    else next = redactValue(next);
     if (JSON.stringify(next) !== JSON.stringify(scrubbed[key])) {
       scrubbed[key] = next;
       changed = true;

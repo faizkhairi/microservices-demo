@@ -1318,6 +1318,43 @@ describe('redactSpan resource attributes', () => {
     return resourceOf(span).attributes['process.command_line'];
   };
 
+  describe('every string resource attribute', () => {
+    const resourceWith = (raw: Record<string, unknown>) => {
+      const span = { name: 'n', resource: new FakeResource(raw) };
+      redactSpan(span as never);
+      return resourceOf(span).attributes;
+    };
+
+    it('runs strings and arrays of strings through the free-text rules', () => {
+      expect(
+        resourceWith({
+          'deployment.url': 'https://h/x?a=1&page=2',
+          'service.note': 'sent Bearer abc123def',
+          'k8s.labels': ['ok', 'password=abc123'],
+          'service.name': 'svc',
+          'process.pid': 42,
+          'telemetry.sdk.enabled': true,
+        }),
+      ).toEqual({
+        'deployment.url': 'https://h/x?a=REDACTED&page=2',
+        'service.note': 'sent Bearer REDACTED',
+        'k8s.labels': ['ok', 'password=REDACTED'],
+        'service.name': 'svc',
+        'process.pid': 42,
+        'telemetry.sdk.enabled': true,
+      });
+    });
+
+    it('applies the command rule to process.command as well', () => {
+      expect(resourceWith({ 'process.command': '/usr/bin/node dist/main --token=abc123' })).toEqual({
+        'process.command': '/usr/bin/node dist/main REDACTED',
+      });
+      expect(resourceWith({ 'process.command': '/usr/bin/node' })).toEqual({
+        'process.command': '/usr/bin/node',
+      });
+    });
+  });
+
   it('keeps the executable and the script and replaces everything after them', () => {
     expect(
       argsOf(['/usr/bin/node', 'dist/main', '--token=abc123', '--password', '-abc', '--port=3000']),
