@@ -59,7 +59,7 @@ describe('parseReplayArgs', () => {
   });
 
   it('says in the help text that --force reads neither OUTBOX_RETENTION_HOURS nor OUTBOX_PUBLISH_TIMEOUT_MS', () => {
-    expect(REPLAY_HELP).toMatch(/--force[^.]*neither/i);
+    expect(REPLAY_HELP).toMatch(/--force[^.]*reads\s+neither\s+OUTBOX_RETENTION_HOURS\s+nor\s+OUTBOX_PUBLISH_TIMEOUT_MS/i);
   });
 
   it('says that BULLMQ dedup by job id depends on job retention', () => {
@@ -492,6 +492,11 @@ describe('replayDeadLettered', () => {
       expect(result.skipped).toEqual([
         expect.objectContaining({ id: 'evt-B', aggregateId: 'task-1', reason: expect.stringContaining('evt-A') }),
       ]);
+      // The reason matches the cause: a FAILED blocker says so and tells the
+      // operator to fix it, not to use --force.
+      expect(result.skipped[0].reason).toMatch(/\(row evt-A\) failed in this run/);
+      expect(result.skipped[0].reason).toContain('Fix the cause and re-run.');
+      expect(result.skipped[0].reason).not.toMatch(/refused|--force/);
       expect(result.replayedIds).toEqual(['evt-C']);
       expect(executeRaw.mock.calls.map((c) => c[1])).toEqual(['evt-C']);
       expect(queryRaw.mock.calls.filter((c) => c[1] === 'task-1')).toHaveLength(1);
