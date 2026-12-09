@@ -503,7 +503,7 @@ describe('redactText input cap', () => {
     expect(redactFull(text)).toBe(text);
   });
 
-  it('truncates longer text with a visible marker, and scrubs what it keeps', () => {
+  it('control: truncates longer text with a visible marker, and scrubs what it keeps', () => {
     const out = redactFull(`token=abc123 ${'x '.repeat(MAX_TEXT_LENGTH)}`);
     expect(out.startsWith('token=REDACTED x x')).toBe(true);
     expect(out.endsWith(TRUNCATION_MARKER)).toBe(true);
@@ -920,7 +920,7 @@ describe('redactText with URLs inside free text', () => {
     });
   });
 
-  it('still finds a path that starts after each of those characters', () => {
+  it('control: still finds a path that starts after each of those characters', () => {
     for (const lead of [':', '(', '|', ',']) {
       expect(redactFull(`x ${lead}/p/q?a=1 y`)).toBe(`x ${lead}/p/q?a=REDACTED y`);
     }
