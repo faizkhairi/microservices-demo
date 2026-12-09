@@ -67,7 +67,9 @@ export class CircuitBreakerService {
         if (breaker.halfOpen) return '1';
         if (!breaker.opened) return undefined;
         const openedAt = this.openedAt.get(name) ?? Date.now();
-        const leftMs = openedAt + this.defaultOptions.resetTimeout! - Date.now();
+        // opossum keeps the effective options on the instance, untyped.
+        const { resetTimeout } = (breaker as unknown as { options: CircuitBreaker.Options }).options;
+        const leftMs = openedAt + resetTimeout! - Date.now();
         return String(Math.max(1, Math.ceil(leftMs / 1000)));
       };
 
