@@ -1,7 +1,28 @@
 import { Logger } from '@nestjs/common';
 import { SearchService } from './search.service';
 
-const conflict = () => Object.assign(new Error('version_conflict_engine_exception'), { meta: { statusCode: 409 } });
+/** The 409 the Elasticsearch client throws: status 409 plus the error body. */
+const conflict = (current?: number) =>
+  Object.assign(new Error('version_conflict_engine_exception'), {
+    meta: {
+      statusCode: 409,
+      body: {
+        error: {
+          type: 'version_conflict_engine_exception',
+          reason:
+            current === undefined
+              ? 'version conflict'
+              : `[task-1]: version conflict, current version [${current}] is higher or equal to the one provided [1]`,
+        },
+        status: 409,
+      },
+    },
+  });
+/** A 409 that is not a version conflict (for example a create on an existing id). */
+const otherConflict = () =>
+  Object.assign(new Error('document_already_exists'), {
+    meta: { statusCode: 409, body: { error: { type: 'document_already_exists_exception', reason: 'exists' } } },
+  });
 const notFound = () => Object.assign(new Error('not_found'), { meta: { statusCode: 404 } });
 
 /**
@@ -22,7 +43,7 @@ const makeFakeEs = () => {
     indices: { exists: jest.fn(), create: jest.fn() },
     index: jest.fn(async (req: any) => {
       if (req.version_type === 'external') {
-        if (!accepts(req.id, req.version)) throw conflict();
+        if (!accepts(req.id, req.version)) throw conflict(docs.get(req.id)?.version);
         docs.set(req.id, { version: req.version, deleted: false, source: req.document });
       } else {
         docs.set(req.id, { version: (docs.get(req.id)?.version ?? 0) + 1, deleted: false, source: req.document });
@@ -31,7 +52,7 @@ const makeFakeEs = () => {
     }),
     delete: jest.fn(async (req: any) => {
       if (req.version_type === 'external') {
-        if (!accepts(req.id, req.version)) throw conflict();
+        if (!accepts(req.id, req.version)) throw conflict(docs.get(req.id)?.version);
         docs.set(req.id, { version: req.version, deleted: true });
       } else {
         docs.delete(req.id);
@@ -110,6 +131,45 @@ describe('SearchService external versioning (seq)', () => {
       await service.indexTask('task-2', 'user-1', 'title', 'PENDING', 15);
 
       expect(live('task-2')?.deleted).toBe(true);
+    });
+
+    it('rethrows a 409 that is not a version conflict, so the event is retried', async () => {
+      es.index.mockRejectedValueOnce(otherConflict());
+
+      await expect(service.indexTask('task-1', 'user-1', 't', 'PENDING', 5)).rejects.toThrow('document_already_exists');
+    });
+
+    it('rethrows a 409 on the unversioned (legacy) path, where no version was sent', async () => {
+      es.index.mockRejectedValueOnce(conflict(9));
+
+      await expect(service.indexTask('task-1', 'user-1', 't', 'PENDING')).rejects.toThrow('version_conflict');
+    });
+
+    it('logs a stale write at debug when the stored version is close to the incoming seq', async () => {
+      await service.indexTask('task-1', 'user-1', 'new', 'COMPLETED', 1010);
+
+      await service.indexTask('task-1', 'user-1', 'old', 'PENDING', 10);
+
+      expect(debugSpy).toHaveBeenCalled();
+      expect(warnSpy).not.toHaveBeenCalled();
+    });
+
+    it('warns when the stored version is more than 1000 above the incoming seq (seq went backwards)', async () => {
+      await service.indexTask('task-1', 'user-1', 'new', 'COMPLETED', 1011);
+
+      await expect(service.indexTask('task-1', 'user-1', 'old', 'PENDING', 10)).resolves.toBeUndefined();
+
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringMatching(/seq went backwards|restore/i));
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('1011'));
+    });
+
+    it('skips the backwards rule, and only logs at debug, when the conflict body has no current version', async () => {
+      es.index.mockRejectedValueOnce(conflict());
+
+      await expect(service.indexTask('task-1', 'user-1', 't', 'PENDING', 5)).resolves.toBeUndefined();
+
+      expect(debugSpy).toHaveBeenCalled();
+      expect(warnSpy).not.toHaveBeenCalled();
     });
 
     it('still rejects on an error that is not a version conflict', async () => {

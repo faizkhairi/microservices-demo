@@ -3,10 +3,41 @@ import { ElasticsearchService } from '@nestjs/elasticsearch';
 
 const TASKS_INDEX = 'tasks';
 
-/** True for the 409 Elasticsearch returns when an external version is not newer. */
+type EsError = {
+  meta?: { statusCode?: number; body?: { error?: { type?: string; reason?: string } } };
+  statusCode?: number;
+};
+
+const VERSION_CONFLICT_TYPE = 'version_conflict_engine_exception';
+
+/**
+ * A stored version more than this far above the incoming seq is not a late
+ * copy (those are a few rows behind). It points at seq going backwards, for
+ * example after the task-service database was restored from a backup.
+ */
+const SEQ_REGRESSION_GAP = 1000;
+
+/**
+ * True for the 409 Elasticsearch returns when an external version is not newer.
+ * Other 409s (a create on an existing id, say) are real failures, so the body
+ * type is checked, not only the status.
+ */
 const isVersionConflict = (err: unknown): boolean => {
-  const e = err as { meta?: { statusCode?: number }; statusCode?: number };
-  return e?.meta?.statusCode === 409 || e?.statusCode === 409;
+  const e = err as EsError;
+  return e?.meta?.statusCode === 409 && e.meta.body?.error?.type === VERSION_CONFLICT_TYPE;
+};
+
+/**
+ * The version Elasticsearch has stored, read from the conflict reason
+ * ("... current version [N] is higher or equal to the one provided [M]").
+ * The body has no structured field for it, so this parses the message text;
+ * when the text does not match, it returns undefined and the caller skips the
+ * checks that need it.
+ */
+const storedVersionOf = (err: unknown): number | undefined => {
+  const reason = (err as EsError)?.meta?.body?.error?.reason;
+  const match = typeof reason === 'string' ? /current version \[(\d+)\]/.exec(reason) : null;
+  return match ? Number(match[1]) : undefined;
 };
 
 const isNotFound = (err: unknown): boolean => {
@@ -73,6 +104,20 @@ export class SearchService implements OnModuleInit {
     return {};
   }
 
+  /** Logs a write that lost to a newer stored version. Debug, unless seq looks reset. */
+  private logStale(op: 'index' | 'delete', taskId: string, seq: number, err: unknown) {
+    const stored = storedVersionOf(err);
+    if (stored !== undefined && stored - seq > SEQ_REGRESSION_GAP) {
+      this.logger.warn(
+        `Stale ${op} of task ${taskId} rejected: stored version ${stored} is more than ${SEQ_REGRESSION_GAP} above ` +
+          `incoming seq ${seq}. seq may have gone backwards (for example a task-service database restore); ` +
+          'check the outbox seq sequence.',
+      );
+      return;
+    }
+    this.logger.debug(`Ignored stale ${op} of task ${taskId} (seq ${seq}): newer version already stored`);
+  }
+
   async indexTask(
     taskId: string,
     userId: string,
@@ -80,18 +125,20 @@ export class SearchService implements OnModuleInit {
     status: string = 'PENDING',
     seq?: number,
   ) {
+    const versioning = this.versioning(seq);
     try {
       await this.esService.index({
         index: TASKS_INDEX,
         id: taskId,
         document: { taskId, userId, title, status, indexedAt: new Date() },
-        ...this.versioning(seq),
+        ...versioning,
       });
     } catch (err) {
-      if (isVersionConflict(err)) {
+      // Only a conflict on a write that sent an external version is "stale".
+      if (versioning.version !== undefined && isVersionConflict(err)) {
         // A newer version is already stored (or this event was redelivered).
         // That is the outcome we want, so do not retry or fail the consumer.
-        this.logger.debug(`Ignored stale index of task ${taskId} (seq ${seq}): newer version already stored`);
+        this.logStale('index', taskId, versioning.version, err);
         return;
       }
       throw err;
@@ -108,11 +155,12 @@ export class SearchService implements OnModuleInit {
   }
 
   async deleteTask(taskId: string, seq?: number) {
+    const versioning = this.versioning(seq);
     await this.esService
-      .delete({ index: TASKS_INDEX, id: taskId, ...this.versioning(seq) })
+      .delete({ index: TASKS_INDEX, id: taskId, ...versioning })
       .catch((err) => {
-        if (isVersionConflict(err)) {
-          this.logger.debug(`Ignored stale delete of task ${taskId} (seq ${seq}): newer version already stored`);
+        if (versioning.version !== undefined && isVersionConflict(err)) {
+          this.logStale('delete', taskId, versioning.version, err);
         } else if (!isNotFound(err)) {
           // A 404 is expected (the task may never have been indexed). Anything
           // else was already swallowed before; now it is at least visible.
