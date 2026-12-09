@@ -45,21 +45,28 @@ enum Priority {
 // published by the relay. One row per destination so each can retry on its own.
 model OutboxEvent {
   id            String        @id @default(uuid())
+  // Per-task publish order. Taken from a sequence at insert time, which is after
+  // the writer has locked the task row, so it follows commit order for one task.
+  // createdAt does not: its default is the transaction start time.
+  seq           BigInt        @default(autoincrement())
   channel       OutboxChannel
   eventType     String // e.g. task.created
   aggregateId   String // task id, used as the Kafka message key
   payload       Json
   attempts      Int           @default(0)
   lastError     String?
-  createdAt     DateTime      @default(now())
+  createdAt     DateTime      @default(now()) // display only, not ordering
   sentAt        DateTime? // null until the event has been published
   failedAt      DateTime? // set when the row is dead-lettered after max attempts
   traceContext  Json? // traceparent/tracestate captured when the row was written
   nextAttemptAt DateTime? // null = due now; the relay skips the row until this time
 
+  // Serves the retention purge (sent rows past the cutoff).
   @@index([sentAt, createdAt])
   // Serves the relay claim query (pending rows that are due, oldest first).
-  @@index([sentAt, failedAt, nextAttemptAt, createdAt])
+  @@index([sentAt, failedAt, nextAttemptAt, seq])
+  // Serves the same-task NOT EXISTS guard in the claim query.
+  @@index([aggregateId, seq])
   @@map("outbox_events")
 }
 

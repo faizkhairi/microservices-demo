@@ -50,7 +50,7 @@ describe('OutboxRelayService', () => {
     expect(sql).toContain('LIMIT 1');
     expect(sql).toContain('o."sentAt" IS NULL');
     expect(sql).toContain('o."failedAt" IS NULL');
-    expect(sql).toContain('ORDER BY o."createdAt", o."id"');
+    expect(sql).toContain('ORDER BY o."seq"');
   });
 
   // These assert the query text only. SKIP LOCKED and the NOT EXISTS ordering
@@ -62,8 +62,21 @@ describe('OutboxRelayService', () => {
     expect(normalised).toContain(
       'NOT EXISTS ( SELECT 1 FROM "outbox_events" o2 WHERE o2."aggregateId" = o."aggregateId" ' +
         'AND o2."channel" = o."channel" AND o2."sentAt" IS NULL AND o2."failedAt" IS NULL ' +
-        'AND (o2."createdAt", o2."id") < (o."createdAt", o."id") )',
+        'AND o2."seq" < o."seq" )',
     );
+  });
+
+  // createdAt is the column default, which Postgres evaluates at transaction
+  // start, so a writer that waited on the task row lock can get an earlier
+  // createdAt than the writer that committed first. seq is taken at insert time,
+  // after that lock. These assertions cover the query text only; the lock and
+  // ordering behaviour is not verified without a live Postgres.
+  it('orders the claim and the same-task guard by seq, not by createdAt or id', async () => {
+    await relay.processBatch();
+
+    const sql = claimSql();
+    expect(sql).not.toContain('"createdAt"');
+    expect(sql).not.toMatch(/ORDER BY[^)]*o\."id"/);
   });
 
   it('claims only rows that are due', async () => {

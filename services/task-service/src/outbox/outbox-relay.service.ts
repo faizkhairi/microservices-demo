@@ -147,11 +147,15 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
         // So a failure does not need to stop the batch: later rows of other
         // tasks may go ahead, later rows of the same task wait their turn.
         //
-        // "createdAt" comes from the column default (CURRENT_TIMESTAMP in the
-        // migration), which Postgres evaluates at transaction start if Prisma
-        // does not supply the value itself. A writer that started earlier but
-        // waited on the task row lock could then sort before the writer that
-        // committed first. Not verified against a live database.
+        // Order is by "seq", a sequence value taken when the row is inserted.
+        // The writer has already locked the task row by then, so writers of the
+        // same task are serialised and their seq values follow commit order,
+        // and the rows of one multi-row insert get ascending values. "createdAt"
+        // would not do: its default is the transaction start time, so a writer
+        // that started first but waited on the task row lock would sort before
+        // the writer that committed first. A sequence can leave gaps after a
+        // rollback, which is harmless because only the order is used. Not
+        // verified against a live database.
         const [row] = await tx.$queryRaw<OutboxRow[]>`
           SELECT o."id", o."channel", o."eventType", o."aggregateId", o."payload", o."attempts", o."traceContext"
           FROM "outbox_events" o
@@ -163,9 +167,9 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
                 AND o2."channel" = o."channel"
                 AND o2."sentAt" IS NULL
                 AND o2."failedAt" IS NULL
-                AND (o2."createdAt", o2."id") < (o."createdAt", o."id")
+                AND o2."seq" < o."seq"
             )
-          ORDER BY o."createdAt", o."id"
+          ORDER BY o."seq"
           LIMIT 1
           FOR UPDATE OF o SKIP LOCKED`;
         if (!row) return 'none';
