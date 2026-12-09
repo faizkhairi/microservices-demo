@@ -33,6 +33,11 @@ describe('parseReplayArgs', () => {
     expect(REPLAY_HELP).toMatch(/late\s+delivery is harmless/i);
   });
 
+  it('says in the help text that a row older than the retention window is refused', () => {
+    expect(REPLAY_HELP).toMatch(/OUTBOX_RETENTION_HOURS/);
+    expect(REPLAY_HELP).toMatch(/created before that window is refused/i);
+  });
+
   it('says that BULLMQ dedup by job id depends on job retention', () => {
     expect(REPLAY_HELP).toMatch(/job id/i);
     expect(REPLAY_HELP).toMatch(/removeOnComplete/);
@@ -262,6 +267,96 @@ describe('replayDeadLettered', () => {
     expect(result.refused.map((r) => r.id)).toEqual(['evt-1']);
     expect(executeRaw.mock.calls.map((c) => c[1])).toEqual(['evt-1', 'evt-2']);
     expect(updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: { id: { in: ['job-1'] }, failedAt: { not: null } } }));
+  });
+
+  describe('retention window', () => {
+    // Sent rows are purged once they are older than retentionHours, so a dead
+    // row older than that may have had its later siblings purged already, and
+    // the ordering check would find nothing to refuse on.
+    const NOW = new Date('2026-12-09T12:00:00.000Z');
+    const hoursAgo = (h: number) => new Date(NOW.getTime() - h * 3_600_000);
+    const aged = (id: string, ageHours: number, channel = 'KAFKA') => ({
+      ...dead(id, 'task-1', 5, channel),
+      createdAt: hoursAgo(ageHours),
+    });
+
+    it('refuses, without --force, a KAFKA row older than the retention window, with a clear reason', async () => {
+      const { prisma, transaction, updateMany } = makePrisma([aged('evt-1', 169)]);
+
+      const result = await replayDeadLettered(prisma, { id: 'evt-1' }, { force: false, retentionHours: 168, now: NOW });
+
+      expect(result.replayed).toBe(0);
+      expect(result.refused).toHaveLength(1);
+      expect(result.refused[0].id).toBe('evt-1');
+      expect(result.refused[0].reason).toMatch(/older than the retention window of 168 h/);
+      expect(result.refused[0].reason).toMatch(/purged/i);
+      expect(result.refused[0].reason).toMatch(/--force/);
+      expect(transaction).not.toHaveBeenCalled();
+      expect(updateMany).not.toHaveBeenCalled();
+    });
+
+    it('runs the ordering check as usual for a row inside the window', async () => {
+      const { prisma, executeRaw } = makePrisma([aged('evt-1', 167)]);
+
+      const result = await replayDeadLettered(prisma, { id: 'evt-1' }, { force: false, retentionHours: 168, now: NOW });
+
+      expect(result.replayed).toBe(1);
+      expect(executeRaw).toHaveBeenCalledTimes(1);
+    });
+
+    it('treats a row exactly at the window edge as inside it', async () => {
+      const { prisma } = makePrisma([aged('evt-1', 168)]);
+
+      const result = await replayDeadLettered(prisma, { id: 'evt-1' }, { force: false, retentionHours: 168, now: NOW });
+
+      expect(result.replayed).toBe(1);
+    });
+
+    it('replays an old row with --force', async () => {
+      const { prisma, updateMany } = makePrisma([aged('evt-1', 500)]);
+
+      const result = await replayDeadLettered(prisma, { id: 'evt-1' }, { force: true, retentionHours: 168, now: NOW });
+
+      expect(result).toEqual({ replayed: 1, refused: [] });
+      expect(updateMany).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not apply the window to a BULLMQ row, which skips the guard', async () => {
+      const { prisma, updateMany } = makePrisma([aged('job-1', 500, 'BULLMQ')]);
+
+      const result = await replayDeadLettered(prisma, { id: 'job-1' }, { force: false, retentionHours: 168, now: NOW });
+
+      expect(result).toEqual({ replayed: 1, refused: [] });
+      expect(updateMany).toHaveBeenCalledTimes(1);
+    });
+
+    it('with --all, refuses only the old rows', async () => {
+      const { prisma, executeRaw } = makePrisma([aged('evt-old', 200), { ...aged('evt-new', 1), aggregateId: 'task-2' }]);
+
+      const result = await replayDeadLettered(prisma, { all: true }, { force: false, retentionHours: 168, now: NOW });
+
+      expect(result.replayed).toBe(1);
+      expect(result.refused.map((r) => r.id)).toEqual(['evt-old']);
+      expect(executeRaw.mock.calls.map((c) => c[1])).toEqual(['evt-new']);
+    });
+
+    it('selects createdAt so the age can be checked', async () => {
+      const { prisma, findMany } = makePrisma([aged('evt-1', 1)]);
+
+      await replayDeadLettered(prisma, { id: 'evt-1' }, { force: false, retentionHours: 168, now: NOW });
+
+      expect(findMany.mock.calls[0][0].select).toEqual(expect.objectContaining({ createdAt: true }));
+    });
+
+    it('exits 1 through runReplay for an old row', async () => {
+      const { prisma } = makePrisma([aged('evt-1', 169)]);
+      const io = { log: jest.fn(), error: jest.fn() };
+
+      const code = await runReplay(prisma, { id: 'evt-1', force: false }, io, { retentionHours: 168, now: NOW });
+
+      expect(code).toBe(1);
+      expect(io.error).toHaveBeenCalledWith(expect.stringContaining('retention window'));
+    });
   });
 
   it('does nothing when no matching row is dead-lettered', async () => {

@@ -260,7 +260,9 @@ npm run test:e2e
   The check therefore runs in one READ COMMITTED transaction: it first locks the task's later rows
   (`FOR UPDATE`, no `SKIP LOCKED`), which waits for an in-flight relay to commit, and then runs the
   conditional `UPDATE` as a new statement with a fresh snapshot. A row that is not re-queued stays
-  dead-lettered and is reported as refused. `--all` replays the safe rows and lists the refused ones. Add
+  dead-lettered and is reported as refused. Sent rows are purged after `OUTBOX_RETENTION_HOURS` (168 by
+  default), so a KAFKA row created before that window is refused too, because its later events may already be
+  gone and the check could not see them; `--force` replays it. `--all` replays the safe rows and lists the refused ones. Add
   `--force` to replay a refused row anyway. BULLMQ rows skip the check: notification jobs are independent, so
   late delivery is harmless. A replayed row whose job was already enqueued is ignored by BullMQ through the
   job id, but only while BullMQ still holds that job. No `removeOnComplete` or `removeOnFail` is set today;

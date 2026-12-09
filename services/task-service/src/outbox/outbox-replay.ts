@@ -1,4 +1,5 @@
 import { Prisma, PrismaClient } from '@prisma/client';
+import { loadOutboxConfig } from './outbox-config';
 
 type ReplayDb = Pick<PrismaClient, 'outboxEvent' | '$transaction'>;
 
@@ -25,7 +26,9 @@ and the reason is printed. The check runs in a transaction: it first locks the
 later rows of the task, which waits for a relay that is publishing one of them
 right now (in flight) to commit, and then re-queues the row only if no later
 row was sent. A row that is not re-queued stays dead-lettered and is reported
-as refused. --all replays the safe rows and lists the refused ones. Pass --force to
+as refused. Sent rows are purged after OUTBOX_RETENTION_HOURS (168 by default),
+so a row created before that window is refused too, because its later events
+may be gone and the check could not see them. --all replays the safe rows and lists the refused ones. Pass --force to
 replay a refused row anyway, when you have checked that its consumers can
 take it out of order. BULLMQ rows skip the check: notification jobs are
 independent, so late delivery is harmless. A replayed row whose job was
@@ -40,6 +43,15 @@ export type ReplayArgs = ReplayTarget & { force: boolean };
 
 export interface ReplayOptions {
   force: boolean;
+  /**
+   * Sent rows are purged after this many hours (OUTBOX_RETENTION_HOURS). When
+   * set, a guarded row created before the window is refused without --force:
+   * its later siblings may have been purged, and the ordering check could not
+   * see them. Unset skips the check.
+   */
+  retentionHours?: number;
+  /** The clock, for tests. */
+  now?: Date;
 }
 
 export interface RefusedRow {
@@ -169,9 +181,13 @@ export async function replayDeadLettered(
       failedAt: { not: null },
       ...('id' in target ? { id: target.id } : {}),
     },
-    select: { id: true, aggregateId: true, channel: true, seq: true },
+    select: { id: true, aggregateId: true, channel: true, seq: true, createdAt: true },
     orderBy: { seq: 'asc' },
   });
+  const cutoff =
+    options.retentionHours === undefined
+      ? undefined
+      : new Date((options.now ?? new Date()).getTime() - options.retentionHours * 3_600_000);
 
   const refused: RefusedRow[] = [];
   const unconditional: string[] = [];
@@ -182,6 +198,19 @@ export async function replayDeadLettered(
     // notification jobs are independent, so late delivery is harmless.
     if (options.force || row.channel === 'BULLMQ') {
       unconditional.push(row.id);
+      continue;
+    }
+    if (cutoff !== undefined && row.createdAt < cutoff) {
+      refused.push({
+        id: row.id,
+        aggregateId: row.aggregateId,
+        channel: row.channel,
+        reason:
+          `it was created more than ${options.retentionHours} h ago, which is older than the retention window of ` +
+          `${options.retentionHours} h: sent later events of task ${row.aggregateId} may already have been purged, so ` +
+          'the ordering check cannot be trusted. Re-run with --force once you have checked that its consumers can ' +
+          'take it out of order.',
+      });
       continue;
     }
     const changed = await requeueUnlessLaterSent(prisma, row);
@@ -207,8 +236,9 @@ export async function runReplay(
   prisma: ReplayDb,
   args: ReplayArgs,
   out: Pick<Console, 'log' | 'error'> = console,
+  settings: { retentionHours?: number; now?: Date } = {},
 ): Promise<number> {
-  const { replayed, refused } = await replayDeadLettered(prisma, args, { force: args.force });
+  const { replayed, refused } = await replayDeadLettered(prisma, args, { force: args.force, ...settings });
   out.log(`Re-queued ${replayed} dead-lettered outbox row(s)`);
   for (const row of refused) {
     out.error(`Refused ${row.id}: ${row.reason}`);
@@ -225,7 +255,7 @@ async function main(argv: string[]): Promise<number> {
   const args = parseReplayArgs(argv);
   const prisma = new PrismaClient();
   try {
-    return await runReplay(prisma, args);
+    return await runReplay(prisma, args, console, { retentionHours: loadOutboxConfig().retentionHours });
   } finally {
     await prisma.$disconnect();
   }
