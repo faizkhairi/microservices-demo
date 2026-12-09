@@ -2,7 +2,7 @@ import { BadRequestException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { HttpService } from '@nestjs/axios';
 import { Request, Response } from 'express';
-import { of, throwError } from 'rxjs';
+import { Observable, of, throwError } from 'rxjs';
 import { ProxyController } from './proxy.controller';
 import { ProxyModule } from './proxy.module';
 import { BREAKER_TIMEOUT_MS, CircuitBreakerService } from './circuit-breaker.service';
@@ -298,6 +298,58 @@ describe('ProxyController circuit breaking', () => {
       expect(res.setHeader).toHaveBeenCalledWith('Retry-After', '30');
     });
 
+    describe('seconds left until the breaker lets a probe through', () => {
+      const trip = async () => {
+        request.mockReturnValue(reply(502));
+        for (let i = 0; i < 10; i++) await call('proxyTasks');
+      };
+      const retryAfter = async () => {
+        const res = await call('proxyTasks');
+        expect(res.status).toHaveBeenCalledWith(503);
+        return res.setHeader.mock.calls.find(([name]) => name === 'Retry-After')?.[1];
+      };
+
+      it('counts down from the reset timeout and never drops below 1', async () => {
+        jest.useFakeTimers();
+        await trip();
+
+        expect(await retryAfter()).toBe('30');
+        await jest.advanceTimersByTimeAsync(10_000);
+        expect(await retryAfter()).toBe('20');
+        await jest.advanceTimersByTimeAsync(1_001); // 18.999 s left
+        expect(await retryAfter()).toBe('19');
+        await jest.advanceTimersByTimeAsync(18_499); // 0.5 s left
+        expect(await retryAfter()).toBe('1');
+      });
+
+      it('says 1 while a half-open probe is in flight', async () => {
+        jest.useFakeTimers();
+        await trip();
+        await jest.advanceTimersByTimeAsync(30_001);
+        expect(breaker.getStates()[0].state).toBe('halfOpen');
+
+        // The first call is the probe and stays pending; the next is rejected.
+        request.mockReturnValue(new Observable(() => undefined));
+        const probe = call('proxyTasks');
+        await jest.advanceTimersByTimeAsync(10);
+
+        expect(await retryAfter()).toBe('1');
+
+        await jest.advanceTimersByTimeAsync(5_001); // the breaker timeout ends the probe
+        await probe;
+      });
+
+      it('restarts the countdown when a failed probe reopens the circuit', async () => {
+        jest.useFakeTimers();
+        await trip();
+        await jest.advanceTimersByTimeAsync(30_001);
+        await call('proxyTasks'); // the probe answers 502 again
+
+        expect(breaker.getStates()[0].state).toBe('open');
+        expect(await retryAfter()).toBe('30');
+      });
+    });
+
     it('sets it on the call that trips the circuit too, but not while the circuit is closed', async () => {
       request.mockImplementation(() => {
         throw new Error('connect ECONNREFUSED');
@@ -445,6 +497,7 @@ describe('ProxyController circuit breaking', () => {
 
     expect(breaker.getStates()[0].state).toBe('open');
     expect(breaker.getStates()[0].stats.failures).toBe(10);
+
   });
 
   it('answers 503, not 504, for an error that is not a timeout', async () => {

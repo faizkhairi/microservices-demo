@@ -25,6 +25,8 @@ export const BREAKER_TIMEOUT_MS = 5000;
 export class CircuitBreakerService {
   private readonly logger = new Logger(CircuitBreakerService.name);
   private readonly breakers = new Map<string, CircuitBreaker<any[], any>>();
+  /** When each circuit last opened, to tell clients how long is left. */
+  private readonly openedAt = new Map<string, number>();
 
   private readonly defaultOptions: CircuitBreaker.Options = {
     timeout: BREAKER_TIMEOUT_MS,    // 5s timeout per request
@@ -48,9 +50,26 @@ export class CircuitBreakerService {
         name,
       });
 
-      breaker.on('open', () => this.logger.warn(`Circuit OPENED for: ${name}`));
+      breaker.on('open', () => {
+        this.openedAt.set(name, Date.now());
+        this.logger.warn(`Circuit OPENED for: ${name}`);
+      });
       breaker.on('close', () => this.logger.log(`Circuit CLOSED for: ${name}`));
       breaker.on('halfOpen', () => this.logger.log(`Circuit HALF-OPEN for: ${name}`));
+
+      /**
+       * Seconds until the breaker lets a probe through, for Retry-After: the
+       * time left of resetTimeout since the circuit opened, rounded up and at
+       * least 1. While half-open a probe is already in flight, so 1. Undefined
+       * while the circuit is closed.
+       */
+      const retryAfterSeconds = (): string | undefined => {
+        if (breaker.halfOpen) return '1';
+        if (!breaker.opened) return undefined;
+        const openedAt = this.openedAt.get(name) ?? Date.now();
+        const leftMs = openedAt + this.defaultOptions.resetTimeout! - Date.now();
+        return String(Math.max(1, Math.ceil(leftMs / 1000)));
+      };
 
       // opossum calls the fallback with the fire() args followed by the error.
       // It runs for every failed call as well as for calls rejected while the
@@ -82,7 +101,8 @@ export class CircuitBreakerService {
         // crossed, before it calls the fallback, so the call that trips the
         // circuit already reports 'open' (opossum lib/circuit.js, handleError).
         // A call rejected while the circuit is open or probing has EOPENBREAKER.
-        const open = breaker.opened || err?.code === 'EOPENBREAKER';
+        const retryAfter =
+          retryAfterSeconds() ?? (err?.code === 'EOPENBREAKER' ? '1' : undefined);
         return {
           status: 503,
           data: {
@@ -91,8 +111,7 @@ export class CircuitBreakerService {
             message: `Service ${name} is currently unavailable`,
             circuit: breaker.opened ? 'open' : breaker.halfOpen ? 'halfOpen' : 'closed',
           },
-          // Tell the client when the breaker will let a probe through.
-          ...(open ? { retryAfter: String(Math.ceil(this.defaultOptions.resetTimeout! / 1000)) } : {}),
+          ...(retryAfter ? { retryAfter } : {}),
         };
       });
 
