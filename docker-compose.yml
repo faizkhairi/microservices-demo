@@ -298,6 +298,7 @@ services:
       REDIS_HOST: redis
       REDIS_PORT: 6379
       NOTIFICATION_SERVICE_URL: http://notification-service:4004
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env, see .env.example}
     depends_on:
       redis:
         condition: service_healthy

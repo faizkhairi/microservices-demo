@@ -1,3 +1,4 @@
+import { createHmac } from 'crypto';
 import axios from 'axios';
 import { Job } from 'bullmq';
 import { TaskProcessor } from './task.processor';
@@ -12,7 +13,26 @@ describe('TaskProcessor', () => {
     processor = new TaskProcessor();
     jest.clearAllMocks();
     process.env.NOTIFICATION_SERVICE_URL = 'http://notification-service:4004';
+    process.env.JWT_SECRET = 'worker-test-secret';
   });
+
+  afterAll(() => {
+    delete process.env.JWT_SECRET;
+  });
+
+  /** Checks the HS256 signature and expiry the way a verifier would. */
+  const verifyBearer = (authorization: unknown, secret: string) => {
+    expect(authorization).toMatch(/^Bearer [\w-]+\.[\w-]+\.[\w-]+$/);
+    const [header, payload, signature] = String(authorization).slice('Bearer '.length).split('.');
+    expect(JSON.parse(Buffer.from(header, 'base64url').toString())).toEqual({
+      alg: 'HS256',
+      typ: 'JWT',
+    });
+    expect(signature).toBe(createHmac('sha256', secret).update(`${header}.${payload}`).digest('base64url'));
+    const claims = JSON.parse(Buffer.from(payload, 'base64url').toString());
+    expect(claims.exp).toBeGreaterThan(Math.floor(Date.now() / 1000));
+    return claims;
+  };
 
   const makeJob = (name: string, data: Record<string, unknown>) =>
     ({ id: 'job-1', name, data } as unknown as Job);
@@ -36,6 +56,33 @@ describe('TaskProcessor', () => {
         message: expect.stringContaining('Write tests'),
       }),
     );
+  });
+
+  it.each(['task.created', 'task.completed'])(
+    'authenticates the %s call to the notification service with a JWT',
+    async (name) => {
+      mockedAxios.post.mockResolvedValue({ data: {} });
+
+      await processor.process(
+        makeJob(name, { userId: 'user-1', taskId: 'task-1', title: 'Write tests' }),
+      );
+
+      const config = mockedAxios.post.mock.calls[0][2];
+      const claims = verifyBearer(config?.headers?.Authorization, 'worker-test-secret');
+      expect(claims.sub).toBe('queue-worker');
+    },
+  );
+
+  it('fails the job without calling the notification service when JWT_SECRET is unset', async () => {
+    delete process.env.JWT_SECRET;
+
+    await expect(
+      processor.process(
+        makeJob('task.created', { userId: 'user-1', taskId: 'task-1', title: 'Write tests' }),
+      ),
+    ).rejects.toThrow('JWT_SECRET');
+
+    expect(mockedAxios.post).not.toHaveBeenCalled();
   });
 
   it('posts a SUCCESS notification for a task.completed job', async () => {
