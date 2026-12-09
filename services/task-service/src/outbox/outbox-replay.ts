@@ -418,6 +418,8 @@ export interface ReplayCliDeps {
  * timeout are derived from them, and a shell with different values would
  * judge the rows against the wrong window. Only those two settings are read
  * (loadReplayConfig), so an unrelated bad variable does not stop a replay.
+ * The exception is --force: a forced run applies no retention refusal and takes
+ * no row lock, so it reads neither setting (a bad value does not abort it).
  */
 export async function runReplayCli(argv: string[], deps: ReplayCliDeps): Promise<number> {
   const out = deps.out ?? console;
