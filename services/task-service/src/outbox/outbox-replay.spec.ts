@@ -32,9 +32,10 @@ describe('parseReplayArgs', () => {
     expect(REPLAY_HELP).toMatch(/job id/i);
   });
 
-  it('says that the check and the re-queue are one statement', () => {
-    expect(REPLAY_HELP).toMatch(/one SQL statement/i);
-    expect(REPLAY_HELP).toMatch(/raced/i);
+  it('says that the check locks the later rows first and waits for an in-flight publish', () => {
+    expect(REPLAY_HELP).toMatch(/locks the\s+later rows/i);
+    expect(REPLAY_HELP).toMatch(/in flight/i);
+    expect(REPLAY_HELP).not.toMatch(/raced|one SQL statement/i);
   });
 });
 
@@ -62,12 +63,21 @@ describe('replayDeadLettered', () => {
     });
     const updateMany = jest.fn(async ({ where }: any) => ({ count: where.id.in.length }));
     const executeRaw = jest.fn(async (_strings: TemplateStringsArray, id: string) => (sentLater.includes(id) ? 0 : 1));
+    // The row lock on the later rows of the task (FOR UPDATE, no SKIP LOCKED).
+    const queryRaw = jest.fn(async (..._args: unknown[]) => []);
+    // The raw statements run only on the transaction client: the top-level
+    // client has no $executeRaw or $queryRaw, so a statement run outside the
+    // transaction would throw.
+    const tx = { $queryRaw: queryRaw, $executeRaw: executeRaw };
+    const transaction = jest.fn(async (fn: (client: typeof tx) => Promise<unknown>, _options?: unknown) => fn(tx));
     return {
-      prisma: { outboxEvent: { findMany, findFirst, updateMany }, $executeRaw: executeRaw } as any,
+      prisma: { outboxEvent: { findMany, findFirst, updateMany }, $transaction: transaction } as any,
       findMany,
       findFirst,
       updateMany,
       executeRaw,
+      queryRaw,
+      transaction,
     };
   };
 
@@ -100,6 +110,50 @@ describe('replayDeadLettered', () => {
     expect(updateMany).not.toHaveBeenCalled();
   });
 
+  it('locks the later rows of the task (FOR UPDATE, no SKIP LOCKED) before the UPDATE, in one transaction', async () => {
+    // The relay holds the row lock of an in-flight later row and sets sentAt
+    // only at commit, so the UPDATE alone cannot see it under READ COMMITTED.
+    // The lock read waits for that commit; the UPDATE then has a fresh snapshot.
+    const { prisma, executeRaw, queryRaw, transaction } = makePrisma([dead('evt-1', 'task-1', 5)]);
+
+    await replayDeadLettered(prisma, { id: 'evt-1' }, { force: false });
+
+    expect(transaction).toHaveBeenCalledTimes(1);
+    expect(queryRaw).toHaveBeenCalledTimes(1);
+    expect(executeRaw).toHaveBeenCalledTimes(1);
+    const [lockStrings, ...lockParams] = queryRaw.mock.calls[0] as [TemplateStringsArray, ...unknown[]];
+    const lockSql = lockStrings.join('?').replace(/\s+/g, ' ');
+    expect(lockSql).toContain('FROM "outbox_events"');
+    expect(lockSql).toContain('"aggregateId" =');
+    expect(lockSql).toContain('"channel" =');
+    expect(lockSql).toContain('"seq" >');
+    expect(lockSql).toMatch(/FOR UPDATE\s*$/);
+    expect(lockSql).not.toMatch(/SKIP LOCKED/i);
+    expect(lockParams).toEqual(['task-1', 'KAFKA', 5n]);
+    // Lock first, then the UPDATE, both inside the one transaction.
+    expect(queryRaw.mock.invocationCallOrder[0]).toBeLessThan(executeRaw.mock.invocationCallOrder[0]);
+  });
+
+  it('runs the transaction under READ COMMITTED, so the UPDATE takes a fresh snapshot after the lock wait', async () => {
+    const { prisma, transaction } = makePrisma([dead('evt-1', 'task-1', 5)]);
+
+    await replayDeadLettered(prisma, { id: 'evt-1' }, { force: false });
+
+    expect(transaction.mock.calls[0][1]).toEqual(expect.objectContaining({ isolationLevel: 'ReadCommitted' }));
+  });
+
+  it('does not run the UPDATE or the lock outside a transaction', async () => {
+    const { prisma, transaction } = makePrisma([dead('evt-1', 'task-1', 5)]);
+    const outside = jest.fn();
+    prisma.$executeRaw = outside;
+    prisma.$queryRaw = outside;
+
+    await replayDeadLettered(prisma, { id: 'evt-1' }, { force: false });
+
+    expect(transaction).toHaveBeenCalledTimes(1);
+    expect(outside).not.toHaveBeenCalled();
+  });
+
   it('refuses a row whose later sibling was already sent, and says why', async () => {
     const { prisma } = makePrisma([dead('evt-1', 'task-1', 5)], ['evt-1']);
 
@@ -113,10 +167,11 @@ describe('replayDeadLettered', () => {
     expect(result.refused[0].reason).toMatch(/--force/);
   });
 
-  it('reports a row as refused when the conditional update changes nothing and no later row is visible (raced)', async () => {
-    // findMany saw the row dead-lettered; by the time of the UPDATE a later
-    // row was sent (or someone else re-queued it), so the statement matched
-    // nothing. Reading the later row again finds none here.
+  it('says what a count of 0 can mean when no later sent row is visible: no longer dead-lettered, or the later row was purged', async () => {
+    // findMany saw the row dead-lettered. By the time of the UPDATE it was
+    // re-queued or deleted by someone else, or the later row that blocked it
+    // was purged by retention, so the statement matched nothing and the
+    // follow-up read finds no later sent row either.
     const { prisma, executeRaw, findFirst } = makePrisma([dead('evt-1', 'task-1', 5)]);
     executeRaw.mockResolvedValueOnce(0);
 
@@ -125,9 +180,22 @@ describe('replayDeadLettered', () => {
     expect(result.replayed).toBe(0);
     expect(result.refused).toHaveLength(1);
     expect(result.refused[0].id).toBe('evt-1');
-    expect(result.refused[0].reason).toMatch(/raced/i);
+    expect(result.refused[0].reason).toMatch(/no longer dead-lettered/i);
+    expect(result.refused[0].reason).toMatch(/purged/i);
     expect(result.refused[0].reason).toMatch(/nothing was changed/i);
+    expect(result.refused[0].reason).not.toMatch(/raced|same moment/i);
     expect(findFirst).toHaveBeenCalledTimes(1);
+  });
+
+  it('blames the later row when it committed while the lock read was waiting', async () => {
+    // The lock read waited for an in-flight relay to commit its later row; the
+    // UPDATE then saw it, matched nothing, and the follow-up read finds it.
+    const { prisma } = makePrisma([dead('evt-1', 'task-1', 5)], ['evt-1']);
+
+    const result = await replayDeadLettered(prisma, { id: 'evt-1' }, { force: false });
+
+    expect(result.refused[0].reason).toContain('later-of-evt-1');
+    expect(result.refused[0].reason).toMatch(/already sent/i);
   });
 
   it('with --all, replays the safe rows and refuses only the unsafe ones', async () => {
@@ -207,7 +275,11 @@ describe('runReplay exit code', () => {
     const findMany = jest.fn().mockResolvedValue([{ id: 'evt-1', aggregateId: 'task-1', channel: 'KAFKA', seq: 5n }]);
     const findFirst = jest.fn().mockResolvedValue({ id: 'evt-9' });
     const executeRaw = jest.fn().mockResolvedValue(0);
-    const prisma = { outboxEvent: { findMany, findFirst, updateMany: jest.fn() }, $executeRaw: executeRaw } as any;
+    const tx = { $queryRaw: jest.fn().mockResolvedValue([]), $executeRaw: executeRaw };
+    const prisma = {
+      outboxEvent: { findMany, findFirst, updateMany: jest.fn() },
+      $transaction: jest.fn(async (fn: any) => fn(tx)),
+    } as any;
     const io = out();
 
     const code = await runReplay(prisma, { id: 'evt-1', force: false }, io);
@@ -220,7 +292,11 @@ describe('runReplay exit code', () => {
   it('exits 0 when every row was re-queued', async () => {
     const findMany = jest.fn().mockResolvedValue([{ id: 'evt-1', aggregateId: 'task-1', channel: 'KAFKA', seq: 5n }]);
     const executeRaw = jest.fn().mockResolvedValue(1);
-    const prisma = { outboxEvent: { findMany, findFirst: jest.fn(), updateMany: jest.fn() }, $executeRaw: executeRaw } as any;
+    const tx = { $queryRaw: jest.fn().mockResolvedValue([]), $executeRaw: executeRaw };
+    const prisma = {
+      outboxEvent: { findMany, findFirst: jest.fn(), updateMany: jest.fn() },
+      $transaction: jest.fn(async (fn: any) => fn(tx)),
+    } as any;
     const io = out();
 
     const code = await runReplay(prisma, { id: 'evt-1', force: false }, io);

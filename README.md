@@ -255,9 +255,12 @@ npm run test:e2e
 - **Ordering guard.** Once a row is dead-lettered, later events of the same task are published. Replaying the
   dead row would deliver it after them, and consumers are idempotent but not order-safe (the search index
   would re-index a deleted task). So replay **refuses** a row when a later row for the same task and channel
-  was already sent, prints why, and exits 1. The check and the re-queue are one conditional SQL statement,
-  so a later row sent while the command runs cannot slip past it; if that happens the row is reported as
-  refused (raced) and stays dead-lettered. `--all` replays the safe rows and lists the refused ones. Add
+  was already sent, prints why, and exits 1. The relay holds a row lock while it publishes and marks the row
+  sent only at commit, so a plain "was a later row sent?" query cannot see a later row that is in flight.
+  The check therefore runs in one READ COMMITTED transaction: it first locks the task's later rows
+  (`FOR UPDATE`, no `SKIP LOCKED`), which waits for an in-flight relay to commit, and then runs the
+  conditional `UPDATE` as a new statement with a fresh snapshot. A row that is not re-queued stays
+  dead-lettered and is reported as refused. `--all` replays the safe rows and lists the refused ones. Add
   `--force` to replay a refused row anyway. BULLMQ rows skip the check: order does not matter there, because
   jobs are deduplicated by their job id.
 

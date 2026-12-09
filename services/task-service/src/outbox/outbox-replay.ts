@@ -1,6 +1,6 @@
-import { PrismaClient } from '@prisma/client';
+import { Prisma, PrismaClient } from '@prisma/client';
 
-type ReplayDb = Pick<PrismaClient, 'outboxEvent' | '$executeRaw'>;
+type ReplayDb = Pick<PrismaClient, 'outboxEvent' | '$transaction'>;
 
 export const REPLAY_HELP = `Put dead-lettered outbox rows back in the queue.
 
@@ -21,10 +21,11 @@ dead-lettered, so a replayed row would reach consumers after them, out of
 order. Consumers are idempotent but not order-safe (the search index would
 re-index a task that was already deleted). By default a KAFKA row is therefore
 REFUSED when a later row for the same task and channel has already been sent,
-and the reason is printed. The check and the re-queue are one SQL statement,
-so a later row sent while the command runs cannot slip past it; if that
-happens the row is reported as refused (raced) and left dead-lettered.
---all replays the safe rows and lists the refused ones. Pass --force to
+and the reason is printed. The check runs in a transaction: it first locks the
+later rows of the task, which waits for a relay that is publishing one of them
+right now (in flight) to commit, and then re-queues the row only if no later
+row was sent. A row that is not re-queued stays dead-lettered and is reported
+as refused. --all replays the safe rows and lists the refused ones. Pass --force to
 replay a refused row anyway, when you have checked that its consumers can
 take it out of order. BULLMQ rows skip the check: order does not matter
 there, because jobs are deduplicated by their job id. The exit code is 1 when
@@ -69,30 +70,67 @@ export function parseReplayArgs(argv: string[]): ReplayArgs {
   throw new Error('Usage: outbox-replay <row id> | --all [--force]. Use --help for details.');
 }
 
+/** Longest the replay waits for an in-flight relay publish to commit. */
+const REPLAY_TX_TIMEOUT_MS = 60_000;
+
 /**
  * Re-queues one dead-lettered row, unless a later row of the same task and
- * channel has been sent. The check and the update are one statement, so the
- * answer cannot go stale between them: a relay publishing a later row of the
- * task at that moment either commits first (this updates nothing) or after
- * (the row was legitimately re-queued first). Returns the number of rows
- * changed: 0 means refused, raced, or no longer dead-lettered.
+ * channel has been sent.
+ *
+ * Why two statements in one transaction. The relay holds a row lock while it
+ * publishes and sets sentAt only when its transaction commits. A plain
+ * NOT EXISTS (sentAt IS NOT NULL) therefore cannot see a later row that is
+ * being published right now, and the dead row would be re-queued and delivered
+ * after it. So the transaction first reads the task's later rows FOR UPDATE
+ * (without SKIP LOCKED): that waits for an in-flight relay to commit or roll
+ * back. The conditional UPDATE then runs as a new statement under READ
+ * COMMITTED, with a fresh snapshot that sees what the relay committed. Under
+ * REPEATABLE READ the snapshot would be taken before the wait, so the
+ * isolation level is set explicitly.
+ *
+ * The lock read also queues the relays for these rows (they skip locked rows),
+ * which is harmless: the transaction is short. Not run against a live
+ * database here.
+ *
+ * Returns the number of rows changed. 0 means the row was not re-queued: a
+ * later row was sent (including one that committed during the wait), or the
+ * row is no longer dead-lettered, or the later row that blocked it has been
+ * purged since.
  *
  * It resets the same columns as the unconditional path: failedAt, attempts and
  * nextAttemptAt (null means due now).
  */
-async function requeueUnlessLaterSent(prisma: ReplayDb, id: string): Promise<number> {
-  return prisma.$executeRaw`
-    UPDATE "outbox_events" AS o
-    SET "failedAt" = NULL, "attempts" = 0, "nextAttemptAt" = NULL
-    WHERE o."id" = ${id}
-      AND o."failedAt" IS NOT NULL
-      AND NOT EXISTS (
-        SELECT 1 FROM "outbox_events" l
-        WHERE l."aggregateId" = o."aggregateId"
-          AND l."channel" = o."channel"
-          AND l."seq" > o."seq"
-          AND l."sentAt" IS NOT NULL
-      )`;
+async function requeueUnlessLaterSent(
+  prisma: ReplayDb,
+  row: { id: string; aggregateId: string; channel: string; seq: bigint },
+): Promise<number> {
+  return prisma.$transaction(
+    async (tx) => {
+      await tx.$queryRaw`
+        SELECT 1 FROM "outbox_events"
+        WHERE "aggregateId" = ${row.aggregateId}
+          AND "channel" = ${row.channel}::"OutboxChannel"
+          AND "seq" > ${row.seq}
+        FOR UPDATE`;
+      return tx.$executeRaw`
+        UPDATE "outbox_events" AS o
+        SET "failedAt" = NULL, "attempts" = 0, "nextAttemptAt" = NULL
+        WHERE o."id" = ${row.id}
+          AND o."failedAt" IS NOT NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM "outbox_events" l
+            WHERE l."aggregateId" = o."aggregateId"
+              AND l."channel" = o."channel"
+              AND l."seq" > o."seq"
+              AND l."sentAt" IS NOT NULL
+          )`;
+    },
+    {
+      isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
+      maxWait: 5000,
+      timeout: REPLAY_TX_TIMEOUT_MS,
+    },
+  );
 }
 
 async function explainRefusal(
@@ -112,8 +150,9 @@ async function explainRefusal(
   const reason = later
     ? `a later ${row.channel} event of task ${row.aggregateId} (row ${later.id}) was already sent, ` +
       'so replaying this one would deliver it out of order. Re-run with --force to replay it anyway.'
-    : 'it was not re-queued: it is no longer dead-lettered, or a later event of the task was sent at the ' +
-      'same moment (raced). Nothing was changed; check the row and re-run if it is still dead-lettered.';
+    : 'it was not re-queued: it is no longer dead-lettered (already re-queued or deleted by someone else), ' +
+      'or the later event that blocked it has since been purged by retention. Nothing was changed; check ' +
+      'the row and re-run if it is still dead-lettered.';
   return { id: row.id, aggregateId: row.aggregateId, channel: row.channel, reason };
 }
 
@@ -142,7 +181,7 @@ export async function replayDeadLettered(
       unconditional.push(row.id);
       continue;
     }
-    const changed = await requeueUnlessLaterSent(prisma, row.id);
+    const changed = await requeueUnlessLaterSent(prisma, row);
     if (changed > 0) {
       replayed += changed;
     } else {
