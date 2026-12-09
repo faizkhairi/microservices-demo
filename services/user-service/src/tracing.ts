@@ -322,37 +322,40 @@ function redactValue(value: unknown): unknown {
   return value;
 }
 
-// Headers whose whole value is a credential, whatever it looks like.
-const SENSITIVE_HEADERS = new Set([
-  'authorization',
-  'proxy-authorization',
-  'cookie',
-  'set-cookie',
-  'x-api-key',
-  'x-auth-token',
+// Header attributes are redacted by an allowlist, not by credential names: a
+// header that is not listed here has its whole value replaced, whatever it is
+// called (`x-auth-token`, `x-csrftoken`, `set-cookie`, a custom one). These are
+// the headers that carry no credential.
+const SAFE_HEADERS = new Set([
+  'content-type',
+  'content-length',
+  'accept',
+  'accept-encoding',
+  'user-agent',
+  'host',
+  'x-request-id',
+  'traceparent',
+  'tracestate',
+  'content-encoding',
+  'cache-control',
+  'retry-after',
 ]);
 
-// A fixed set cannot list every custom header, so a name pattern backs it up:
-// any header whose name ends in `token`, `key`, `secret`, `auth`, `password` or
-// `passwd`, with or without a dash before it (`x-csrf-token`, `x-csrftoken`,
-// `x-amz-security-token`, `idempotency-key`, `apikey`), and any name that
-// contains `authorization` (`x-forwarded-authorization`). It errs towards
-// redacting (`x-turkey` goes too); `www-authenticate` and `x-keepalive` do not
-// end in one of the words and are not matched.
-const SENSITIVE_HEADER_NAME = /(token|key|secret|auth|password|passwd)$|authorization/;
-
-const HEADER_ATTRIBUTE = /^http\.(request|response)\.header\.(.+)$/;
+// Attributes that hold one header or metadata entry per key: http headers, the
+// messaging headers and the gRPC metadata.
+const HEADER_ATTRIBUTE =
+  /^(?:http\.(?:request|response)\.header|messaging\.header|rpc\.grpc\.(?:request|response)\.metadata)\.(.+)$/;
 
 /**
- * True for `http.request.header.<name>` and `http.response.header.<name>` when
- * the header is sensitive. Older semantic conventions write the name with
- * underscores (`x_api_key`), newer ones keep the dashes, so both match.
+ * Returns whether `key` is a header attribute (`http.request.header.<name>` and
+ * the like) whose header is not on the allowlist. Older semantic conventions
+ * write the name with underscores (`x_api_key`), newer ones keep the dashes, so
+ * both are compared in dash form and lower case.
  */
-function isSensitiveHeaderAttribute(key: string): boolean {
+function isRedactedHeaderAttribute(key: string): boolean {
   const match = HEADER_ATTRIBUTE.exec(key);
   if (!match) return false;
-  const name = match[2].toLowerCase().replace(/_/g, '-');
-  return SENSITIVE_HEADERS.has(name) || SENSITIVE_HEADER_NAME.test(name);
+  return !SAFE_HEADERS.has(match[1].toLowerCase().replace(/_/g, '-'));
 }
 
 // Header attribute values are strings or arrays of strings (one per header line).
@@ -431,7 +434,7 @@ function redactAttributeValue(key: string, value: unknown): unknown {
 function redactAttributes(attributes: Record<string, unknown> | undefined): void {
   if (!attributes) return;
   for (const key of Object.keys(attributes)) {
-    attributes[key] = isSensitiveHeaderAttribute(key)
+    attributes[key] = isRedactedHeaderAttribute(key)
       ? redactWholeValue(attributes[key])
       : redactAttributeValue(key, attributes[key]);
   }

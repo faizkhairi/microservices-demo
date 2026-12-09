@@ -714,105 +714,107 @@ describe('redactSpan URL attributes', () => {
   });
 });
 
+// Header attributes are redacted by an allowlist: a header whose name is not on
+// it has its whole value replaced, whatever it is called.
 describe('redactSpan header attributes', () => {
-  const SENSITIVE = [
+  const SAFE = [
+    'content-type',
+    'content-length',
+    'accept',
+    'accept-encoding',
+    'user-agent',
+    'host',
+    'x-request-id',
+    'traceparent',
+    'tracestate',
+    'content-encoding',
+    'cache-control',
+    'retry-after',
+  ];
+
+  const redactHeaders = (attributes: Record<string, unknown>) => {
+    const span = { name: 'GET /x', attributes: { ...attributes } };
+    redactSpan(span as never);
+    return span.attributes;
+  };
+
+  it.each([
     'authorization',
     'proxy-authorization',
     'cookie',
     'set-cookie',
     'x-api-key',
     'x-auth-token',
-  ];
-
-  it.each(SENSITIVE)('replaces the whole value of the %s header', (name) => {
-    const span = {
-      name: 'GET /x',
-      attributes: {
-        [`http.request.header.${name}`]: 'plain value with no secret shape',
-        [`http.response.header.${name}`]: 'another plain value',
-        'http.request.header.content-type': 'application/json',
-      },
-    };
-
-    redactSpan(span as never);
-
-    expect(span.attributes[`http.request.header.${name}`]).toBe('REDACTED');
-    expect(span.attributes[`http.response.header.${name}`]).toBe('REDACTED');
-    expect(span.attributes['http.request.header.content-type']).toBe('application/json');
-  });
-
-  it.each([
     'x-csrf-token',
-    'x-xsrf-token',
     'x-amz-security-token',
     'x-forwarded-authorization',
-    'x-forwarded-authorization-2',
-    'x-service-secret',
-    'x-vendor-key',
-    'idempotency-key',
-    'x-custom-auth',
-    'x_csrf_token',
-    'x-csrftoken',
-    'x-xsrftoken',
-    'apikey',
-    'x-apikey',
-    'x_apikey',
-    'x-session-passwd',
-    'token',
-    'secret',
-  ])('redacts %s by its name pattern', (name) => {
-    const span = {
-      name: 'n',
-      attributes: { [`http.request.header.${name}`]: 'plain value' },
-    };
+    'x-custom-thing',
+    'www-authenticate',
+    'etag',
+    'x-keepalive',
+    'referer',
+    'location',
+  ])('replaces the whole value of the %s header, listed or not', (name) => {
+    const out = redactHeaders({
+      [`http.request.header.${name}`]: 'plain value with no secret shape',
+      [`http.response.header.${name}`]: 'another plain value',
+    });
 
-    redactSpan(span as never);
-
-    expect(span.attributes[`http.request.header.${name}`]).toBe('REDACTED');
+    expect(out[`http.request.header.${name}`]).toBe('REDACTED');
+    expect(out[`http.response.header.${name}`]).toBe('REDACTED');
   });
 
-  it.each(['x-request-id', 'content-length', 'user-agent', 'x-keepalive', 'www-authenticate', 'accept'])(
-    'keeps the %s header',
-    (name) => {
-      const span = { name: 'n', attributes: { [`http.request.header.${name}`]: 'plain value' } };
+  it.each(SAFE)('keeps the value of the %s header', (name) => {
+    const out = redactHeaders({
+      [`http.request.header.${name}`]: 'plain value',
+      [`http.response.header.${name}`]: 'another value',
+    });
 
-      redactSpan(span as never);
+    expect(out[`http.request.header.${name}`]).toBe('plain value');
+    expect(out[`http.response.header.${name}`]).toBe('another value');
+  });
 
-      expect(span.attributes[`http.request.header.${name}`]).toBe('plain value');
-    },
-  );
+  it('still runs the free-text rules on the headers it keeps', () => {
+    const out = redactHeaders({ 'http.request.header.user-agent': 'agent token=abc123' });
+    expect(out['http.request.header.user-agent']).toBe('agent token=REDACTED');
+  });
 
   it('replaces array values element by element', () => {
-    const span = {
-      name: 'GET /x',
-      attributes: {
-        'http.response.header.set-cookie': ['sid=abc; Path=/', 'theme=dark'],
-        'http.request.header.accept': ['text/html', 'application/json'],
-      },
-    };
+    const out = redactHeaders({
+      'http.response.header.set-cookie': ['sid=abc; Path=/', 'theme=dark'],
+      'http.request.header.accept': ['text/html', 'application/json'],
+    });
 
-    redactSpan(span as never);
-
-    expect(span.attributes['http.response.header.set-cookie']).toEqual(['REDACTED', 'REDACTED']);
-    expect(span.attributes['http.request.header.accept']).toEqual([
-      'text/html',
-      'application/json',
-    ]);
+    expect(out['http.response.header.set-cookie']).toEqual(['REDACTED', 'REDACTED']);
+    expect(out['http.request.header.accept']).toEqual(['text/html', 'application/json']);
   });
 
   it('matches the underscore spelling and any letter case', () => {
-    const span = {
-      name: 'GET /x',
-      attributes: {
-        'http.request.header.x_api_key': 'k1',
-        'http.request.header.X-Auth-Token': 'k2',
-        'http.request.header.proxy_authorization': 'k3',
-      },
-    };
+    const out = redactHeaders({
+      'http.request.header.x_api_key': 'k1',
+      'http.request.header.X-Auth-Token': 'k2',
+      'http.request.header.proxy_authorization': 'k3',
+      'http.request.header.Content_Type': 'application/json',
+      'http.request.header.USER-AGENT': 'agent',
+    });
 
-    redactSpan(span as never);
+    expect(Object.values(out)).toEqual(['REDACTED', 'REDACTED', 'REDACTED', 'application/json', 'agent']);
+  });
 
-    expect(Object.values(span.attributes)).toEqual(['REDACTED', 'REDACTED', 'REDACTED']);
+  it('covers messaging and gRPC metadata attributes the same way', () => {
+    const out = redactHeaders({
+      'messaging.header.authorization': 'k1',
+      'messaging.header.x-request-id': 'r1',
+      'rpc.grpc.request.metadata.authorization': 'k2',
+      'rpc.grpc.response.metadata.content-type': 'application/grpc',
+    });
+
+    expect(out).toEqual({
+      'messaging.header.authorization': 'REDACTED',
+      'messaging.header.x-request-id': 'r1',
+      'rpc.grpc.request.metadata.authorization': 'REDACTED',
+      'rpc.grpc.response.metadata.content-type': 'application/grpc',
+    });
   });
 
   it('scrubs header attributes on events and links too', () => {
