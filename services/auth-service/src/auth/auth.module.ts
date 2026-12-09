@@ -4,13 +4,16 @@ import { PassportModule } from '@nestjs/passport';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
 import { JwtStrategy } from './strategies/jwt.strategy';
+import { getJwtSecret } from './jwt-secret';
 
 @Module({
   imports: [
     PassportModule,
     JwtModule.register({
-      secret: process.env.JWT_SECRET || 'your-secret-key',
+      secret: getJwtSecret(),
+      verifyOptions: { algorithms: ['HS256'] },
       signOptions: {
+        algorithm: 'HS256',
         expiresIn: process.env.JWT_EXPIRES_IN || '15m',
       },
     }),

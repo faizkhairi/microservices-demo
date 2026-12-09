@@ -8,7 +8,8 @@ import {
 import { JwtService } from '@nestjs/jwt';
 import { Logger } from '@nestjs/common';
 import { Server, Socket } from 'socket.io';
-import { JwtPayload } from '../auth/jwt.strategy';
+import { JwtPayload, USER_TOKEN_ISSUER } from '../auth/jwt.strategy';
+import { getJwtSecret } from '../auth/jwt-secret';
 
 export interface NotificationPayload {
   id: string;
@@ -82,14 +83,25 @@ export class NotificationsGateway
 
     try {
       const payload = this.jwtService.verify<JwtPayload>(token, {
-        secret: process.env.JWT_SECRET || 'your-secret-key',
+        secret: getJwtSecret(),
+        algorithms: ['HS256'],
+        issuer: USER_TOKEN_ISSUER,
       });
+      // Only user access tokens (no typ claim) may open a socket.
+      if (payload.typ !== undefined) {
+        return null;
+      }
       return payload.sub;
     } catch {
       return null;
     }
   }
 
+  /**
+   * The token comes from `handshake.auth.token` or the `Authorization`
+   * header only. It is deliberately not read from the query string: URLs end
+   * up in proxy and access logs, browser history and Referer headers.
+   */
   private extractToken(client: Socket): string | null {
     const authToken = client.handshake.auth?.token;
 
@@ -101,12 +113,6 @@ export class NotificationsGateway
 
     if (typeof authorization === 'string' && authorization.length > 0) {
       return authorization.replace(/^Bearer\s+/i, '');
-    }
-
-    const queryToken = client.handshake.query?.token;
-
-    if (typeof queryToken === 'string' && queryToken.length > 0) {
-      return queryToken;
     }
 
     return null;

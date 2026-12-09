@@ -11,11 +11,11 @@ services:
     environment:
       POSTGRES_DB: auth_db
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env, see .env.example}
     volumes:
       - auth-db-data:/var/lib/postgresql/data
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres"]
       interval: 10s
@@ -28,11 +28,11 @@ services:
     environment:
       POSTGRES_DB: user_db
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env, see .env.example}
     volumes:
       - user-db-data:/var/lib/postgresql/data
     ports:
-      - "5433:5432"
+      - "127.0.0.1:5433:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres"]
       interval: 10s
@@ -45,11 +45,11 @@ services:
     environment:
       POSTGRES_DB: task_db
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env, see .env.example}
     volumes:
       - task-db-data:/var/lib/postgresql/data
     ports:
-      - "5434:5432"
+      - "127.0.0.1:5434:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres"]
       interval: 10s
@@ -62,11 +62,11 @@ services:
     environment:
       POSTGRES_DB: notification_db
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env, see .env.example}
     volumes:
       - notification-db-data:/var/lib/postgresql/data
     ports:
-      - "5435:5432"
+      - "127.0.0.1:5435:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres"]
       interval: 10s
@@ -84,7 +84,7 @@ services:
       ZOOKEEPER_CLIENT_PORT: 2181
       ZOOKEEPER_TICK_TIME: 2000
     ports:
-      - "2181:2181"
+      - "127.0.0.1:2181:2181"
     healthcheck:
       test: ["CMD-SHELL", "echo srvr | nc -w 2 localhost 2181 | grep -q Mode"]
       interval: 10s
@@ -99,7 +99,7 @@ services:
       zookeeper:
         condition: service_healthy
     ports:
-      - "9092:9092"
+      - "127.0.0.1:9092:9092"
     environment:
       KAFKA_BROKER_ID: 1
       KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
@@ -126,7 +126,7 @@ services:
       - xpack.security.enabled=false
       - "ES_JAVA_OPTS=-Xms512m -Xmx512m"
     ports:
-      - "9200:9200"
+      - "127.0.0.1:9200:9200"
     volumes:
       - elasticsearch-data:/usr/share/elasticsearch/data
     healthcheck:
@@ -143,7 +143,7 @@ services:
     image: redis:7-alpine
     container_name: redis
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
@@ -158,8 +158,8 @@ services:
     image: axllent/mailpit:latest
     container_name: mailpit
     ports:
-      - "1025:1025"  # SMTP
-      - "8025:8025"  # Web UI
+      - "127.0.0.1:1025:1025"  # SMTP
+      - "127.0.0.1:8025:8025"  # Web UI
     environment:
       MP_MAX_MESSAGES: 5000
       MP_SMTP_AUTH_ACCEPT_ANY: 1
@@ -174,6 +174,7 @@ services:
       context: ./services/api-gateway
       dockerfile: Dockerfile
     container_name: api-gateway
+    stop_grace_period: 20s
     environment:
       OTEL_SERVICE_NAME: api-gateway
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
@@ -182,11 +183,10 @@ services:
       USER_SERVICE_URL: http://user-service:4002
       TASK_SERVICE_URL: http://task-service:4003
       NOTIFICATION_SERVICE_URL: http://notification-service:4004
-      SEARCH_SERVICE_URL: http://search-service:4005
       CORS_ORIGIN: http://localhost:3000
       METRICS_TOKEN: ${METRICS_TOKEN:-}
     ports:
-      - "4000:4000"
+      - "127.0.0.1:4000:4000"
     depends_on:
       - auth-service
       - user-service
@@ -199,16 +199,17 @@ services:
       context: ./services/auth-service
       dockerfile: Dockerfile
     container_name: auth-service
+    stop_grace_period: 20s
     environment:
       OTEL_SERVICE_NAME: auth-service
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
       AUTH_SERVICE_PORT: 4001
-      DATABASE_URL: postgresql://postgres:postgres@auth-db:5432/auth_db
-      JWT_SECRET: ${JWT_SECRET:-your-super-secret-jwt-key-change-in-production-min-32-chars}
+      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env, see .env.example}@auth-db:5432/auth_db
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env, see .env.example}
       JWT_EXPIRES_IN: 15m
       REFRESH_TOKEN_EXPIRES_IN: 7d
     ports:
-      - "4001:4001"
+      - "127.0.0.1:4001:4001"
     depends_on:
       auth-db:
         condition: service_healthy
@@ -218,16 +219,17 @@ services:
       context: ./services/user-service
       dockerfile: Dockerfile
     container_name: user-service
+    stop_grace_period: 20s
     environment:
       OTEL_SERVICE_NAME: user-service
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
       USER_SERVICE_PORT: 4002
-      DATABASE_URL: postgresql://postgres:postgres@user-db:5432/user_db
-      JWT_SECRET: ${JWT_SECRET:-your-super-secret-jwt-key-change-in-production-min-32-chars}
+      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env, see .env.example}@user-db:5432/user_db
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env, see .env.example}
       REDIS_HOST: redis
       REDIS_PORT: 6379
     ports:
-      - "4002:4002"
+      - "127.0.0.1:4002:4002"
     depends_on:
       user-db:
         condition: service_healthy
@@ -239,17 +241,18 @@ services:
       context: ./services/task-service
       dockerfile: Dockerfile
     container_name: task-service
+    stop_grace_period: 20s
     environment:
       OTEL_SERVICE_NAME: task-service
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
       TASK_SERVICE_PORT: 4003
-      DATABASE_URL: postgresql://postgres:postgres@task-db:5432/task_db
-      JWT_SECRET: ${JWT_SECRET:-your-super-secret-jwt-key-change-in-production-min-32-chars}
+      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env, see .env.example}@task-db:5432/task_db
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env, see .env.example}
       REDIS_HOST: redis
       REDIS_PORT: 6379
       KAFKA_BROKERS: kafka:29092
     ports:
-      - "4003:4003"
+      - "127.0.0.1:4003:4003"
     depends_on:
       task-db:
         condition: service_healthy
@@ -263,18 +266,20 @@ services:
       context: ./services/notification-service
       dockerfile: Dockerfile
     container_name: notification-service
+    stop_grace_period: 20s
     environment:
       OTEL_SERVICE_NAME: notification-service
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
       NOTIFICATION_SERVICE_PORT: 4004
-      DATABASE_URL: postgresql://postgres:postgres@notification-db:5432/notification_db
-      JWT_SECRET: ${JWT_SECRET:-your-super-secret-jwt-key-change-in-production-min-32-chars}
+      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env, see .env.example}@notification-db:5432/notification_db
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env, see .env.example}
+      SERVICE_JWT_SECRET: ${SERVICE_JWT_SECRET:?set SERVICE_JWT_SECRET in .env, see .env.example}
       SMTP_HOST: mailpit
       SMTP_PORT: 1025
       SMTP_FROM: noreply@microservices-demo.local
       KAFKA_BROKERS: kafka:29092
     ports:
-      - "4004:4004"
+      - "127.0.0.1:4004:4004"
     depends_on:
       notification-db:
         condition: service_healthy
@@ -288,6 +293,7 @@ services:
       context: ./services/search-service
       dockerfile: Dockerfile
     container_name: search-service
+    stop_grace_period: 20s
     environment:
       OTEL_SERVICE_NAME: search-service
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
@@ -295,7 +301,7 @@ services:
       ELASTICSEARCH_NODE: http://elasticsearch:9200
       KAFKA_BROKERS: kafka:29092
     ports:
-      - "4005:4005"
+      - "127.0.0.1:4005:4005"
     depends_on:
       elasticsearch:
         condition: service_healthy
@@ -307,12 +313,14 @@ services:
       context: ./services/queue-worker
       dockerfile: Dockerfile
     container_name: queue-worker
+    stop_grace_period: 20s
     environment:
       OTEL_SERVICE_NAME: queue-worker
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
       REDIS_HOST: redis
       REDIS_PORT: 6379
       NOTIFICATION_SERVICE_URL: http://notification-service:4004
+      SERVICE_JWT_SECRET: ${SERVICE_JWT_SECRET:?set SERVICE_JWT_SECRET in .env, see .env.example}
     depends_on:
       redis:
         condition: service_healthy
@@ -342,7 +350,7 @@ services:
       # Create the file first: compose would otherwise create a directory here.
       # - ./prometheus/metrics_token:/etc/prometheus/metrics_token:ro
     ports:
-      - "9090:9090"
+      - "127.0.0.1:9090:9090"
     command:
       - '--config.file=/etc/prometheus/prometheus.yml'
       - '--storage.tsdb.retention.time=7d'
@@ -351,13 +359,13 @@ services:
     image: grafana/grafana:latest
     container_name: grafana
     environment:
-      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD in .env, see .env.example}
       GF_USERS_ALLOW_SIGN_UP: "false"
     volumes:
       - ./grafana/provisioning:/etc/grafana/provisioning
       - grafana-data:/var/lib/grafana
     ports:
-      - "3001:3000"
+      - "127.0.0.1:3001:3000"
     depends_on:
       - prometheus
 

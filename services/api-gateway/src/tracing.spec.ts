@@ -52,6 +52,7 @@ describe('Trace context through a proxied request', () => {
   let collector: http.Server;
   let downstream: http.Server;
   const exported: OtlpSpan[] = [];
+  const exportedResources: unknown[] = [];
   const downstreamHeaders: http.IncomingHttpHeaders[] = [];
   let fixtureStdout = '';
   let fixtureExitCode: number | null = null;
@@ -73,6 +74,7 @@ describe('Trace context through a proxied request', () => {
         }
         const payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
         for (const rs of payload.resourceSpans ?? []) {
+          exportedResources.push(rs.resource);
           for (const ss of rs.scopeSpans ?? []) exported.push(...ss.spans);
         }
         res.end('{}');
@@ -89,7 +91,13 @@ describe('Trace context through a proxied request', () => {
     await new Promise<void>((resolve, reject) => {
       const child = spawn(
         process.execPath,
-        ['-r', 'ts-node/register', path.join(__dirname, 'tracing.fixture.ts')],
+        [
+          '-r',
+          'ts-node/register',
+          path.join(__dirname, 'tracing.fixture.ts'),
+          // Lands in the resource's process.command_args, which must be scrubbed.
+          `--token=${SECRET}`,
+        ],
         {
           cwd: path.join(__dirname, '..'),
           env: {
@@ -163,6 +171,16 @@ describe('Trace context through a proxied request', () => {
     expect(fixtureExitCode).toBe(143);
   });
 
+  it('scrubs secrets from the command line in the exported resource', () => {
+    const resources = JSON.stringify(exportedResources);
+
+    // Positive check first: the resource was exported and carries the arguments.
+    expect(resources).toContain('process.command_args');
+    expect(resources).toContain('tracing.fixture.ts');
+    expect(resources).toContain('REDACTED');
+    expect(resources).not.toContain(SECRET);
+  });
+
   it('redacts the token query parameter on server and client spans', () => {
     const traceId = String(downstreamHeaders[2].traceparent).split('-')[1];
     const spans = exported.filter((s) => s.traceId === traceId);
@@ -170,8 +188,8 @@ describe('Trace context through a proxied request', () => {
     const client = spans.find((s) => s.kind === KIND_CLIENT);
 
     // Positive checks first: the spans exist and still carry the other params.
-    expect(attr(server!, 'url.query')).toBe('token=REDACTED&keep=1');
-    expect(attr(client!, 'url.full')).toContain('token=REDACTED&keep=1');
+    expect(attr(server!, 'url.query')).toBe('token=REDACTED&keep=REDACTED');
+    expect(attr(client!, 'url.full')).toContain('token=REDACTED&keep=REDACTED');
     // Nothing exported for this trace contains the secret, in any attribute,
     // span name or event. This runs with the full auto-instrumentation set, so
     // it also covers the nestjs-core request span that copies the raw URL.

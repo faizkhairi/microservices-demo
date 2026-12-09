@@ -9,12 +9,15 @@ import { TaskQueueService } from '../queue/task-queue.service';
 import { KafkaProducerService } from '../kafka/kafka-producer.service';
 import { OutboxRelayService } from '../outbox/outbox-relay.service';
 import { JwtStrategy } from '../auth/jwt.strategy';
+import { getJwtSecret } from '../auth/jwt-secret';
 
 @Module({
   imports: [
     PassportModule,
     JwtModule.register({
-      secret: process.env.JWT_SECRET || 'your-secret-key',
+      secret: getJwtSecret(),
+      signOptions: { algorithm: 'HS256' },
+      verifyOptions: { algorithms: ['HS256'] },
     }),
     CacheModule.registerAsync({
       isGlobal: false,

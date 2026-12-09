@@ -99,11 +99,17 @@ describe('Gateway HTTP metrics', () => {
   it('counts a request the client aborts before the response, with a bounded status label', async () => {
     // The handler never answers, so the only way the request ends is the abort.
     request.mockReturnValue(NEVER);
+    request.mockClear();
     const controller = new AbortController();
     const pending = fetch(`${base}/api/tasks/abort-me-path`, { signal: controller.signal }).catch(
       () => undefined,
     );
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    // Abort only once the request has reached the handler, so the route is
+    // matched and labelled; a fixed sleep races with a slow machine.
+    for (let i = 0; i < 200 && request.mock.calls.length === 0; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    expect(request).toHaveBeenCalledTimes(1);
     controller.abort();
     await pending;
 
@@ -122,6 +128,10 @@ describe('Gateway HTTP metrics', () => {
   });
 
   it('counts a completed request once, not again when the socket closes', async () => {
+    // The abort test above leaves an "aborted" series on this same route. Start
+    // from empty metrics so that any aborted series seen below came from this
+    // request alone.
+    register.resetMetrics();
     request.mockReturnValue(of({ status: 201, data: {} }));
     await fetch(`${base}/api/tasks/finish-once-path`);
     await new Promise((resolve) => setTimeout(resolve, 150));
@@ -130,6 +140,6 @@ describe('Gateway HTTP metrics', () => {
     expect(body).toMatch(
       /http_requests_total\{method="GET",route="\/api\/tasks\/\*[a-z]*",status_code="201"\} 1\n/,
     );
-    expect(body).not.toMatch(/status_code="aborted"\} [2-9]/);
+    expect(body).not.toContain('status_code="aborted"');
   });
 });
