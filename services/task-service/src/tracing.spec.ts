@@ -702,6 +702,12 @@ describe('redactSpan header attributes', () => {
     'idempotency-key',
     'x-custom-auth',
     'x_csrf_token',
+    'x-csrftoken',
+    'x-xsrftoken',
+    'apikey',
+    'x-apikey',
+    'x_apikey',
+    'x-session-passwd',
     'token',
     'secret',
   ])('redacts %s by its name pattern', (name) => {
