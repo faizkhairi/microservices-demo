@@ -1002,19 +1002,93 @@ describe('redactSpan header attributes', () => {
     const span = {
       name: 'n',
       attributes: {
-        'app.cookie': 'user=abc',
-        'http.request.cookie': 'x',
-        httpXrequestXheaderXcookie: 'user=abc',
+        'app.etag': 'user=abc',
+        'http.request.etag': 'x',
+        httpXrequestXheaderXetag: 'user=abc',
       },
     };
 
     redactSpan(span as never);
 
     expect(span.attributes).toEqual({
-      'app.cookie': 'user=abc',
-      'http.request.cookie': 'x',
-      httpXrequestXheaderXcookie: 'user=abc',
+      'app.etag': 'user=abc',
+      'http.request.etag': 'x',
+      httpXrequestXheaderXetag: 'user=abc',
     });
+  });
+});
+
+describe('redactSpan attribute keys', () => {
+  const KEYS = [
+    'login.password',
+    'db.query.parameter.token',
+    'user.accessToken',
+    'app.client_secret',
+    'a.b.x-auth-token',
+    'aws.credential',
+    'tls.private_key',
+    'tls.private-key',
+    'svc.apikey',
+    'svc.api_key',
+    'svc.api-key',
+    'svc.passwd',
+    'app.Authorization',
+    'req.cookie',
+    'token',
+    'password',
+  ];
+
+  const spanWith = (key: string, value: unknown) => ({
+    name: 'n',
+    attributes: { [key]: value, keep: 'plain' } as Record<string, unknown>,
+    events: [{ name: 'e', attributes: { [key]: value } as Record<string, unknown> }],
+    links: [{ attributes: { [key]: value } as Record<string, unknown> }],
+  });
+
+  it.each(KEYS)('redacts the whole value under the key %s, on spans, events and links', (key) => {
+    const span = spanWith(key, 'plain words');
+    redactSpan(span as never);
+    expect(span.attributes[key]).toBe('REDACTED');
+    expect(span.events[0].attributes[key]).toBe('REDACTED');
+    expect(span.links[0].attributes[key]).toBe('REDACTED');
+    expect(span.attributes.keep).toBe('plain');
+  });
+
+  it('redacts arrays element by element and values that are not strings', () => {
+    const span = spanWith('login.password', ['a', 'b']);
+    span.attributes['login.token'] = 12345;
+    span.attributes['login.secret'] = true;
+    redactSpan(span as never);
+    expect(span.attributes['login.password']).toEqual(['REDACTED', 'REDACTED']);
+    expect(span.attributes['login.token']).toBe('REDACTED');
+    expect(span.attributes['login.secret']).toBe('REDACTED');
+  });
+
+  it('only looks at the last segment, and at the end of it', () => {
+    const attributes: Record<string, unknown> = {
+      'token.type': 'bearer',
+      'password.policy': 'min 8',
+      'gen_ai.usage.input_tokens': 12,
+      'app.tokens': 'a',
+      'app.secretary': 'bob',
+      'app.passwords': 'x',
+      'cookie.name': 'c',
+    };
+    const span = { name: 'n', attributes: { ...attributes } };
+    redactSpan(span as never);
+    expect(span.attributes).toEqual(attributes);
+  });
+
+  it('applies to resource attributes too', () => {
+    class Res {
+      constructor(private readonly raw: Record<string, unknown>) {}
+      get attributes() {
+        return this.raw;
+      }
+    }
+    const span = { name: 'n', resource: new Res({ 'service.name': 's', 'deploy.token': 'abc123' }) };
+    redactSpan(span as never);
+    expect(span.resource.attributes).toEqual({ 'service.name': 's', 'deploy.token': 'REDACTED' });
   });
 });
 

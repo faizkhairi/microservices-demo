@@ -546,10 +546,33 @@ function redactAttributeValue(key: string, value: unknown): unknown {
   return value;
 }
 
+// An attribute is named after what it holds. When the last dot-segment of its
+// key ends in a credential word (`login.password`, `db.query.parameter.token`,
+// `user.accessToken`, `req.cookie`), the whole value goes, whatever it looks like.
+const CREDENTIAL_KEY_WORDS = [
+  'token',
+  'secret',
+  'password',
+  'passwd',
+  'apikey',
+  'api_key',
+  'api-key',
+  'credential',
+  'private_key',
+  'private-key',
+  'authorization',
+  'cookie',
+];
+
+function isCredentialKey(key: string): boolean {
+  const last = key.slice(key.lastIndexOf('.') + 1).toLowerCase();
+  return CREDENTIAL_KEY_WORDS.some((word) => last.endsWith(word));
+}
+
 function redactAttributes(attributes: Record<string, unknown> | undefined): void {
   if (!attributes) return;
   for (const key of Object.keys(attributes)) {
-    attributes[key] = isRedactedHeaderAttribute(key)
+    attributes[key] = isRedactedHeaderAttribute(key) || isCredentialKey(key)
       ? redactWholeValue(attributes[key])
       : redactAttributeValue(key, attributes[key]);
   }
@@ -616,9 +639,10 @@ function scrubbedResource<T extends ResourceLike>(resource: T): T {
   const original = resource.attributes ?? {};
   const scrubbed: Record<string, unknown> = { ...original };
   let changed = false;
-  for (const key of COMMAND_ATTRIBUTES) {
-    if (!(key in scrubbed)) continue;
-    const next = redactCommandAttribute(scrubbed[key]);
+  for (const key of Object.keys(scrubbed)) {
+    let next = scrubbed[key];
+    if (isCredentialKey(key)) next = redactWholeValue(next);
+    else if (COMMAND_ATTRIBUTES.includes(key)) next = redactCommandAttribute(next);
     if (JSON.stringify(next) !== JSON.stringify(scrubbed[key])) {
       scrubbed[key] = next;
       changed = true;
