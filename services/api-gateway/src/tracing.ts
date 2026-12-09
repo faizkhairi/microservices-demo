@@ -360,6 +360,10 @@ const QUERY_CHAR = /[^\s"'<>\\]/;
 const MAX_PATH_LENGTH = 512;
 const TRAILING_PUNCTUATION = '.,;:!)]}';
 
+// In a route template a `:` before a scheme word makes it a parameter name
+// (`/:proto://:host`), not a scheme, so no scheme may follow a `:` there.
+const TEMPLATE_ABSOLUTE_URL = /(?<![A-Za-z0-9+.:-])[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s"'<>\\]+/g;
+
 function redactUrlToken(token: string): string {
   let end = token.length;
   while (end > 0 && TRAILING_PUNCTUATION.includes(token[end - 1])) end--;
@@ -860,7 +864,7 @@ function redactAttributeString(key: string, input: string): string {
   }
   if (FRAGMENT_ATTRIBUTES.has(key)) return value === '' ? value : REDACTED;
   if (TEMPLATE_ATTRIBUTES.has(key)) {
-    return redactPatterns(marked(value.replace(TEXT_ABSOLUTE_URL, redactAbsoluteUrlToken)));
+    return redactPatterns(marked(value.replace(TEMPLATE_ABSOLUTE_URL, redactAbsoluteUrlToken)));
   }
   if (URL_ATTRIBUTES.has(key) || URL_WITH_QUERY.test(value)) return redactText(marked(redactUrl(value)));
   return redactText(marked(value));

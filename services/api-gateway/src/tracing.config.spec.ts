@@ -1511,6 +1511,13 @@ describe('redactSpan URL attributes', () => {
     expect(redactAttribute(key, '/files/:name?/x')).toBe('/files/:name?/x');
   });
 
+  // A route parameter is not a scheme: `:proto://:host` is a template, not a URL.
+  it.each(['http.route', 'url.template'])('does not read a route parameter as a scheme in %s', (key) => {
+    expect(redactAttribute(key, '/:proto://:host/x?/y')).toBe('/:proto://:host/x?/y');
+    expect(redactAttribute(key, '/r/:scheme://h/x?a=1')).toBe('/r/:scheme://h/x?a=1');
+    expect(redactAttribute(key, '/r/x:https://h/x?a=1')).toBe('/r/x:https://h/x?a=1');
+  });
+
   it('control: still runs the credential rules on a route template', () => {
     expect(redactAttribute('http.route', '/cb?token=abc123')).toBe('/cb?token=REDACTED');
   });
