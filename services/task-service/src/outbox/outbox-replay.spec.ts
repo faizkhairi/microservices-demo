@@ -89,11 +89,21 @@ describe('replayDeadLettered', () => {
    * for the database: it changes nothing (returns 0) for those rows and one
    * row for every other id, which is what the conditional UPDATE does.
    */
-  const makePrisma = (dead: Dead[], sentLater: string[] = [], stillDead: string[] = []) => {
+  const makePrisma = (
+    dead: Dead[],
+    sentLater: string[] = [],
+    stillDead: string[] = dead.map((d) => d.id),
+  ) => {
     const findMany = jest.fn().mockResolvedValue(dead);
     const findFirst = jest.fn(async ({ where }: any) => {
-      // The re-read of the row itself (is it still dead-lettered?), by id.
-      if (typeof where.id === 'string') return stillDead.includes(where.id) ? { id: where.id } : null;
+      // The re-read of the row itself (is it still dead-lettered?), by id. It
+      // answers only when the query carries failedAt { not: null }, as the
+      // database would: a query without that filter finds a row that is not
+      // dead-lettered too, so it answers for every row that exists.
+      if (typeof where.id === 'string') {
+        const filtersDead = where.failedAt?.not === null;
+        return filtersDead ? (stillDead.includes(where.id) ? { id: where.id } : null) : { id: where.id };
+      }
       // The reason lookup asks for a sent row after the dead row, so find the
       // dead row it was asked about by task, channel and sequence.
       const row = dead.find(
@@ -218,7 +228,7 @@ describe('replayDeadLettered', () => {
     // re-queued or deleted by someone else, or the later row that blocked it
     // was purged by retention, so the statement matched nothing and the
     // follow-up read finds no later sent row either.
-    const { prisma, executeRaw, findFirst } = makePrisma([dead('evt-1', 'task-1', 5)]);
+    const { prisma, executeRaw, findFirst } = makePrisma([dead('evt-1', 'task-1', 5)], [], []);
     executeRaw.mockResolvedValueOnce(0);
 
     const result = await replayDeadLettered(prisma, { id: 'evt-1' }, opts({ force: false }));
@@ -230,8 +240,9 @@ describe('replayDeadLettered', () => {
     expect(result.refused[0].reason).not.toMatch(/purged|still dead-lettered/i);
     expect(result.refused[0].reason).toMatch(/nothing was changed/i);
     expect(result.refused[0].reason).not.toMatch(/raced|same moment/i);
-    // One lookup for the reason (a later sent row); the earlier-dead lookup is separate.
-    expect(findFirst.mock.calls.filter((c) => c[0].where.seq?.gt !== undefined)).toHaveLength(1);
+    // The row's own state is read first; a row that is gone needs no later-row lookup.
+    expect(findFirst.mock.calls.filter((c) => typeof c[0].where.id === 'string')).toHaveLength(1);
+    expect(findFirst.mock.calls.filter((c) => c[0].where.seq?.gt !== undefined)).toHaveLength(0);
   });
 
   it('refuses the row and blames the later row when that row commits during the lock wait', async () => {
@@ -555,7 +566,7 @@ describe('replayDeadLettered', () => {
       // no later sent row exists. That is not an ordering problem, so B (same
       // task) is replayed rather than skipped with an out-of-order reason.
       const same = [dead('evt-A', 'task-1', 1), dead('evt-B', 'task-1', 2)];
-      const { prisma, executeRaw } = makePrisma(same);
+      const { prisma, executeRaw } = makePrisma(same, [], ['evt-B']);
       executeRaw.mockResolvedValueOnce(0);
 
       const result = await replayDeadLettered(prisma, { all: true }, opts());
@@ -566,7 +577,42 @@ describe('replayDeadLettered', () => {
       expect(result.replayedIds).toEqual(['evt-B']);
     });
 
-    it('blocks later rows when the row is still dead-lettered and its blocker cannot be found (likely purged)', async () => {
+    it('does not call a row out of order when it is no longer dead-lettered, even if a later row was sent', async () => {
+      // A was re-queued by someone else and the relay already sent a later row L
+      // (so the UPDATE matched nothing). Saying A "would be delivered out of
+      // order" is wrong: nothing is replayed. The refusal is the non-blocking
+      // one, so B (same task) is not held back by it.
+      const same = [dead('evt-A', 'task-1', 1), dead('evt-B', 'task-1', 2)];
+      const { prisma, executeRaw } = makePrisma(same, ['evt-A'], ['evt-B']);
+
+      const result = await replayDeadLettered(prisma, { all: true }, opts());
+
+      expect(executeRaw.mock.calls.map((c) => c[1])).toEqual(['evt-A', 'evt-B']);
+      expect(result.refused.map((r) => r.id)).toEqual(['evt-A']);
+      expect(result.refused[0].reason).toMatch(/no longer dead-lettered/i);
+      expect(result.refused[0].reason).not.toMatch(/out of order|already sent/i);
+      expect(result.skipped).toEqual([]);
+    });
+
+    it('asks for the row still dead-lettered with failedAt not null, so a live row is not mistaken for a dead one', async () => {
+      const same = [dead('evt-A', 'task-1', 1), dead('evt-B', 'task-1', 2)];
+      const { prisma, executeRaw, findFirst } = makePrisma(same, [], ['evt-B']);
+      executeRaw.mockResolvedValueOnce(0);
+
+      const result = await replayDeadLettered(prisma, { all: true }, opts());
+
+      const reReads = findFirst.mock.calls.filter((c) => typeof c[0].where.id === 'string');
+      expect(reReads.length).toBeGreaterThan(0);
+      for (const call of reReads) {
+        expect(call[0].where).toEqual({ id: 'evt-A', failedAt: { not: null } });
+      }
+      // The stub answers a re-read without that filter as if the row existed,
+      // so a dropped filter would turn this into a still-dead refusal.
+      expect(result.refused[0].reason).toMatch(/no longer dead-lettered/i);
+      expect(result.skipped).toEqual([]);
+    });
+
+    it('blocks later rows when the row is still dead-lettered and its blocker cannot be found (purged or deleted)', async () => {
       // The UPDATE matched nothing because a later row L was sent, then L was
       // purged before the reason lookup. A is still dead-lettered, so B (same
       // task) must not be replayed ahead of it.
@@ -578,7 +624,8 @@ describe('replayDeadLettered', () => {
 
       expect(result.refused.map((r) => r.id)).toEqual(['evt-A']);
       expect(result.refused[0].reason).toMatch(/still dead-lettered/i);
-      expect(result.refused[0].reason).toMatch(/purged/i);
+      expect(result.refused[0].reason).toMatch(/purged or deleted meanwhile/i);
+      expect(result.refused[0].reason).not.toMatch(/retention/i);
       expect(result.refused[0].reason).toMatch(/check the row/i);
       expect(result.refused[0].reason).toMatch(/--force/);
       expect(result.refused[0].reason).not.toMatch(/no longer dead-lettered/i);

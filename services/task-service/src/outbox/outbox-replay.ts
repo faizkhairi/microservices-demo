@@ -195,10 +195,12 @@ export function parseReplayArgs(argv: string[]): ReplayArgs {
  * The transaction timeout comes from the relay's publish timeout: the lock
  * read can wait as long as the relay holds its lock.
  *
- * Returns the number of rows changed. 0 means the row was not re-queued: a
- * later row was sent (including one that committed during the wait), or the
- * row is no longer dead-lettered, or the later row that blocked it has been
- * purged since.
+ * Returns the number of rows changed. 0 means the row was not re-queued: at
+ * the time of the UPDATE a later row was sent (including one that committed
+ * during the wait), or the row was no longer dead-lettered. The follow-up
+ * reads in explainRefusal run after the UPDATE, so they can also find that the
+ * later row was purged or deleted in between; that gap is the only way a count
+ * of 0 ends with no later sent row and the row still dead-lettered.
  *
  * It resets the same columns as the unconditional path: failedAt, attempts and
  * nextAttemptAt (null means due now).
@@ -242,6 +244,27 @@ async function explainRefusal(
   prisma: ReplayDb,
   row: { id: string; aggregateId: string; channel: string; seq: bigint },
 ): Promise<{ refused: RefusedRow; blocksLater: boolean }> {
+  // Re-read the row first. A row that is no longer dead-lettered (someone else
+  // re-queued, sent or deleted it) is not an ordering problem, whatever has
+  // been sent after it: nothing is replayed, so no later row waits on it. Only
+  // a row that is still dead-lettered can be "out of order" or hold later rows.
+  const stillDead = await prisma.outboxEvent.findFirst({
+    where: { id: row.id, failedAt: { not: null } },
+    select: { id: true },
+  });
+  if (!stillDead) {
+    return {
+      refused: {
+        id: row.id,
+        aggregateId: row.aggregateId,
+        channel: row.channel,
+        reason:
+          'it was not re-queued: it is no longer dead-lettered (already re-queued, sent or deleted by someone ' +
+          'else). Nothing was changed; check the row and re-run if it is still needed.',
+      },
+      blocksLater: false,
+    };
+  }
   const later = await prisma.outboxEvent.findFirst({
     where: {
       aggregateId: row.aggregateId,
@@ -265,39 +288,21 @@ async function explainRefusal(
       blocksLater: true,
     };
   }
-  // No later sent row is visible, yet the UPDATE changed nothing. Either the row
-  // is gone from the dead-letter set (someone else re-queued, sent or deleted
-  // it), or it is still dead-lettered and the later sent row that blocked it was
-  // purged before this lookup. Re-read the row to tell them apart: only the
-  // second is an ordering problem for the task's later rows.
-  const stillDead = await prisma.outboxEvent.findFirst({
-    where: { id: row.id, failedAt: { not: null } },
-    select: { id: true },
-  });
-  if (stillDead) {
-    return {
-      refused: {
-        id: row.id,
-        aggregateId: row.aggregateId,
-        channel: row.channel,
-        reason:
-          'it was not re-queued and is still dead-lettered, but the later event that blocked it can no longer ' +
-          'be found (most likely purged by retention). Check the row and the task\'s consumers, then re-run, or ' +
-          're-run with --force to replay it anyway. Later rows of the task are held back until then.',
-      },
-      blocksLater: true,
-    };
-  }
+  // Still dead-lettered, yet no later sent row is visible although the UPDATE
+  // changed nothing: the later row that blocked it was purged or deleted
+  // between the UPDATE and this read. It is still an ordering problem for the
+  // task's later rows, so they are held back.
   return {
     refused: {
       id: row.id,
       aggregateId: row.aggregateId,
       channel: row.channel,
       reason:
-        'it was not re-queued: it is no longer dead-lettered (already re-queued, sent or deleted by someone ' +
-        'else). Nothing was changed; check the row and re-run if it is still needed.',
+        'it was not re-queued and is still dead-lettered, but the later event that blocked it can no longer ' +
+        'be found (purged or deleted meanwhile). Check the row and the consumers of the task, then re-run, or ' +
+        're-run with --force to replay it anyway. Later rows of the task are held back until then.',
     },
-    blocksLater: false,
+    blocksLater: true,
   };
 }
 
