@@ -84,8 +84,6 @@ describe('secret hygiene', () => {
     'changeme',
     'ChangeMe',
     'change-me',
-    'secret',
-    'SECRET',
     'your-secret-key',
     'Your-Secret-Key',
     'abcdefghij'.repeat(3) + '-Replace-Me',
@@ -135,6 +133,12 @@ describe('secret hygiene', () => {
 
     expect(secret.length).toBeGreaterThanOrEqual(MIN_JWT_SECRET_LENGTH);
     expect(() => getJwtSecret()).toThrow(/one short pattern repeated/);
+  });
+
+  it.each(['secret', 'SECRET'])('still refuses the short word %s as JWT_SECRET', (word) => {
+    process.env.JWT_SECRET = word;
+
+    expect(() => getJwtSecret()).toThrow(/JWT_SECRET/);
   });
 
   it('accepts a generated JWT_SECRET with no placeholder and no padding', () => {

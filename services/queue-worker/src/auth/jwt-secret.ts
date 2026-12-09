@@ -23,13 +23,10 @@ const PLACEHOLDER_FRAGMENTS = [
   'your_secret',
 ];
 
-/** Values that are a placeholder only when they are the whole secret. A value wrapped in <...> is one too. */
-const PLACEHOLDER_VALUES = ['secret'];
-
+/** A value wrapped in <...> is a placeholder too. */
 function isPlaceholder(secret: string): boolean {
   const value = secret.toLowerCase();
   return (
-    PLACEHOLDER_VALUES.includes(value) ||
     (value.startsWith('<') && value.endsWith('>')) ||
     PLACEHOLDER_FRAGMENTS.some((fragment) => value.includes(fragment))
   );
