@@ -3,27 +3,18 @@ import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { TasksService } from './tasks.service';
 import { PrismaService } from '../prisma/prisma.service';
-import { TaskQueueService } from '../queue/task-queue.service';
-import { KafkaProducerService } from '../kafka/kafka-producer.service';
 import { TaskStatus, Priority } from './dto/create-task.dto';
 
 describe('TasksService', () => {
   let service: TasksService;
+  // Reads go through the client, writes go through the transaction client.
   let prisma: {
-    task: {
-      create: jest.Mock;
-      findMany: jest.Mock;
-      count: jest.Mock;
-      findUnique: jest.Mock;
-      update: jest.Mock;
-      delete: jest.Mock;
-    };
+    task: { findMany: jest.Mock; count: jest.Mock; findUnique: jest.Mock };
+    $transaction: jest.Mock;
   };
-  let taskQueue: { publishTaskCreated: jest.Mock; publishTaskCompleted: jest.Mock };
-  let kafkaProducer: {
-    emitTaskCreated: jest.Mock;
-    emitTaskUpdated: jest.Mock;
-    emitTaskDeleted: jest.Mock;
+  let tx: {
+    task: { create: jest.Mock; update: jest.Mock; delete: jest.Mock };
+    outboxEvent: { createMany: jest.Mock };
   };
   let cacheManager: { get: jest.Mock; set: jest.Mock; del: jest.Mock };
 
@@ -31,24 +22,13 @@ describe('TasksService', () => {
   const otherUserId = 'owner-2';
 
   beforeEach(async () => {
+    tx = {
+      task: { create: jest.fn(), update: jest.fn(), delete: jest.fn() },
+      outboxEvent: { createMany: jest.fn().mockResolvedValue({ count: 0 }) },
+    };
     prisma = {
-      task: {
-        create: jest.fn(),
-        findMany: jest.fn(),
-        count: jest.fn(),
-        findUnique: jest.fn(),
-        update: jest.fn(),
-        delete: jest.fn(),
-      },
-    };
-    taskQueue = {
-      publishTaskCreated: jest.fn().mockResolvedValue(undefined),
-      publishTaskCompleted: jest.fn().mockResolvedValue(undefined),
-    };
-    kafkaProducer = {
-      emitTaskCreated: jest.fn().mockResolvedValue(undefined),
-      emitTaskUpdated: jest.fn().mockResolvedValue(undefined),
-      emitTaskDeleted: jest.fn().mockResolvedValue(undefined),
+      task: { findMany: jest.fn(), count: jest.fn(), findUnique: jest.fn() },
+      $transaction: jest.fn((cb: (client: typeof tx) => unknown) => cb(tx)),
     };
     cacheManager = {
       get: jest.fn().mockResolvedValue(undefined),
@@ -60,8 +40,6 @@ describe('TasksService', () => {
       providers: [
         TasksService,
         { provide: PrismaService, useValue: prisma },
-        { provide: TaskQueueService, useValue: taskQueue },
-        { provide: KafkaProducerService, useValue: kafkaProducer },
         { provide: CACHE_MANAGER, useValue: cacheManager },
       ],
     }).compile();
@@ -74,9 +52,9 @@ describe('TasksService', () => {
   });
 
   describe('create', () => {
-    it('creates the task, queues a job, emits a kafka event, and invalidates the cache', async () => {
+    it('writes the task and its outbox events in one transaction, then invalidates the cache', async () => {
       const created = { id: 'task-1', userId: ownerId, title: 'Write tests', status: TaskStatus.PENDING };
-      prisma.task.create.mockResolvedValue(created);
+      tx.task.create.mockResolvedValue(created);
 
       const result = await service.create(ownerId, {
         title: 'Write tests',
@@ -84,16 +62,42 @@ describe('TasksService', () => {
       });
 
       expect(result).toBe(created);
-      expect(prisma.task.create).toHaveBeenCalledWith({
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+      expect(tx.task.create).toHaveBeenCalledWith({
         data: { userId: ownerId, title: 'Write tests', priority: Priority.MEDIUM },
       });
-      expect(taskQueue.publishTaskCreated).toHaveBeenCalledWith(ownerId, 'task-1', 'Write tests');
-      expect(kafkaProducer.emitTaskCreated).toHaveBeenCalledWith({
-        userId: ownerId,
-        taskId: 'task-1',
-        title: 'Write tests',
+      const payload = { userId: ownerId, taskId: 'task-1', title: 'Write tests' };
+      expect(tx.outboxEvent.createMany).toHaveBeenCalledWith({
+        data: [
+          { channel: 'BULLMQ', eventType: 'task.created', aggregateId: 'task-1', payload },
+          { channel: 'KAFKA', eventType: 'task.created', aggregateId: 'task-1', payload },
+        ],
       });
       expect(cacheManager.del).toHaveBeenCalledWith(`tasks:user:${ownerId}`);
+    });
+
+    it('writes nothing outside the transaction client', async () => {
+      tx.task.create.mockResolvedValue({ id: 'task-1', userId: ownerId, title: 't' });
+
+      await service.create(ownerId, { title: 't' } as any);
+
+      // The read client has no write methods, so any write that bypassed the
+      // transaction would have thrown.
+      expect(Object.keys(prisma.task)).not.toContain('create');
+      expect(tx.outboxEvent.createMany).toHaveBeenCalledTimes(1);
+    });
+
+    it('fails and leaves the cache alone when the outbox write fails', async () => {
+      tx.task.create.mockResolvedValue({ id: 'task-1', userId: ownerId, title: 't' });
+      tx.outboxEvent.createMany.mockRejectedValue(new Error('outbox insert failed'));
+
+      await expect(service.create(ownerId, { title: 't' } as any)).rejects.toThrow(
+        'outbox insert failed',
+      );
+
+      // The error escapes the transaction callback, which is what makes the
+      // database roll the task insert back.
+      expect(cacheManager.del).not.toHaveBeenCalled();
     });
   });
 
@@ -181,27 +185,30 @@ describe('TasksService', () => {
   });
 
   describe('update', () => {
-    it('updates the task, invalidates cache, and always emits a kafka update event', async () => {
+    it('writes the update and a Kafka event in one transaction, without a completion job', async () => {
       prisma.task.findUnique.mockResolvedValue({ id: 'task-1', userId: ownerId, status: TaskStatus.PENDING });
       const updated = { id: 'task-1', userId: ownerId, title: 'Renamed', status: TaskStatus.PENDING };
-      prisma.task.update.mockResolvedValue(updated);
+      tx.task.update.mockResolvedValue(updated);
 
       const result = await service.update('task-1', ownerId, { title: 'Renamed' });
 
       expect(result).toBe(updated);
-      expect(taskQueue.publishTaskCompleted).not.toHaveBeenCalled();
-      expect(kafkaProducer.emitTaskUpdated).toHaveBeenCalledWith({
-        userId: ownerId,
-        taskId: 'task-1',
-        title: 'Renamed',
-        status: TaskStatus.PENDING,
+      expect(tx.outboxEvent.createMany).toHaveBeenCalledWith({
+        data: [
+          {
+            channel: 'KAFKA',
+            eventType: 'task.updated',
+            aggregateId: 'task-1',
+            payload: { userId: ownerId, taskId: 'task-1', title: 'Renamed', status: TaskStatus.PENDING },
+          },
+        ],
       });
       expect(cacheManager.del).toHaveBeenCalledWith(`tasks:user:${ownerId}`);
     });
 
-    it('publishes a completion job only on the PENDING -> COMPLETED transition', async () => {
+    it('adds a completion job only on the PENDING -> COMPLETED transition', async () => {
       prisma.task.findUnique.mockResolvedValue({ id: 'task-1', userId: ownerId, status: TaskStatus.PENDING });
-      prisma.task.update.mockResolvedValue({
+      tx.task.update.mockResolvedValue({
         id: 'task-1',
         userId: ownerId,
         title: 'Write tests',
@@ -210,12 +217,17 @@ describe('TasksService', () => {
 
       await service.update('task-1', ownerId, { status: TaskStatus.COMPLETED });
 
-      expect(taskQueue.publishTaskCompleted).toHaveBeenCalledWith(ownerId, 'task-1', 'Write tests');
+      const rows = tx.outboxEvent.createMany.mock.calls[0][0].data;
+      expect(rows.map((r: any) => `${r.channel}:${r.eventType}`)).toEqual([
+        'BULLMQ:task.completed',
+        'KAFKA:task.updated',
+      ]);
+      expect(rows[0].payload).toEqual({ userId: ownerId, taskId: 'task-1', title: 'Write tests' });
     });
 
-    it('does not publish a completion job when the task was already completed', async () => {
+    it('does not add a completion job when the task was already completed', async () => {
       prisma.task.findUnique.mockResolvedValue({ id: 'task-1', userId: ownerId, status: TaskStatus.COMPLETED });
-      prisma.task.update.mockResolvedValue({
+      tx.task.update.mockResolvedValue({
         id: 'task-1',
         userId: ownerId,
         title: 'Write tests',
@@ -224,7 +236,8 @@ describe('TasksService', () => {
 
       await service.update('task-1', ownerId, { title: 'still done' });
 
-      expect(taskQueue.publishTaskCompleted).not.toHaveBeenCalled();
+      const rows = tx.outboxEvent.createMany.mock.calls[0][0].data;
+      expect(rows.map((r: any) => r.eventType)).toEqual(['task.updated']);
     });
 
     it('rejects updating a task owned by someone else', async () => {
@@ -234,20 +247,29 @@ describe('TasksService', () => {
         service.update('task-1', ownerId, { title: 'hijack' }),
       ).rejects.toBeInstanceOf(ForbiddenException);
 
-      expect(prisma.task.update).not.toHaveBeenCalled();
+      expect(prisma.$transaction).not.toHaveBeenCalled();
     });
   });
 
   describe('remove', () => {
-    it('deletes the task, emits a kafka delete event, and invalidates the cache', async () => {
+    it('deletes the task and writes the Kafka delete event in one transaction', async () => {
       prisma.task.findUnique.mockResolvedValue({ id: 'task-1', userId: ownerId });
-      prisma.task.delete.mockResolvedValue({});
+      tx.task.delete.mockResolvedValue({});
 
       const result = await service.remove('task-1', ownerId);
 
       expect(result).toEqual({ message: 'Task deleted successfully' });
-      expect(prisma.task.delete).toHaveBeenCalledWith({ where: { id: 'task-1' } });
-      expect(kafkaProducer.emitTaskDeleted).toHaveBeenCalledWith({ userId: ownerId, taskId: 'task-1' });
+      expect(tx.task.delete).toHaveBeenCalledWith({ where: { id: 'task-1' } });
+      expect(tx.outboxEvent.createMany).toHaveBeenCalledWith({
+        data: [
+          {
+            channel: 'KAFKA',
+            eventType: 'task.deleted',
+            aggregateId: 'task-1',
+            payload: { userId: ownerId, taskId: 'task-1' },
+          },
+        ],
+      });
       expect(cacheManager.del).toHaveBeenCalledWith(`tasks:user:${ownerId}`);
     });
 
@@ -256,7 +278,7 @@ describe('TasksService', () => {
 
       await expect(service.remove('task-1', ownerId)).rejects.toBeInstanceOf(ForbiddenException);
 
-      expect(prisma.task.delete).not.toHaveBeenCalled();
+      expect(prisma.$transaction).not.toHaveBeenCalled();
     });
 
     it('rejects deleting a task that does not exist', async () => {

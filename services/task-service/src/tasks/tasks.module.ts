@@ -7,6 +7,7 @@ import { TasksController } from './tasks.controller';
 import { TasksService } from './tasks.service';
 import { TaskQueueService } from '../queue/task-queue.service';
 import { KafkaProducerService } from '../kafka/kafka-producer.service';
+import { OutboxRelayService } from '../outbox/outbox-relay.service';
 import { JwtStrategy } from '../auth/jwt.strategy';
 
 @Module({
@@ -27,7 +28,13 @@ import { JwtStrategy } from '../auth/jwt.strategy';
     }),
   ],
   controllers: [TasksController],
-  providers: [TasksService, TaskQueueService, KafkaProducerService, JwtStrategy],
+  providers: [
+    TasksService,
+    TaskQueueService,
+    KafkaProducerService,
+    OutboxRelayService,
+    JwtStrategy,
+  ],
   exports: [TasksService],
 })
 export class TasksModule {}

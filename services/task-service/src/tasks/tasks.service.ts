@@ -6,8 +6,11 @@ import {
 } from '@nestjs/common';
 import { Cache, CACHE_MANAGER } from '@nestjs/cache-manager';
 import { PrismaService } from '../prisma/prisma.service';
-import { TaskQueueService } from '../queue/task-queue.service';
-import { KafkaProducerService } from '../kafka/kafka-producer.service';
+import {
+  taskCreatedEvents,
+  taskDeletedEvents,
+  taskUpdatedEvents,
+} from '../outbox/outbox-events';
 import { CreateTaskDto, TaskStatus } from './dto/create-task.dto';
 import { UpdateTaskDto } from './dto/update-task.dto';
 
@@ -15,8 +18,6 @@ import { UpdateTaskDto } from './dto/update-task.dto';
 export class TasksService {
   constructor(
     private prisma: PrismaService,
-    private taskQueue: TaskQueueService,
-    private kafkaProducer: KafkaProducerService,
     @Inject(CACHE_MANAGER) private cacheManager: Cache,
   ) {}
 
@@ -24,18 +25,18 @@ export class TasksService {
    * Create a new task
    */
   async create(userId: string, createTaskDto: CreateTaskDto) {
-    const task = await this.prisma.task.create({
-      data: {
-        userId,
-        ...createTaskDto,
-      },
+    // The task and its outbox events commit together or not at all. The relay
+    // publishes the events afterwards (see OutboxRelayService).
+    const task = await this.prisma.$transaction(async (tx) => {
+      const created = await tx.task.create({
+        data: {
+          userId,
+          ...createTaskDto,
+        },
+      });
+      await tx.outboxEvent.createMany({ data: taskCreatedEvents(created) });
+      return created;
     });
-
-    // BullMQ: retry queue for notification delivery
-    await this.taskQueue.publishTaskCreated(userId, task.id, task.title);
-
-    // Kafka: event stream for downstream consumers (search, analytics, etc.)
-    await this.kafkaProducer.emitTaskCreated({ userId, taskId: task.id, title: task.title });
 
     // Invalidate user task list cache after creation
     await this.cacheManager.del(`tasks:user:${userId}`);
@@ -126,26 +127,15 @@ export class TasksService {
     const wasCompleted = task.status === TaskStatus.COMPLETED;
     const isNowCompleted = updateTaskDto.status === TaskStatus.COMPLETED;
 
-    const updatedTask = await this.prisma.task.update({
-      where: { id },
-      data: updateTaskDto,
-    });
-
-    // BullMQ: queue job for completion notification
-    if (!wasCompleted && isNowCompleted) {
-      await this.taskQueue.publishTaskCompleted(
-        userId,
-        updatedTask.id,
-        updatedTask.title,
-      );
-    }
-
-    // Kafka: always emit update event for downstream consumers
-    await this.kafkaProducer.emitTaskUpdated({
-      userId,
-      taskId: updatedTask.id,
-      title: updatedTask.title,
-      status: updatedTask.status,
+    const updatedTask = await this.prisma.$transaction(async (tx) => {
+      const updated = await tx.task.update({
+        where: { id },
+        data: updateTaskDto,
+      });
+      await tx.outboxEvent.createMany({
+        data: taskUpdatedEvents(updated, !wasCompleted && isNowCompleted),
+      });
+      return updated;
     });
 
     // Invalidate user task list cache after update
@@ -160,12 +150,12 @@ export class TasksService {
   async remove(id: string, userId: string) {
     await this.findOne(id, userId); // Check ownership
 
-    await this.prisma.task.delete({
-      where: { id },
+    await this.prisma.$transaction(async (tx) => {
+      await tx.task.delete({ where: { id } });
+      await tx.outboxEvent.createMany({
+        data: taskDeletedEvents({ id, userId }),
+      });
     });
-
-    // Kafka: emit delete event for downstream consumers
-    await this.kafkaProducer.emitTaskDeleted({ userId, taskId: id });
 
     // Invalidate user task list cache after deletion
     await this.cacheManager.del(`tasks:user:${userId}`);

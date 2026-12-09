@@ -1,5 +1,6 @@
 import { Injectable, OnModuleInit, OnModuleDestroy, Logger } from '@nestjs/common';
 import { ClientKafka } from '@nestjs/microservices';
+import { lastValueFrom } from 'rxjs';
 
 @Injectable()
 export class KafkaProducerService implements OnModuleInit, OnModuleDestroy {
@@ -25,18 +26,29 @@ export class KafkaProducerService implements OnModuleInit, OnModuleDestroy {
     await this.client.close();
   }
 
-  async emitTaskCreated(payload: { userId: string; taskId: string; title: string }) {
-    this.logger.log(`Emitting task.created for taskId=${payload.taskId}`);
-    this.client.emit('task.created', payload);
-  }
-
-  async emitTaskUpdated(payload: { userId: string; taskId: string; title: string; status: string }) {
-    this.logger.log(`Emitting task.updated for taskId=${payload.taskId}`);
-    this.client.emit('task.updated', payload);
-  }
-
-  async emitTaskDeleted(payload: { userId: string; taskId: string }) {
-    this.logger.log(`Emitting task.deleted for taskId=${payload.taskId}`);
-    this.client.emit('task.deleted', payload);
+  /**
+   * Publishes one event and resolves only when the broker has acknowledged it,
+   * so the outbox relay knows whether the row can be marked sent. Rejects when
+   * the publish fails.
+   *
+   * The message key is the aggregate id, which keeps all events of one task on
+   * the same partition and therefore in order. The outbox id travels in the
+   * payload and in a header so consumers can drop redeliveries.
+   */
+  async publish(
+    topic: string,
+    key: string,
+    payload: Record<string, unknown>,
+    eventId: string,
+  ): Promise<void> {
+    this.logger.log(`Publishing ${topic} for ${key} (event ${eventId})`);
+    await lastValueFrom(
+      this.client.emit(topic, {
+        key,
+        value: { ...payload, eventId },
+        headers: { 'event-id': eventId },
+      }),
+      { defaultValue: undefined },
+    );
   }
 }
