@@ -5,7 +5,7 @@ import { Request, Response } from 'express';
 import { of, throwError } from 'rxjs';
 import { ProxyController } from './proxy.controller';
 import { ProxyModule } from './proxy.module';
-import { CircuitBreakerService } from './circuit-breaker.service';
+import { BREAKER_TIMEOUT_MS, CircuitBreakerService } from './circuit-breaker.service';
 import { HealthController } from '../health/health.controller';
 import { HealthModule } from '../health/health.module';
 
@@ -97,8 +97,19 @@ describe('ProxyController circuit breaking', () => {
   it('gives each downstream request its own absolute deadline signal', async () => {
     request.mockReturnValue(reply(200));
 
-    await call('proxyTasks');
-    await call('proxyTasks');
+    const timeoutSpy = jest.spyOn(AbortSignal, 'timeout');
+    try {
+      await call('proxyTasks');
+      await call('proxyTasks');
+
+      // One signal per request, each created with the client deadline: 500 ms
+      // under the breaker, so the abort wins the race against the breaker.
+      expect(timeoutSpy).toHaveBeenCalledTimes(2);
+      expect(timeoutSpy).toHaveBeenNthCalledWith(1, BREAKER_TIMEOUT_MS - 500);
+      expect(timeoutSpy).toHaveBeenNthCalledWith(2, BREAKER_TIMEOUT_MS - 500);
+    } finally {
+      timeoutSpy.mockRestore();
+    }
 
     const [first, second] = request.mock.calls.map((c) => c[0].signal);
     expect(first).toBeInstanceOf(AbortSignal);
