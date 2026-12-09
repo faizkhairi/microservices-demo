@@ -1184,7 +1184,7 @@ describe('redactSpan URL attributes', () => {
     ['http.target', '/x?accessToken=abc&n=2', '/x?accessToken=REDACTED&n=REDACTED'],
     ['url.original', '/x?csrf_token=abc&q=a%20b', '/x?csrf_token=REDACTED&q=REDACTED'],
     ['url.full', 'https://h/x?a=1;b=2', 'https://h/x?a=REDACTED;b=REDACTED'],
-    ['url.full', 'https://h/x?flag&a=1&empty=', 'https://h/x?REDACTED&a=REDACTED&empty=REDACTED'],
+    ['url.full', 'https://h/x?flag&a=1&empty=', 'https://h/x?REDACTED&a=REDACTED&REDACTED'],
     ['url.full', 'https://h/x?next=%2Fy%3Ftoken%3Dabc', 'https://h/x?next=REDACTED'],
     ['url.full', 'https://h/x?a=b=c', 'https://h/x?a=REDACTED'],
   ])('redacts every query value of %s (%s)', (key, value, expected) => {
@@ -1233,6 +1233,18 @@ describe('redactSpan URL attributes', () => {
     ['url.query', '9f86d081884c7d65', 'REDACTED'],
     ['url.full', 'https://h/x?a=1&&b=2', 'https://h/x?a=REDACTED&&b=REDACTED'],
   ])('redacts a query part with no equals sign in %s (%s)', (key, value, expected) => {
+    expect(redactAttribute(key, value)).toBe(expected);
+  });
+
+  // A base64 token ends in `=` padding, so it has an equals sign but no value.
+  it.each([
+    ['url.full', 'https://h/verify?dGVzdHRva2Vu==', 'https://h/verify?REDACTED'],
+    ['http.target', '/verify?dGVzdHRva2VuMQ=&a=1', '/verify?REDACTED&a=REDACTED'],
+    ['url.query', 'dXNlcjoxMjM=', 'REDACTED'],
+    ['url.query', '?dXNlcjoxMjM=', '?REDACTED'],
+    ['url.query', 'a=1&dGVzdA==;page=2', 'a=REDACTED&REDACTED;page=2'],
+    ['url.query', 'page=&limit==', 'REDACTED&REDACTED'],
+  ])('redacts a query part whose value is empty or only padding in %s (%s)', (key, value, expected) => {
     expect(redactAttribute(key, value)).toBe(expected);
   });
 

@@ -623,14 +623,16 @@ function keepsQueryValue(name: string, value: string): boolean {
 
 // Every `name=value` part loses its value (names stay), except the paging names
 // above. A part with no `=` is a token on its own (`/verify?9f86d0...`), so it is
-// replaced whole. `&` and `;` both separate parts.
+// replaced whole. So is a part with nothing after its first `=`, or only more `=`
+// (`dGVzdA==`): that is a base64 token and its padding, not a name and a value.
+// `&` and `;` both separate parts.
 function redactQueryString(query: string): string {
   return query
     .split(/([&;])/)
     .map((part, index) => {
       if (index % 2 === 1 || part === '') return part;
       const equals = part.indexOf('=');
-      if (equals === -1) return REDACTED;
+      if (equals === -1 || /^=*$/.test(part.slice(equals + 1))) return REDACTED;
       const name = part.slice(0, equals);
       return keepsQueryValue(name, part.slice(equals + 1)) ? part : `${name}=${REDACTED}`;
     })
