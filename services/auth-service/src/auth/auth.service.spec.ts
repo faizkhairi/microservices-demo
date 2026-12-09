@@ -281,7 +281,9 @@ describe('AuthService', () => {
       expect(purge.expiresAt.lt).toBeInstanceOf(Date);
     });
 
-    it('answers 401 and issues nothing when another request consumed the row first', async () => {
+    it('answers 401 and issues nothing when another request consumed the row first, logging at debug only', async () => {
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+      const debug = jest.spyOn(Logger.prototype, 'debug').mockImplementation();
       const oldToken = signRefresh();
       prisma.refreshToken.findUnique.mockResolvedValue(rowFor(oldToken));
       prisma.refreshToken.deleteMany.mockResolvedValue({ count: 0 });
@@ -289,6 +291,12 @@ describe('AuthService', () => {
       await expect(service.refreshTokens(oldToken)).rejects.toBeInstanceOf(UnauthorizedException);
 
       expect(prisma.refreshToken.create).not.toHaveBeenCalled();
+      expect(warn).not.toHaveBeenCalled();
+      expect(debug).toHaveBeenCalledTimes(1);
+      expect(String(debug.mock.calls[0][0])).toContain('user-1');
+      expect(String(debug.mock.calls[0][0])).not.toContain(oldToken);
+      warn.mockRestore();
+      debug.mockRestore();
     });
 
     it('answers a genuine refresh token with no row with 401, logs a warning and revokes nothing', async () => {
@@ -300,7 +308,9 @@ describe('AuthService', () => {
 
       expect(warn).toHaveBeenCalledTimes(1);
       const message = String(warn.mock.calls[0][0]);
-      expect(message).toContain('user-1');
+      expect(message).toBe(
+        'Refresh token not found for user user-1 (reused, logged out or replayed)',
+      );
       expect(message).not.toContain(token);
       expect(prisma.refreshToken.deleteMany).not.toHaveBeenCalled();
       expect(prisma.refreshToken.delete).not.toHaveBeenCalled();

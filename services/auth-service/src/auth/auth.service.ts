@@ -136,12 +136,13 @@ export class AuthService {
       if (!storedToken) {
         // A genuine refresh token with no row was already rotated or logged
         // out. That is also what a harmless duplicate request after the
-        // commit looks like, so it is only logged and refused. Other sessions
+        // commit looks like, so the cause is unknown: it is logged as not
+        // found and refused, never reported as proven reuse. Other sessions
         // of the user are left alone: without a token family (a familyId
         // column, not part of the schema) there is no way to tell the stolen
         // chain from the user's other devices, and revoking them all would
         // sign the user out everywhere on a double submit.
-        return { kind: 'reused' as const };
+        return { kind: 'not-found' as const };
       }
 
       const { count } = await tx.refreshToken.deleteMany({
@@ -163,9 +164,14 @@ export class AuthService {
       return { kind: 'rotated' as const, tokens };
     });
 
-    if (outcome.kind === 'reused') {
-      // The user id is logged, never the token itself.
-      this.logger.warn(`Refresh token reuse detected for user ${userId}`);
+    // The user id is logged, never the token itself.
+    if (outcome.kind === 'not-found') {
+      this.logger.warn(
+        `Refresh token not found for user ${userId} (reused, logged out or replayed)`,
+      );
+    }
+    if (outcome.kind === 'lost-race') {
+      this.logger.debug(`Refresh token for user ${userId} was consumed by a concurrent request`);
     }
     if (outcome.kind === 'expired') {
       throw new UnauthorizedException('Refresh token expired');

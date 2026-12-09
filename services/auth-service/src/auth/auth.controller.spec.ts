@@ -247,6 +247,7 @@ describe('Auth endpoints over HTTP', () => {
       await bothArrived;
     };
 
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
     let a: { status: number; json: any };
     let b: { status: number; json: any };
     try {
@@ -259,6 +260,9 @@ describe('Auth endpoints over HTTP', () => {
     }
 
     expect([a.status, b.status].sort()).toEqual([200, 401]);
+    // Losing the race is not a missing token, so it does not warn.
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
     // The winner's new refresh token is the only row left for this user.
     const winner = a.status === 200 ? a : b;
     const rows = prisma.refreshTokens.filter((r) => r.userId === user.id);
@@ -282,7 +286,7 @@ describe('Auth endpoints over HTTP', () => {
     expect(replay.status).toBe(401);
     expect(prisma.refreshTokens.filter((r) => r.userId === user.id)).toHaveLength(2);
     expect(warn).toHaveBeenCalledTimes(1);
-    expect(String(warn.mock.calls[0][0])).toContain(user.id);
+    expect(String(warn.mock.calls[0][0])).toContain(`Refresh token not found for user ${user.id}`);
     expect(String(warn.mock.calls[0][0])).not.toContain(first);
     for (const token of [rotated.json.refreshToken, other.json.refreshToken]) {
       expect((await call('POST', '/auth/refresh', { body: { refreshToken: token } })).status).toBe(
