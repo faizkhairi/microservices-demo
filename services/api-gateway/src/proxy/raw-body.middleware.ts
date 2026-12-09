@@ -17,8 +17,11 @@ export interface RawBodyOptions {
  * `bodyParser: false` and this runs on the proxy routes instead.
  *
  * A request without a body leaves `req.body` undefined. A body over `limit`
- * bytes, whether announced by content-length or counted while streaming,
- * is answered with 413 and is not forwarded.
+ * bytes, whether announced by content-length or counted while streaming, is
+ * answered with 413 at once and is not forwarded. The rest of it is read and
+ * discarded, up to twice the limit, so the client can finish sending, read
+ * the 413 and keep its connection. A client that keeps sending past that gets
+ * its socket closed, and may see a reset instead of the 413.
  *
  * The exchange settles exactly once: either `next` is called (body complete),
  * or an error response is sent, or the client is gone. After that no listener
@@ -35,15 +38,19 @@ export function rawBody({ limit = MAX_BODY_BYTES }: RawBodyOptions = {}) {
       return;
     }
 
+    const drainCap = limit * 2;
     let settled = false;
     let rejected = false;
     let received = 0;
     const chunks: Buffer[] = [];
 
     /** Sends an error response unless one is out already or the client is gone. */
-    const respond = (status: number, error: string, message: string) => {
+    const respond = (status: number, error: string, message: string, close = true) => {
       if (res.headersSent || res.writableEnded || res.destroyed || res.socket?.destroyed) return;
-      res.writeHead(status, { 'content-type': 'application/json', connection: 'close' });
+      res.writeHead(status, {
+        'content-type': 'application/json',
+        ...(close ? { connection: 'close' } : {}),
+      });
       res.end(JSON.stringify({ statusCode: status, error, message }));
     };
 
@@ -54,13 +61,24 @@ export function rawBody({ limit = MAX_BODY_BYTES }: RawBodyOptions = {}) {
       req.off('close', onClose);
     };
 
+    /** Gives up on a client that keeps sending an oversized body: closes the socket. */
+    const abandon = () => {
+      settle();
+      req.destroy();
+    };
+
     const onData = (chunk: Buffer) => {
       received += chunk.length;
-      if (rejected) return; // discard the rest of an oversized body
+      if (rejected) {
+        // Discard the rest of an oversized body, up to the drain cap.
+        if (received > drainCap) abandon();
+        return;
+      }
       if (received > limit) {
         chunks.length = 0;
         rejected = true;
-        respond(413, 'Payload Too Large', 'Request body too large');
+        respond(413, 'Payload Too Large', 'Request body too large', false);
+        if (received > drainCap) abandon();
         return;
       }
       chunks.push(chunk);
@@ -90,7 +108,7 @@ export function rawBody({ limit = MAX_BODY_BYTES }: RawBodyOptions = {}) {
 
     if (announced > limit) {
       rejected = true;
-      respond(413, 'Payload Too Large', 'Request body too large');
+      respond(413, 'Payload Too Large', 'Request body too large', false);
     }
 
     req.on('data', onData);

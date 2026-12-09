@@ -57,12 +57,12 @@ describe('rawBody middleware', () => {
   function send(
     headers: http.OutgoingHttpHeaders,
     write: (req: http.ClientRequest) => void,
-  ): Promise<{ status: number; body: string } | { error: NodeJS.ErrnoException }> {
+  ): Promise<{ status: number; body: string; headers: http.IncomingHttpHeaders } | { error: NodeJS.ErrnoException }> {
     return new Promise((resolve) => {
       const req = http.request({ host: '127.0.0.1', port, method: 'POST', path: '/', headers, agent: false }, (res) => {
         let body = '';
         res.on('data', (chunk) => (body += chunk));
-        res.on('end', () => resolve({ status: res.statusCode ?? 0, body }));
+        res.on('end', () => resolve({ status: res.statusCode ?? 0, body, headers: res.headers }));
       });
       req.on('error', (error) => resolve({ error }));
       write(req);
@@ -72,7 +72,7 @@ describe('rawBody middleware', () => {
   it('hands a complete body to the next handler once', async () => {
     const res = await send({ 'content-length': 5 }, (req) => req.end('hello'));
 
-    expect(res).toEqual({ status: 200, body: 'ok' });
+    expect(res).toEqual(expect.objectContaining({ status: 200, body: 'ok' }));
     expect(nextCalls).toHaveLength(1);
     expect(nextCalls[0].body?.toString()).toBe('hello');
   });
@@ -82,6 +82,54 @@ describe('rawBody middleware', () => {
 
     expect(nextCalls).toHaveLength(1);
     expect(nextCalls[0].body).toBeUndefined();
+  });
+
+  describe('body over the limit', () => {
+    // Behaviour: answer 413 at once, then read and discard up to twice the
+    // limit so the client can finish sending and read the answer on a
+    // connection that stays usable. Past that the socket is closed, and a
+    // client still sending may see a reset instead of the 413.
+    beforeEach(() => {
+      options = { limit: 1000 };
+    });
+
+    it('answers 413 and drains an announced body that is within twice the limit', async () => {
+      const res = (await send({ 'content-length': 1500, connection: 'keep-alive' }, (req) => req.end(Buffer.alloc(1500, 0x61)))) as {
+        status: number;
+        headers: http.IncomingHttpHeaders;
+      };
+
+      expect(res.status).toBe(413);
+      expect(res.headers.connection).not.toBe('close');
+      expect(requests[0].readableEnded).toBe(true);
+      expect(nextCalls).toHaveLength(0);
+    });
+
+    it('answers 413 and drains a chunked body that is within twice the limit', async () => {
+      const res = (await send({ 'transfer-encoding': 'chunked' }, (req) => {
+        req.write(Buffer.alloc(700, 0x61));
+        req.write(Buffer.alloc(700, 0x61));
+        req.end(Buffer.alloc(100, 0x61));
+      })) as { status: number };
+
+      expect(res.status).toBe(413);
+      expect(requests[0].readableEnded).toBe(true);
+      expect(nextCalls).toHaveLength(0);
+    });
+
+    it('closes the socket once more than twice the limit has been sent', async () => {
+      const result = await send({ 'transfer-encoding': 'chunked', connection: 'keep-alive' }, (req) => {
+        const timer = setInterval(() => req.write(Buffer.alloc(500, 0x61)), 5);
+        req.on('error', () => clearInterval(timer));
+        req.on('close', () => clearInterval(timer));
+      });
+
+      // The client saw either the 413 or a reset, never a forwarded body.
+      expect('status' in result ? result.status : 413).toBe(413);
+      await until(() => requests[0].destroyed);
+      expect(nextCalls).toHaveLength(0);
+      expect(uncaught).toEqual([]);
+    });
   });
 
   describe('client that disconnects mid-body', () => {
@@ -99,7 +147,7 @@ describe('rawBody middleware', () => {
       expect(responses[0].writableEnded).toBe(false);
 
       const again = await send({ 'content-length': 2 }, (req) => req.end('ok'));
-      expect(again).toEqual({ status: 200, body: 'ok' });
+      expect(again).toEqual(expect.objectContaining({ status: 200, body: 'ok' }));
       expect(nextCalls).toHaveLength(1);
     });
   });
