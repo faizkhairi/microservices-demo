@@ -284,9 +284,9 @@ const SECRET_SHAPES = [
   /(?<![A-Za-z0-9])xox[baprs]-[A-Za-z0-9-]{8,}/g,
 ];
 
-const PEM_BEGIN = /-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----/g;
+const PEM_BEGIN = /-----BEGIN [A-Z ]{0,40}PRIVATE KEY(?: BLOCK)?-----/g;
 
-// A PEM private key block, from its BEGIN line to its END line. A block that is
+// A PEM or armored PGP private key block (`PGP PRIVATE KEY BLOCK`), from its BEGIN line to its END line. A block that is
 // never closed runs to the end of the text (it may have been cut off). Each
 // block is found with indexOf, and the text after a block is not scanned twice.
 function redactPem(text: string): string {

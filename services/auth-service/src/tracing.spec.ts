@@ -655,6 +655,7 @@ describe('redactText with known secret shapes', () => {
     '-----BEGIN RSA PRIVATE KEY-----\nMIIEvQIBADANBg\n-----END RSA PRIVATE KEY-----',
     '-----BEGIN EC PRIVATE KEY-----\\nMIIEvQ\\n-----END EC PRIVATE KEY-----',
     '-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXk\n-----END OPENSSH PRIVATE KEY-----',
+    '-----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: GnuPG v2\n\nlQOYBF8abc\n=x1yz\n-----END PGP PRIVATE KEY BLOCK-----',
   ])('redacts the PEM block %#', (pem) => {
     expect(redactFull(`failed to load ${pem} (bad)`)).toBe('failed to load REDACTED (bad)');
   });
@@ -666,6 +667,12 @@ describe('redactText with known secret shapes', () => {
   it('keeps a public key and a certificate', () => {
     const text = '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----';
     expect(redactFull(text)).toBe(text);
+    const pgpPublic = '-----BEGIN PGP PUBLIC KEY BLOCK-----\nmQENBF8\n-----END PGP PUBLIC KEY BLOCK-----';
+    expect(redactFull(pgpPublic)).toBe(pgpPublic);
+  });
+
+  it('redacts a PGP private key block that is never closed through the end of the text', () => {
+    expect(redactFull('x -----BEGIN PGP PRIVATE KEY BLOCK-----\nlQOYBF8abc')).toBe('x REDACTED');
   });
 
   it.each([
