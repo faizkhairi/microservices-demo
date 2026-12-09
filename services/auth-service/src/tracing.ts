@@ -273,6 +273,27 @@ function redactDirect(text: string, withSchemes = true): string {
     .replace(PARAM_COLON_QUOTED_KEY, redactParamValue);
 }
 
+// URLs inside free text get the structural URL rule (redactUrl: every query
+// value, matrix values, bare query parts, userinfo, fragment), not a name list.
+// Two shapes are found: `scheme://...` and `/path?query` after a delimiter. A
+// token runs to whitespace or a quote. A trailing `.,;:!)]}` is not part of it.
+// Both scans are linear: the scheme must start its run of scheme characters
+// (lookbehind), and the path part stops at the next delimiter, which is where the
+// next candidate can start.
+const TEXT_ABSOLUTE_URL = /(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s"'<>\\]+/g;
+const TEXT_PATH_URL = /(?<![^\s"'(\[{<=])\/[^\s?"'<>\\=(){}[\],]{0,512}\?[^\s"'<>\\]+/g;
+const TRAILING_PUNCTUATION = '.,;:!)]}';
+
+function redactUrlToken(token: string): string {
+  let end = token.length;
+  while (end > 0 && TRAILING_PUNCTUATION.includes(token[end - 1])) end--;
+  return `${redactUrl(token.slice(0, end))}${token.slice(end)}`;
+}
+
+function redactUrlsInText(text: string): string {
+  return text.replace(TEXT_ABSOLUTE_URL, redactUrlToken).replace(TEXT_PATH_URL, redactUrlToken);
+}
+
 const PERCENT_RUN = /(?:%[0-9a-f]{2})+/gi;
 
 /**
@@ -334,6 +355,15 @@ function hasSensitiveWhenDecoded(text: string): boolean {
  * when the match sits before it).
  */
 export function redactText(text: string): string {
+  return redactPatterns(redactUrlsInText(text));
+}
+
+/**
+ * The pattern layer of redactText, without the URL step: credential names,
+ * schemes, JWTs and the percent-decoded view. Exported so its own rules can be
+ * tested on URL-shaped input, which redactText would redact structurally first.
+ */
+export function redactPatterns(text: string): string {
   let out = redactDirect(text);
   if (!hasSensitiveWhenDecoded(out)) return out;
 

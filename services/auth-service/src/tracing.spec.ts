@@ -7,11 +7,16 @@ import {
   RedactingSpanExporter,
   SHUTDOWN_TIMEOUT_MS,
   createInstrumentations,
+  redactPatterns,
   redactSpan,
-  redactText,
+  redactText as redactFull,
   registerShutdown,
   startTracing,
 } from './tracing';
+
+// The pattern layer: the older describes below test its rules on URL-shaped
+// input, which redactText would first redact structurally.
+const redactText = redactPatterns;
 
 describe('startTracing', () => {
   it('is a no-op when OTEL_EXPORTER_OTLP_ENDPOINT is unset', () => {
@@ -117,13 +122,13 @@ describe('http instrumentation query redaction', () => {
 
 describe('redactText', () => {
   it.each(REDACTED_QUERY_PARAMS)('redacts the value of %s', (name) => {
-    expect(redactText(`/path?keep=1&${name}=abc123&other=2`)).toBe(
-      `/path?keep=1&${name}=REDACTED&other=2`,
+    expect(redactText(`/path?page=1&${name}=abc123&limit=2`)).toBe(
+      `/path?page=1&${name}=REDACTED&limit=2`,
     );
   });
 
   it('redacts a parameter at the start of a bare query string', () => {
-    expect(redactText('token=abc&keep=1')).toBe('token=REDACTED&keep=1');
+    expect(redactText('token=abc&page=1')).toBe('token=REDACTED&page=1');
     expect(redactText('?token=abc')).toBe('?token=REDACTED');
   });
 
@@ -138,7 +143,7 @@ describe('redactText', () => {
   });
 
   it('leaves other parameters and look-alike names alone', () => {
-    const text = '/x?keep=1&tokens=2&design=3&tokenizer=4';
+    const text = '/x?page=1&tokens=2&design=3&tokenizer=4';
     expect(redactText(text)).toBe(text);
   });
 
@@ -165,8 +170,8 @@ describe('redactText', () => {
     ];
 
     it.each(NAMES)('redacts the value of %s in name=value form', (name) => {
-      expect(redactText(`/x?keep=1&${name}=abc123&other=2`)).toBe(
-        `/x?keep=1&${name}=REDACTED&other=2`,
+      expect(redactText(`/x?page=1&${name}=abc123&limit=2`)).toBe(
+        `/x?page=1&${name}=REDACTED&limit=2`,
       );
       expect(redactText(`${name}=abc123 done`)).toBe(`${name}=REDACTED done`);
     });
@@ -230,14 +235,14 @@ describe('redactText', () => {
     });
 
     it('redacts an unquoted value up to & or # in the name=value form', () => {
-      expect(redactText('/x?authorization=Negotiate abc123 def&keep=1')).toBe(
-        '/x?authorization=REDACTED&keep=1',
+      expect(redactText('/x?authorization=Negotiate abc123 def&page=1')).toBe(
+        '/x?authorization=REDACTED&page=1',
       );
       expect(redactText('/x?authorization=Bearer abc123#frag')).toBe(
         '/x?authorization=REDACTED#frag',
       );
-      expect(redactText('/x?Authorization=token ghp_abc123&keep=1')).toBe(
-        '/x?Authorization=REDACTED&keep=1',
+      expect(redactText('/x?Authorization=token ghp_abc123&page=1')).toBe(
+        '/x?Authorization=REDACTED&page=1',
       );
     });
 
@@ -288,8 +293,8 @@ describe('redactText', () => {
     });
 
     it.each(CREDENTIAL_NAMES)('redacts the value of %s', (name) => {
-      expect(redactText(`/x?keep=1&${name}=abc123&other=2`)).toBe(
-        `/x?keep=1&${name}=REDACTED&other=2`,
+      expect(redactText(`/x?page=1&${name}=abc123&limit=2`)).toBe(
+        `/x?page=1&${name}=REDACTED&limit=2`,
       );
       expect(redactText(`/x?${name.toUpperCase()}=abc123`)).toBe(
         `/x?${name.toUpperCase()}=REDACTED`,
@@ -342,7 +347,7 @@ describe('redactText', () => {
     });
 
     it('redacts a JWT under any name or none', () => {
-      expect(redactText(`/x?jwt=${JWT}&keep=1`)).toBe('/x?jwt=REDACTED&keep=1');
+      expect(redactText(`/x?jwt=${JWT}&page=1`)).toBe('/x?jwt=REDACTED&page=1');
       expect(redactText(`session ${JWT} expired`)).toBe('session REDACTED expired');
       expect(redactText(`Bearer ${JWT}`)).toBe('Bearer REDACTED');
     });
@@ -350,7 +355,7 @@ describe('redactText', () => {
     it.each([
       ['key sk_JWT here', 'key REDACTED here'],
       ['key v1-JWT here', 'key REDACTED here'],
-      ['/x?a=sk_JWT&keep=1', '/x?a=REDACTED&keep=1'],
+      ['/x?a=sk_JWT&page=1', '/x?a=REDACTED&page=1'],
       ['x_y-z_JWT', 'REDACTED'],
       ['path.JWT', 'path.REDACTED'],
     ])('redacts a JWT that follows a prefix in %s', (template, expected) => {
@@ -375,9 +380,9 @@ describe('redactText', () => {
     });
 
     it('redacts the whole value of authorization=Bearer <x>', () => {
-      const out = redactText('/x?authorization=Bearer abc123&keep=1');
+      const out = redactText('/x?authorization=Bearer abc123&page=1');
       expect(out).not.toContain('abc123');
-      expect(out).toBe('/x?authorization=REDACTED&keep=1');
+      expect(out).toBe('/x?authorization=REDACTED&page=1');
     });
 
     it('does not mistake ordinary dotted text for a JWT', () => {
@@ -387,9 +392,69 @@ describe('redactText', () => {
   });
 });
 
+describe('redactText with URLs inside free text', () => {
+  it.each([
+    [
+      'upstream GET https://api/y?sess=abc123 returned 502',
+      'upstream GET https://api/y?sess=REDACTED returned 502',
+    ],
+    ['failed /search?q=hello&page=2 (404)', 'failed /search?q=REDACTED&page=2 (404)'],
+    ['(https://h/x?a=1)', '(https://h/x?a=REDACTED)'],
+    ['GET http://h/x?9f86d0 failed.', 'GET http://h/x?REDACTED failed.'],
+    ['{"url":"https://h/x?a=1&b=2","n":1}', '{"url":"https://h/x?a=REDACTED&b=REDACTED","n":1}'],
+    ['\\"https://h/x?a=1\\"', '\\"https://h/x?a=REDACTED\\"'],
+    ['see https://h/cb#access_token=abc now', 'see https://h/cb#REDACTED now'],
+    ['at https://h/x;jsessionid=A1/y done', 'at https://h/x;jsessionid=REDACTED/y done'],
+    ['url=/x?k=v&z=1', 'url=/x?k=REDACTED&z=REDACTED'],
+    ['a http://h/x?a=1 and https://h/y?b=2 end', 'a http://h/x?a=REDACTED and https://h/y?b=REDACTED end'],
+    ['connect redis://:hunter2@cache:6379/0 refused', 'connect redis://REDACTED:REDACTED@cache:6379/0 refused'],
+  ])('redacts the URL in %s', (text, expected) => {
+    const out = redactFull(text);
+    expect(out).toBe(expected);
+    expect(redactFull(out)).toBe(out);
+  });
+
+  it('keeps the allowlisted paging values inside a URL in free text', () => {
+    expect(redactFull('GET /list?page=2&limit=10&q=abc failed')).toBe(
+      'GET /list?page=2&limit=10&q=REDACTED failed',
+    );
+  });
+
+  it.each([
+    'see /docs/intro for help',
+    'ratio 1/2? maybe',
+    'a/b?c is not a URL',
+    'GET https://h:8080/a/b failed',
+    'the path /a/b is fine',
+    'what? /x',
+    'host://only',
+  ])('leaves text that holds no URL query alone: %s', (text) => {
+    expect(redactFull(text)).toBe(text);
+  });
+
+  it.each([
+    ['slash and equals repeated', '/a='.repeat(6000)],
+    ['slash and comma repeated', '/a,'.repeat(6000)],
+    ['slash and space repeated', '/a '.repeat(6000)],
+    ['URLs repeated', 'http://a?x=1 '.repeat(1200)],
+    ['scheme separators repeated', '://'.repeat(5500)],
+    ['scheme characters then a lone slash', 'a.'.repeat(8000) + '//'],
+    ['one very long query', 'http://h/x?' + 'a=1&'.repeat(4000)],
+    ['paths with a question mark repeated', '/a?'.repeat(5500)],
+  ])('finishes in linear time on %s', (_name, text) => {
+    let best = Infinity;
+    for (let i = 0; i < 3; i++) {
+      const start = process.hrtime.bigint();
+      redactFull(text);
+      best = Math.min(best, Number(process.hrtime.bigint() - start) / 1e6);
+    }
+    expect(best).toBeLessThan(50);
+  });
+});
+
 describe('redactText with URL userinfo', () => {
   it.each([
-    ['https://user:pass@host/x?keep=1', 'https://REDACTED:REDACTED@host/x?keep=1'],
+    ['https://user:pass@host/x?page=1', 'https://REDACTED:REDACTED@host/x?page=1'],
     ['redis://default:s3cret@cache:6379', 'redis://REDACTED:REDACTED@cache:6379'],
     [
       'postgresql://app:pw@db:5432/app?sslmode=require',
@@ -433,13 +498,13 @@ describe('redactText with URL userinfo', () => {
 
 describe('redactText with percent-encoded input', () => {
   it('redacts the query of a percent-encoded key', () => {
-    const out = redactText('/x?%74oken=abc123&keep=1');
+    const out = redactText('/x?%74oken=abc123&page=1');
     expect(out).toBe('/x?REDACTED');
     expect(out).not.toContain('abc123');
   });
 
   it('redacts a sensitive parameter nested in an encoded next= URL', () => {
-    const out = redactText('/login?next=%2Fx%3Ftoken%3Dabc123&keep=1');
+    const out = redactText('/login?next=%2Fx%3Ftoken%3Dabc123&page=1');
     expect(out).toBe('/login?REDACTED');
     expect(out).not.toContain('abc123');
   });
@@ -455,27 +520,27 @@ describe('redactText with percent-encoded input', () => {
 
   describe('auth scheme words', () => {
     it('redacts an encoded Bearer credential in place', () => {
-      const out = redactText('/x?h=Bearer%20abc123&keep=1');
-      expect(out).toBe('/x?h=Bearer%20REDACTED&keep=1');
+      const out = redactText('/x?h=Bearer%20abc123&page=1');
+      expect(out).toBe('/x?h=Bearer%20REDACTED&page=1');
       expect(out).not.toContain('abc123');
     });
 
     it('redacts a Bearer credential joined with + or a twice-encoded space', () => {
-      expect(redactText('/x?h=Bearer+abc123&keep=1')).toBe('/x?h=Bearer+REDACTED&keep=1');
-      expect(redactText('/x?h=Bearer%2520abc123&keep=1')).toBe('/x?h=Bearer%2520REDACTED&keep=1');
+      expect(redactText('/x?h=Bearer+abc123&page=1')).toBe('/x?h=Bearer+REDACTED&page=1');
+      expect(redactText('/x?h=Bearer%2520abc123&page=1')).toBe('/x?h=Bearer%2520REDACTED&page=1');
     });
 
     it('redacts an encoded Basic credential that looks like base64', () => {
-      const out = redactText('/x?h=Basic%20dXNlcjpwYXNz&keep=1');
-      expect(out).toBe('/x?h=Basic%20REDACTED&keep=1');
+      const out = redactText('/x?h=Basic%20dXNlcjpwYXNz&page=1');
+      expect(out).toBe('/x?h=Basic%20REDACTED&page=1');
       expect(out).not.toContain('dXNlcjpwYXNz');
     });
 
     it.each([
-      ['/x?h=Bearer%20abc%2Fdef&keep=1', '/x?h=Bearer%20REDACTED&keep=1'],
-      ['/x?h=Bearer%20abc%2fdef%2Bghi%3D%3D&keep=1', '/x?h=Bearer%20REDACTED&keep=1'],
-      ['/x?h=Bearer%20abc%252Fdef&keep=1', '/x?h=Bearer%20REDACTED&keep=1'],
-      ['/x?h=Basic%20dXNl%2FcjpwYXNz&keep=1', '/x?h=Basic%20REDACTED&keep=1'],
+      ['/x?h=Bearer%20abc%2Fdef&page=1', '/x?h=Bearer%20REDACTED&page=1'],
+      ['/x?h=Bearer%20abc%2fdef%2Bghi%3D%3D&page=1', '/x?h=Bearer%20REDACTED&page=1'],
+      ['/x?h=Bearer%20abc%252Fdef&page=1', '/x?h=Bearer%20REDACTED&page=1'],
+      ['/x?h=Basic%20dXNl%2FcjpwYXNz&page=1', '/x?h=Basic%20REDACTED&page=1'],
     ])('redacts a credential that holds an encoded / + or = (%s)', (text, expected) => {
       const out = redactText(text);
       expect(out).toBe(expected);
@@ -483,7 +548,7 @@ describe('redactText with percent-encoded input', () => {
     });
 
     it.each([
-      ['/x?h=%20Bearer%20abc123&keep=1', '/x?h=%20Bearer%20REDACTED&keep=1'],
+      ['/x?h=%20Bearer%20abc123&page=1', '/x?h=%20Bearer%20REDACTED&page=1'],
       ['/x?h=%22Bearer%20abc123%22', '/x?h=%22Bearer%20REDACTED%22'],
       ['/x?h=%7BBearer%20abc123%7D', '/x?h=%7BBearer%20REDACTED%7D'],
       [
@@ -515,8 +580,8 @@ describe('redactText with percent-encoded input', () => {
     it.each(['dXNlcjpwYXNz', 'dXNlcjpw', 'dXNlcjpwYXNzd29yZA', 'QWxhZGRpbjpvcGVuIHNlc2FtZQ=='])(
       'redacts a base64 value after Basic (%s)',
       (token) => {
-        const out = redactText(`/x?h=Basic%20${token}&keep=1`);
-        expect(out).toBe('/x?h=Basic%20REDACTED&keep=1');
+        const out = redactText(`/x?h=Basic%20${token}&page=1`);
+        expect(out).toBe('/x?h=Basic%20REDACTED&page=1');
       },
     );
 
@@ -559,7 +624,7 @@ describe('redactText with percent-encoded input', () => {
   });
 
   it('leaves harmless encoded text alone', () => {
-    const text = '/x?q=hello%20world&path=%2Fa%2Fb&keep=1';
+    const text = '/x?q=hello%20world&path=%2Fa%2Fb&page=1';
     expect(redactText(text)).toBe(text);
   });
 
@@ -569,7 +634,7 @@ describe('redactText with percent-encoded input', () => {
 
   it('is idempotent', () => {
     for (const text of [
-      '/x?token=abc&keep=1',
+      '/x?token=abc&page=1',
       '/x?%74oken=abc',
       '/login?next=%2Fx%3Ftoken%3Dabc',
       'Bearer abc.def',
@@ -585,10 +650,10 @@ describe('redactText with quoted, JSON and colon forms', () => {
   it.each([
     ["password='hunter2'", "password='REDACTED'"],
     ['password="hunter2"', 'password="REDACTED"'],
-    ["/x?pwd='a b c'&keep=1", "/x?pwd='REDACTED'&keep=1"],
-    ['/x?secret="a&b"&keep=1', '/x?secret="REDACTED"&keep=1'],
+    ["/x?pwd='a b c'&page=1", "/x?pwd='REDACTED'&page=1"],
+    ['/x?secret="a&b"&page=1', '/x?secret="REDACTED"&page=1'],
     ['"token"="abc123"', '"token"="REDACTED"'],
-    ['/x?token=&keep=1', '/x?token=REDACTED&keep=1'],
+    ['/x?token=&page=1', '/x?token=REDACTED&page=1'],
   ])('redacts the quoted value in %s', (text, expected) => {
     expect(redactText(text)).toBe(expected);
   });
@@ -684,7 +749,7 @@ describe('redactText with quoted, JSON and colon forms', () => {
     ['{"token": ["a b", "c"], "n": 1}', '{"token": [REDACTED], "n": 1}'],
     ['{"tokens":["x"],"token":["b","c"]}', '{"tokens":["x"],"token":[REDACTED]}'],
     ['{"password":["x"]}', '{"password":[REDACTED]}'],
-    ['/x?token=["a","b"]&keep=1', '/x?token=[REDACTED]&keep=1'],
+    ['/x?token=["a","b"]&page=1', '/x?token=[REDACTED]&page=1'],
     ['{"token":["a","b"', '{"token":[REDACTED'],
   ])('redacts every element of an array value in %s', (text, expected) => {
     const out = redactText(text);
@@ -707,7 +772,7 @@ describe('redactText with quoted, JSON and colon forms', () => {
   it('keeps URL schemes and look-alike names', () => {
     for (const text of [
       'auth://host/path',
-      'see http://host:8080/x?keep=1',
+      'see http://host:8080/x?page=1',
       'passwords: 1',
       'keyboard: qwerty',
       'status: 500',
@@ -775,7 +840,7 @@ describe('redactText on adversarial input', () => {
     let best = Infinity;
     for (let i = 0; i < 3; i++) {
       const start = process.hrtime.bigint();
-      redactText(text);
+      redactFull(text);
       best = Math.min(best, Number(process.hrtime.bigint() - start) / 1e6);
     }
     return best;
