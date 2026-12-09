@@ -63,12 +63,16 @@ const AUTH_SCHEME_CREDENTIAL = /\b(Bearer|Basic)(\s+)[A-Za-z0-9\-._~+/]+=*/gi;
 
 // Three base64url segments, the first one a JWT header (`{"` is `eyJ`). The
 // signature may be empty (unsecured JWT).
-const JWT_SHAPE = /eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/g;
+// The lookbehind keeps a failed start from being retried at every `eyJ` inside
+// one long base64url run, which made the scan quadratic.
+const JWT_SHAPE = /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/g;
 
 // `scheme://user:pass@host`. The password may itself contain `@`, so the
 // match runs to the last `@` before the path, query or fragment. A URL with
 // only a user name (no colon) is not matched.
-const URL_USERINFO = /\b([a-z][a-z0-9+.-]*:\/\/)[^\s/?#"'<>@:]*:[^\s/?#"'<>]*@/gi;
+// The lookbehind anchors the scheme at the start of its run, so a long run of
+// scheme characters with no `://` is scanned once, not once per position.
+const URL_USERINFO = /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/)[^\s/?#"'<>@:]*:[^\s/?#"'<>]*@/gi;
 
 function redactDirect(text: string): string {
   return text

@@ -247,6 +247,44 @@ describe('redactText with percent-encoded input', () => {
   });
 });
 
+describe('redactText on adversarial input', () => {
+  // About 16 KB each. A pattern that rescans from every start position takes
+  // 200 ms or more on these; a linear one takes about a millisecond.
+  const SIZE = 16 * 1024;
+  const BUDGET_MS = 50;
+
+  const inputs: Record<string, string> = {
+    'JWT header repeated': '/' + 'eyJ'.repeat(Math.ceil(SIZE / 3)),
+    'JWT header and dots': '/' + 'eyJa.'.repeat(Math.ceil(SIZE / 5)),
+    'scheme characters with dashes': '/' + 'a-'.repeat(SIZE / 2),
+    'scheme characters with dots': '/' + 'a.'.repeat(SIZE / 2),
+    'scheme then userinfo colons': 'http://' + 'a:'.repeat(SIZE / 2),
+    'repeated schemes': 'http://'.repeat(Math.ceil(SIZE / 7)),
+    'Bearer repeated': 'Bearer '.repeat(Math.ceil(SIZE / 7)),
+    'Bearer then whitespace': 'Bearer' + ' '.repeat(SIZE),
+    'Basic then tabs': 'Basic' + '\t'.repeat(SIZE),
+    'parameters repeated': '?token=a&'.repeat(Math.ceil(SIZE / 9)),
+    'parameter names without a value': '&token'.repeat(Math.ceil(SIZE / 6)),
+    'percent escapes': '/x?' + '%41'.repeat(Math.ceil(SIZE / 3)),
+  };
+
+  // Best of three, so one garbage collection pause cannot fail the test.
+  const bestOfThree = (text: string) => {
+    let best = Infinity;
+    for (let i = 0; i < 3; i++) {
+      const start = process.hrtime.bigint();
+      redactText(text);
+      best = Math.min(best, Number(process.hrtime.bigint() - start) / 1e6);
+    }
+    return best;
+  };
+
+  it.each(Object.keys(inputs))('finishes in linear time on %s', (name) => {
+    expect(inputs[name].length).toBeGreaterThanOrEqual(SIZE);
+    expect(bestOfThree(inputs[name])).toBeLessThan(BUDGET_MS);
+  });
+});
+
 describe('redactSpan', () => {
   const SECRET = 'jwt-secret-value-123';
 
