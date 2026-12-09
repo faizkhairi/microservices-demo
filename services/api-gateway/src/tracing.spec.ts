@@ -27,6 +27,17 @@ interface OtlpSpan {
 const attr = (span: OtlpSpan, key: string) =>
   span.attributes?.find((a) => a.key === key)?.value.stringValue;
 
+// With the full auto-instrumentation set, express and nestjs-core spans sit
+// between the server span and the outgoing client span.
+const isDescendant = (spans: OtlpSpan[], span: OtlpSpan, ancestor: OtlpSpan): boolean => {
+  let parentId = span.parentSpanId;
+  while (parentId) {
+    if (parentId === ancestor.spanId) return true;
+    parentId = spans.find((s) => s.spanId === parentId)?.parentSpanId;
+  }
+  return false;
+};
+
 describe('startTracing', () => {
   it('is a no-op when OTEL_EXPORTER_OTLP_ENDPOINT is unset', () => {
     expect(startTracing({}, {})).toBeUndefined();
@@ -42,6 +53,8 @@ describe('Trace context through a proxied request', () => {
   let downstream: http.Server;
   const exported: OtlpSpan[] = [];
   const downstreamHeaders: http.IncomingHttpHeaders[] = [];
+  let fixtureStdout = '';
+  let fixtureExitCode: number | null = null;
 
   const listen = (server: http.Server) =>
     new Promise<number>((resolve) =>
@@ -82,7 +95,6 @@ describe('Trace context through a proxied request', () => {
           env: {
             ...process.env,
             OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${collectorPort}`,
-            OTEL_NODE_ENABLED_INSTRUMENTATIONS: 'http',
             OTEL_SERVICE_NAME: 'gateway-test',
             TASK_SERVICE_URL: `http://127.0.0.1:${downstreamPort}`,
             FIXTURE_PATH: TASKS_URL,
@@ -93,11 +105,14 @@ describe('Trace context through a proxied request', () => {
         },
       );
       let stderr = '';
+      child.stdout.on('data', (d) => (fixtureStdout += d));
       child.stderr.on('data', (d) => (stderr += d));
       child.on('error', reject);
-      child.on('exit', (code) =>
-        code === 0 ? resolve() : reject(new Error(`fixture exited ${code}: ${stderr}`)),
-      );
+      // The fixture ends with a SIGTERM, so a clean run exits 143 (128 + 15).
+      child.on('exit', (code) => {
+        fixtureExitCode = code;
+        return code === 143 ? resolve() : reject(new Error(`fixture exited ${code}: ${stderr}`));
+      });
     });
   }, 120_000);
 
@@ -120,7 +135,7 @@ describe('Trace context through a proxied request', () => {
     expect(firstTraceId).not.toBe(INBOUND_TRACE_ID);
     expect(server).toBeDefined();
     expect(client).toBeDefined();
-    expect(client!.parentSpanId).toBe(server!.spanId);
+    expect(isDescendant(firstTrace, client!, server!)).toBe(true);
   });
 
   it('forwards a traceparent that points at the gateway client span', () => {
@@ -143,6 +158,11 @@ describe('Trace context through a proxied request', () => {
     expect(spanId).not.toBe(INBOUND_SPAN_ID);
   });
 
+  it('closes the Nest app on a signal and exits 128 + signal number', () => {
+    expect(fixtureStdout).toContain('MODULE_DESTROYED');
+    expect(fixtureExitCode).toBe(143);
+  });
+
   it('redacts the token query parameter on server and client spans', () => {
     const traceId = String(downstreamHeaders[2].traceparent).split('-')[1];
     const spans = exported.filter((s) => s.traceId === traceId);
@@ -152,7 +172,11 @@ describe('Trace context through a proxied request', () => {
     // Positive checks first: the spans exist and still carry the other params.
     expect(attr(server!, 'url.query')).toBe('token=REDACTED&keep=1');
     expect(attr(client!, 'url.full')).toContain('token=REDACTED&keep=1');
-    // Nothing exported for this trace contains the secret, in any attribute.
+    // Nothing exported for this trace contains the secret, in any attribute,
+    // span name or event. This runs with the full auto-instrumentation set, so
+    // it also covers the nestjs-core request span that copies the raw URL.
     expect(JSON.stringify(spans)).not.toContain(SECRET);
+    // And not anywhere else the collector received it.
+    expect(JSON.stringify(exported)).not.toContain(SECRET);
   });
 });
