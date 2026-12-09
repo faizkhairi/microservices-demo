@@ -29,7 +29,7 @@ function makeReq(
 }
 
 function makeRes() {
-  const res = { status: jest.fn(), json: jest.fn() };
+  const res = { status: jest.fn(), json: jest.fn(), setHeader: jest.fn() };
   res.status.mockReturnValue(res);
   return res;
 }
@@ -221,6 +221,43 @@ describe('ProxyController circuit breaking', () => {
         controller.proxyTasks(makeReq(target), makeRes() as unknown as Response),
       ).rejects.toBeInstanceOf(BadRequestException);
       expect(request).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('retry-after', () => {
+    const withRetryAfter = (status: number, value: string) =>
+      of({ status, data: { message: 'x' }, headers: { 'retry-after': value } } as any);
+
+    it.each([502, 503, 504])('copies retry-after onto a relayed %i', async (status) => {
+      request.mockReturnValue(withRetryAfter(status, '120'));
+      const res = await call('proxyTasks');
+
+      expect(res.status).toHaveBeenCalledWith(status);
+      expect(res.setHeader).toHaveBeenCalledWith('Retry-After', '120');
+    });
+
+    it('sets no header when the downstream sent none', async () => {
+      request.mockReturnValue(reply(503));
+      const res = await call('proxyTasks');
+
+      expect(res.setHeader).not.toHaveBeenCalled();
+    });
+
+    it('does not copy retry-after from other statuses', async () => {
+      request.mockReturnValue(withRetryAfter(429, '5'));
+      const res = await call('proxyTasks');
+
+      expect(res.status).toHaveBeenCalledWith(429);
+      expect(res.setHeader).not.toHaveBeenCalled();
+    });
+
+    it('does not set it on the breaker fallback 503', async () => {
+      request.mockReturnValue(withRetryAfter(502, '7'));
+      for (let i = 0; i < 10; i++) await call('proxyTasks');
+      const res = await call('proxyTasks');
+
+      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ circuit: 'open' }));
+      expect(res.setHeader).not.toHaveBeenCalled();
     });
   });
 

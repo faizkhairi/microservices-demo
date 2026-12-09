@@ -381,7 +381,17 @@ describe('ProxyController against a recording downstream', () => {
           headers: req.headers,
           body: Buffer.concat(chunks).toString(),
         });
-        res.writeHead(200, { 'content-type': 'application/json' });
+        if (req.url?.endsWith('/unavailable')) {
+          res.writeHead(503, { 'content-type': 'application/json', 'retry-after': '30' });
+          res.end(JSON.stringify({ message: 'down for maintenance' }));
+          return;
+        }
+        if (req.url?.endsWith('/unavailable-no-hint')) {
+          res.writeHead(503, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ message: 'down' }));
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'application/json', 'retry-after': '99' });
         res.end(JSON.stringify({ ok: true }));
       });
     });
@@ -501,6 +511,30 @@ describe('ProxyController against a recording downstream', () => {
       expect(JSON.parse(recorded[0].body)).toEqual({ title: 'chunked' });
       expect(recorded[0].headers).not.toHaveProperty('transfer-encoding');
       expect(recorded[0].headers['content-length']).toBe(String(Buffer.byteLength('{"title":"chunked"}')));
+    });
+  });
+
+  describe('retry-after on an unavailable downstream', () => {
+    it('relays retry-after with a 503', async () => {
+      const res = await send('GET', '/api/tasks/unavailable');
+
+      expect(res.status).toBe(503);
+      expect(JSON.parse(res.body)).toEqual({ message: 'down for maintenance' });
+      expect(res.headers['retry-after']).toBe('30');
+    });
+
+    it('adds no retry-after when the downstream sent none', async () => {
+      const res = await send('GET', '/api/tasks/unavailable-no-hint');
+
+      expect(res.status).toBe(503);
+      expect(res.headers).not.toHaveProperty('retry-after');
+    });
+
+    it('does not copy retry-after from a downstream answer that is not 502, 503 or 504', async () => {
+      const res = await send('GET', '/api/tasks/fine');
+
+      expect(res.status).toBe(200);
+      expect(res.headers).not.toHaveProperty('retry-after');
     });
   });
 });

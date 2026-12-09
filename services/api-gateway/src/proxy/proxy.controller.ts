@@ -187,6 +187,9 @@ export class ProxyController {
 
     const result: ProxyResult = { status: response.status, data: response.data };
     if (BREAKER_FAILURE_STATUSES.has(response.status)) {
+      // Tell the client how long to back off, as the downstream asked.
+      const retryAfter = response.headers?.['retry-after'];
+      if (retryAfter !== undefined && retryAfter !== null) result.retryAfter = String(retryAfter);
       throw new UpstreamResponseError(result);
     }
     return result;
@@ -287,6 +290,7 @@ export class ProxyController {
       } satisfies ForwardRequest,
     );
 
+    if (result.retryAfter !== undefined) res.setHeader('Retry-After', result.retryAfter);
     res.status(result.status).json(result.data);
   }
 }

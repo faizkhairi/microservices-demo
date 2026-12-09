@@ -2,6 +2,8 @@
 export interface ProxyResult {
   status: number;
   data: unknown;
+  /** The downstream `retry-after` value, kept only on 502, 503 and 504 answers. */
+  retryAfter?: string;
 }
 
 /**
