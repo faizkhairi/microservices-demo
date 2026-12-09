@@ -37,13 +37,14 @@ export interface RawBodyOptions {
  *
  * A body that goes `idleTimeoutMs` without a byte (a content-length larger
  * than what is sent, or a client that stalls) is answered with 408 and the
- * connection is closed. If that timeout (or the deadline below) fires while an
- * oversized body is being drained, the 413 is already out, so no second
- * response is written: the socket is closed. The idle timer restarts on every byte, so a client
+ * connection is closed. The idle timer restarts on every byte, so a client
  * that trickles one byte per period would never trip it; `deadlineMs` bounds
  * the whole upload and answers 408 the same way. Together they limit how long
  * a slow or lying client can hold the socket during the body, to at most
  * `deadlineMs`.
+ *
+ * If either timer fires while an oversized body is being drained, the 413 is
+ * already out, so no second response is written: the socket is closed.
  *
  * The exchange settles exactly once: either `next` is called (body complete),
  * or an error response is sent, or the client is gone. After that no listener
