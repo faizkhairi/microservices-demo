@@ -67,14 +67,16 @@ export function loadOutboxConfig(env: NodeJS.ProcessEnv = process.env): OutboxCo
  * refusal) and the publish timeout (for its transaction timeout). Every other
  * variable is left out, so an unrelated bad value cannot abort a replay, and
  * the error lists only these two. With skipRetention the retention variable
- * is not read either and retentionHours is null.
+ * is not read and retentionHours is null. With skipPublishTimeout the timeout
+ * variable is not read either (a forced run takes no row lock, so the
+ * transaction timeout is unused) and the default stands in.
  */
 export function loadReplayConfig(
   env: NodeJS.ProcessEnv = process.env,
-  options: { skipRetention?: boolean } = {},
+  options: { skipRetention?: boolean; skipPublishTimeout?: boolean } = {},
 ): Pick<OutboxConfig, 'publishTimeoutMs'> & { retentionHours: number | null } {
   const config = loadOutboxConfig({
-    OUTBOX_PUBLISH_TIMEOUT_MS: env.OUTBOX_PUBLISH_TIMEOUT_MS,
+    OUTBOX_PUBLISH_TIMEOUT_MS: options.skipPublishTimeout ? undefined : env.OUTBOX_PUBLISH_TIMEOUT_MS,
     OUTBOX_RETENTION_HOURS: options.skipRetention ? undefined : env.OUTBOX_RETENTION_HOURS,
   });
   return {

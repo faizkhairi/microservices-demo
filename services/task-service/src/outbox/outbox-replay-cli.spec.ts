@@ -117,6 +117,21 @@ describe('runReplayCli', () => {
     });
   });
 
+  describe('--force and the publish timeout', () => {
+    it('does not read OUTBOX_PUBLISH_TIMEOUT_MS either: a forced run takes no row lock, so it is unused', async () => {
+      const { deps, prisma } = makeDeps({ OUTBOX_PUBLISH_TIMEOUT_MS: '0', OUTBOX_RETENTION_HOURS: 'soon' }, 500);
+      prisma.outboxEvent.updateMany.mockResolvedValue({ count: 1 });
+
+      await expect(runReplayCli(['evt-1', '--force'], deps)).resolves.toBe(0);
+    });
+
+    it('still reads it without --force, and a bad value aborts', async () => {
+      const { deps } = makeDeps({ OUTBOX_PUBLISH_TIMEOUT_MS: '0' });
+
+      await expect(runReplayCli(['evt-1', '--skip-retention'], deps)).rejects.toThrow('OUTBOX_PUBLISH_TIMEOUT_MS');
+    });
+  });
+
   describe('--skip-retention', () => {
     it('replays a row older than the window, keeping the ordering check', async () => {
       const { deps, tx, out } = makeDeps({ OUTBOX_RETENTION_HOURS: '24' }, 25);

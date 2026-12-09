@@ -416,8 +416,10 @@ export async function runReplayCli(argv: string[], deps: ReplayCliDeps): Promise
 
   const args = parseReplayArgs(argv);
   const config = loadReplayConfig(deps.env ?? process.env, {
-    // --force skips the retention refusal, so it does not need (or parse) the setting.
+    // --force skips the retention refusal and the row lock, so it needs
+    // neither setting and does not parse them.
     skipRetention: args.skipRetention || args.force,
+    skipPublishTimeout: args.force,
   });
   const prisma = deps.createPrisma();
   try {
