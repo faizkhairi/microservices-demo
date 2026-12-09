@@ -13,7 +13,13 @@ describe('TasksService', () => {
     $transaction: jest.Mock;
   };
   let tx: {
-    task: { create: jest.Mock; update: jest.Mock; delete: jest.Mock };
+    task: {
+      create: jest.Mock;
+      update: jest.Mock;
+      updateMany: jest.Mock;
+      findUniqueOrThrow: jest.Mock;
+      delete: jest.Mock;
+    };
     outboxEvent: { createMany: jest.Mock };
   };
   let cacheManager: { get: jest.Mock; set: jest.Mock; del: jest.Mock };
@@ -23,7 +29,13 @@ describe('TasksService', () => {
 
   beforeEach(async () => {
     tx = {
-      task: { create: jest.fn(), update: jest.fn(), delete: jest.fn() },
+      task: {
+        create: jest.fn(),
+        update: jest.fn(),
+        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+        findUniqueOrThrow: jest.fn(),
+        delete: jest.fn(),
+      },
       outboxEvent: { createMany: jest.fn().mockResolvedValue({ count: 0 }) },
     };
     prisma = {
@@ -206,23 +218,74 @@ describe('TasksService', () => {
       expect(cacheManager.del).toHaveBeenCalledWith(`tasks:user:${ownerId}`);
     });
 
-    it('adds a completion job only on the PENDING -> COMPLETED transition', async () => {
-      prisma.task.findUnique.mockResolvedValue({ id: 'task-1', userId: ownerId, status: TaskStatus.PENDING });
-      tx.task.update.mockResolvedValue({
+    describe('completion', () => {
+      const completed = {
         id: 'task-1',
         userId: ownerId,
         title: 'Write tests',
         status: TaskStatus.COMPLETED,
+      };
+
+      it('adds a completion job only on the PENDING -> COMPLETED transition', async () => {
+        prisma.task.findUnique.mockResolvedValue({ id: 'task-1', userId: ownerId, status: TaskStatus.PENDING });
+        tx.task.updateMany.mockResolvedValue({ count: 1 });
+        tx.task.findUniqueOrThrow.mockResolvedValue(completed);
+
+        await service.update('task-1', ownerId, { status: TaskStatus.COMPLETED });
+
+        // The transition is claimed with a conditional update inside the transaction.
+        expect(tx.task.updateMany).toHaveBeenCalledWith({
+          where: { id: 'task-1', status: { not: 'COMPLETED' } },
+          data: { status: TaskStatus.COMPLETED },
+        });
+        expect(tx.task.update).not.toHaveBeenCalled();
+        const rows = tx.outboxEvent.createMany.mock.calls[0][0].data;
+        expect(rows.map((r: any) => `${r.channel}:${r.eventType}`)).toEqual([
+          'BULLMQ:task.completed',
+          'KAFKA:task.updated',
+        ]);
+        expect(rows[0].payload).toEqual({ userId: ownerId, taskId: 'task-1', title: 'Write tests' });
       });
 
-      await service.update('task-1', ownerId, { status: TaskStatus.COMPLETED });
+      it('adds no completion job when the task is already completed in the database', async () => {
+        // Outside the transaction the task still looked PENDING (a stale read).
+        prisma.task.findUnique.mockResolvedValue({ id: 'task-1', userId: ownerId, status: TaskStatus.PENDING });
+        tx.task.updateMany.mockResolvedValue({ count: 0 });
+        tx.task.update.mockResolvedValue(completed);
 
-      const rows = tx.outboxEvent.createMany.mock.calls[0][0].data;
-      expect(rows.map((r: any) => `${r.channel}:${r.eventType}`)).toEqual([
-        'BULLMQ:task.completed',
-        'KAFKA:task.updated',
-      ]);
-      expect(rows[0].payload).toEqual({ userId: ownerId, taskId: 'task-1', title: 'Write tests' });
+        await service.update('task-1', ownerId, { status: TaskStatus.COMPLETED });
+
+        const rows = tx.outboxEvent.createMany.mock.calls[0][0].data;
+        expect(rows.map((r: any) => r.eventType)).toEqual(['task.updated']);
+        expect(tx.task.update).toHaveBeenCalledWith({
+          where: { id: 'task-1' },
+          data: { status: TaskStatus.COMPLETED },
+        });
+      });
+
+      it('emits exactly one task.completed when two requests complete the task at once', async () => {
+        // Both requests read PENDING before either transaction runs.
+        prisma.task.findUnique.mockResolvedValue({ id: 'task-1', userId: ownerId, status: TaskStatus.PENDING });
+        let claimed = false;
+        tx.task.updateMany.mockImplementation(async () => {
+          if (claimed) return { count: 0 };
+          claimed = true;
+          return { count: 1 };
+        });
+        tx.task.findUniqueOrThrow.mockResolvedValue(completed);
+        tx.task.update.mockResolvedValue(completed);
+
+        await Promise.all([
+          service.update('task-1', ownerId, { status: TaskStatus.COMPLETED }),
+          service.update('task-1', ownerId, { status: TaskStatus.COMPLETED }),
+        ]);
+
+        const events = tx.outboxEvent.createMany.mock.calls.flatMap((call) =>
+          call[0].data.map((r: any) => `${r.channel}:${r.eventType}`),
+        );
+        expect(events.filter((e: string) => e === 'BULLMQ:task.completed')).toHaveLength(1);
+        expect(events.filter((e: string) => e === 'KAFKA:task.updated')).toHaveLength(2);
+      });
     });
 
     it('does not add a completion job when the task was already completed', async () => {

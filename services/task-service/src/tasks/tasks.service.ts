@@ -5,6 +5,7 @@ import {
   Inject,
 } from '@nestjs/common';
 import { Cache, CACHE_MANAGER } from '@nestjs/cache-manager';
+import { TaskStatus as DbTaskStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   taskCreatedEvents,
@@ -124,20 +125,30 @@ export class TasksService {
    * Update a task
    */
   async update(id: string, userId: string, updateTaskDto: UpdateTaskDto) {
-    const task = await this.findOne(id, userId);
+    await this.findOne(id, userId); // ownership check
 
-    // Check if status changed to COMPLETED
-    const wasCompleted = task.status === TaskStatus.COMPLETED;
     const isNowCompleted = updateTaskDto.status === TaskStatus.COMPLETED;
 
     const updatedTask = await this.prisma.$transaction(async (tx) => {
-      const updated = await tx.task.update({
-        where: { id },
-        data: updateTaskDto,
-      });
+      // Whether this request completes the task is decided inside the
+      // transaction, with a conditional update: it only matches a row that is
+      // not completed yet. Two concurrent completions both read PENDING outside,
+      // but the second blocks on the row lock, re-checks the condition and
+      // matches nothing, so only one of them emits task.completed.
+      let becameCompleted = false;
+      if (isNowCompleted) {
+        const claim = await tx.task.updateMany({
+          where: { id, status: { not: DbTaskStatus.COMPLETED } },
+          data: updateTaskDto,
+        });
+        becameCompleted = claim.count === 1;
+      }
+      const updated = becameCompleted
+        ? await tx.task.findUniqueOrThrow({ where: { id } })
+        : await tx.task.update({ where: { id }, data: updateTaskDto });
       await tx.outboxEvent.createMany({
         data: withTraceContext(
-          taskUpdatedEvents(updated, !wasCompleted && isNowCompleted),
+          taskUpdatedEvents(updated, becameCompleted),
         ),
       });
       return updated;
