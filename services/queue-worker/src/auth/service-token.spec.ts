@@ -1,3 +1,4 @@
+import { createHmac } from 'crypto';
 import { signServiceToken } from './service-token';
 
 describe('signServiceToken', () => {
@@ -19,9 +20,59 @@ describe('signServiceToken', () => {
     expect(() => signServiceToken()).toThrow(/JWT_SECRET is not set/);
   });
 
-  it('signs with a secret of 32 characters or more', () => {
-    process.env.JWT_SECRET = 'x'.repeat(32);
+  describe('with a valid secret', () => {
+    const secret = 'x'.repeat(32);
 
-    expect(signServiceToken().split('.')).toHaveLength(3);
+    beforeEach(() => {
+      process.env.JWT_SECRET = secret;
+    });
+
+    const decode = (token: string) => {
+      const [header, payload, signature] = token.split('.');
+      return {
+        header,
+        payload,
+        signature,
+        headerJson: JSON.parse(Buffer.from(header, 'base64url').toString()),
+        claims: JSON.parse(Buffer.from(payload, 'base64url').toString()),
+      };
+    };
+
+    it('signs an HS256 token whose signature verifies with the secret and only with it', () => {
+      const token = signServiceToken();
+      const { header, payload, signature, headerJson } = decode(token);
+
+      expect(token.split('.')).toHaveLength(3);
+      expect(headerJson).toEqual({ alg: 'HS256', typ: 'JWT' });
+      const expected = (key: string) =>
+        createHmac('sha256', key).update(`${header}.${payload}`).digest('base64url');
+      expect(signature).toBe(expected(secret));
+      expect(signature).not.toBe(expected('y'.repeat(32)));
+    });
+
+    it('carries the service identity: sub, typ service and the notification-service audience', () => {
+      const { claims } = decode(signServiceToken());
+
+      expect(claims.sub).toBe('queue-worker');
+      expect(claims.typ).toBe('service');
+      expect(claims.aud).toBe('notification-service');
+    });
+
+    it('expires after the requested ttl and not before it is issued', () => {
+      const before = Math.floor(Date.now() / 1000);
+      const { claims } = decode(signServiceToken(secret, 30));
+      const after = Math.floor(Date.now() / 1000);
+
+      expect(claims.iat).toBeGreaterThanOrEqual(before);
+      expect(claims.iat).toBeLessThanOrEqual(after);
+      expect(claims.exp - claims.iat).toBe(30);
+      expect(claims.exp).toBeGreaterThan(after);
+    });
+
+    it('defaults to a one minute lifetime', () => {
+      const { claims } = decode(signServiceToken());
+
+      expect(claims.exp - claims.iat).toBe(60);
+    });
   });
 });
