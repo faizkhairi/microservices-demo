@@ -132,6 +132,60 @@ describe('rawBody middleware', () => {
     });
   });
 
+  describe('stalled upload', () => {
+    beforeEach(() => {
+      options = { idleTimeoutMs: 150 };
+    });
+
+    it('answers 408 and closes when content-length announces more than is ever sent', async () => {
+      // Announces 1000 bytes, sends 1, then goes quiet.
+      const res = (await send({ 'content-length': 1000 }, (req) => req.write('x'))) as {
+        status: number;
+        headers: http.IncomingHttpHeaders;
+      };
+
+      expect(res.status).toBe(408);
+      expect(res.headers.connection).toBe('close');
+      expect(nextCalls).toHaveLength(0);
+      expect(uncaught).toEqual([]);
+    }, 4000);
+
+    it('answers 408 when the client sends nothing at all', async () => {
+      const res = (await send({ 'content-length': 10 }, (req) => req.flushHeaders())) as { status: number };
+
+      expect(res.status).toBe(408);
+      expect(nextCalls).toHaveLength(0);
+    }, 4000);
+
+    it('does not time out a slow body that keeps making progress', async () => {
+      const res = (await send({ 'content-length': 8 }, (req) => {
+        let sent = 0;
+        const timer = setInterval(() => {
+          req.write('ab');
+          if (++sent === 4) {
+            clearInterval(timer);
+            req.end();
+          }
+        }, 100);
+      })) as { status: number };
+
+      // 400 ms in total, well past one idle period, but never idle for 150 ms.
+      expect(res.status).toBe(200);
+      expect(nextCalls[0].body?.toString()).toBe('abababab');
+    }, 4000);
+
+    it('closes the socket of an oversized upload that stalls while being drained', async () => {
+      options = { limit: 1000, idleTimeoutMs: 150 };
+      const result = await send({ 'content-length': 5000, connection: 'keep-alive' }, (req) =>
+        req.write(Buffer.alloc(1200, 0x61)),
+      );
+      expect('status' in result ? result.status : 413).toBe(413);
+
+      await until(() => requests[0].destroyed);
+      expect(nextCalls).toHaveLength(0);
+    }, 4000);
+  });
+
   describe('client that disconnects mid-body', () => {
     it('does not call next, raises no error and leaves the server usable', async () => {
       const result = send({ 'content-length': 100 }, (req) => {

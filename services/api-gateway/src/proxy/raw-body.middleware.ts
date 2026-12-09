@@ -3,9 +3,14 @@ import { NextFunction, Request, Response } from 'express';
 /** Largest request body the gateway will buffer and forward. */
 export const MAX_BODY_BYTES = 1024 * 1024;
 
+/** How long a body upload may go without a byte before it is abandoned. */
+export const BODY_IDLE_TIMEOUT_MS = 10_000;
+
 export interface RawBodyOptions {
   /** Largest body in bytes. */
   limit?: number;
+  /** Longest wait for the next byte of the body, in milliseconds. */
+  idleTimeoutMs?: number;
 }
 
 /**
@@ -23,12 +28,19 @@ export interface RawBodyOptions {
  * the 413 and keep its connection. A client that keeps sending past that gets
  * its socket closed, and may see a reset instead of the 413.
  *
+ * A body that goes `idleTimeoutMs` without a byte (a content-length larger
+ * than what is sent, or a client that stalls) is answered with 408 and the
+ * connection is closed, so a slow or lying client cannot hold a socket open.
+ *
  * The exchange settles exactly once: either `next` is called (body complete),
  * or an error response is sent, or the client is gone. After that no listener
  * does anything, so a late error or disconnect cannot reach `next` or write a
  * second response.
  */
-export function rawBody({ limit = MAX_BODY_BYTES }: RawBodyOptions = {}) {
+export function rawBody({
+  limit = MAX_BODY_BYTES,
+  idleTimeoutMs = BODY_IDLE_TIMEOUT_MS,
+}: RawBodyOptions = {}) {
   return (req: Request, res: Response, next: NextFunction): void => {
     const announced = Number(req.headers['content-length']);
     const hasBody = announced > 0 || req.headers['transfer-encoding'] !== undefined;
@@ -54,8 +66,25 @@ export function rawBody({ limit = MAX_BODY_BYTES }: RawBodyOptions = {}) {
       res.end(JSON.stringify({ statusCode: status, error, message }));
     };
 
+    let idle: NodeJS.Timeout | undefined;
+    const armIdleTimer = () => {
+      clearTimeout(idle);
+      idle = setTimeout(onIdle, idleTimeoutMs);
+      idle.unref(); // a pending timer alone must not keep the process alive
+    };
+    const onIdle = () => {
+      if (settled) return;
+      if (rejected) {
+        abandon(); // an oversized upload that stalled while being drained
+        return;
+      }
+      settle();
+      respond(408, 'Request Timeout', 'Request body was not received in time');
+    };
+
     const settle = () => {
       settled = true;
+      clearTimeout(idle);
       req.off('data', onData);
       req.off('end', onEnd);
       req.off('close', onClose);
@@ -68,6 +97,7 @@ export function rawBody({ limit = MAX_BODY_BYTES }: RawBodyOptions = {}) {
     };
 
     const onData = (chunk: Buffer) => {
+      armIdleTimer();
       received += chunk.length;
       if (rejected) {
         // Discard the rest of an oversized body, up to the drain cap.
@@ -111,6 +141,7 @@ export function rawBody({ limit = MAX_BODY_BYTES }: RawBodyOptions = {}) {
       respond(413, 'Payload Too Large', 'Request body too large', false);
     }
 
+    armIdleTimer();
     req.on('data', onData);
     req.on('end', onEnd);
     req.on('close', onClose);
