@@ -242,6 +242,22 @@ npm run test:e2e
 - ✅ **Grafana dashboards** — Auto-provisioned datasource + dashboard on container start
 - ✅ **Structured logging** — Correlation-friendly service-scoped loggers
 
+### Outbox operations
+- A task event that cannot be published after the retry schedule is dead-lettered (`failedAt` set) and kept
+  for inspection. The runtime image has `dist/` only, so replay runs the compiled script, in the container:
+  ```bash
+  node dist/outbox/outbox-replay.js <row id>        # one row
+  node dist/outbox/outbox-replay.js --all           # every dead-lettered row
+  node dist/outbox/outbox-replay.js --help
+  ```
+  From a source checkout use `npm run outbox:replay -- <row id>` (after `npm run build`) or
+  `npm run outbox:replay:dev -- <row id>` (ts-node).
+- **Ordering guard.** Once a row is dead-lettered, later events of the same task are published. Replaying the
+  dead row would deliver it after them, and consumers are idempotent but not order-safe (the search index
+  would re-index a deleted task). So replay **refuses** a row when a later row for the same task and channel
+  was already sent, prints why, and exits 1. `--all` replays the safe rows and lists the refused ones. Add
+  `--force` to replay a refused row anyway.
+
 ### DevOps
 - ✅ **Docker Compose** — One-command local environment (17 containers)
 - ✅ **Kubernetes manifests** — Deployments, Services, ConfigMap, Secret template, Ingress, HPA in `k8s/`

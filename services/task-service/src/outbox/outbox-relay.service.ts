@@ -47,7 +47,7 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
 
   // Retry schedule and dead-letter limit: see outbox-config.ts. A row that has
   // failed `maxAttempts` times is marked failed and is no longer retried; it
-  // stays in the table for inspection and `npm run outbox:replay`.
+  // stays in the table for inspection and for `outbox-replay` (see README).
   readonly config = loadOutboxConfig();
 
   constructor(
@@ -94,7 +94,7 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
   /**
    * Deletes sent rows older than `retentionHours`, at most once an hour, in
    * batches of 1000 so no single statement holds locks for long. Rows that were
-   * dead-lettered are never deleted: they wait for `npm run outbox:replay`.
+   * dead-lettered are never deleted: they wait for `outbox-replay` (see README).
    * Returns how many rows were deleted.
    */
   async purgeIfDue(now: number = Date.now()): Promise<number> {
