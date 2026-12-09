@@ -122,6 +122,10 @@ describe('Gateway HTTP metrics', () => {
   });
 
   it('counts a completed request once, not again when the socket closes', async () => {
+    // The abort test above leaves an "aborted" series on this same route. Start
+    // from empty metrics so that any aborted series seen below came from this
+    // request alone.
+    register.resetMetrics();
     request.mockReturnValue(of({ status: 201, data: {} }));
     await fetch(`${base}/api/tasks/finish-once-path`);
     await new Promise((resolve) => setTimeout(resolve, 150));
@@ -130,6 +134,6 @@ describe('Gateway HTTP metrics', () => {
     expect(body).toMatch(
       /http_requests_total\{method="GET",route="\/api\/tasks\/\*[a-z]*",status_code="201"\} 1\n/,
     );
-    expect(body).not.toMatch(/status_code="aborted"\} [2-9]/);
+    expect(body).not.toContain('status_code="aborted"');
   });
 });
