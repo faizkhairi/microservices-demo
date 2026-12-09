@@ -112,6 +112,43 @@ describe('ProxyController routes over real HTTP', () => {
     expect(downstreamUrl()).toBe('http://task.test/api/tasks/abcpath');
   });
 
+  describe('dot segments in the subpath', () => {
+    // node:http sends the path exactly as given, so raw ".." reaches Express.
+    it('rejects an encoded slash that decodes to a parent segment', async () => {
+      const res = await get('/api/tasks/..%2Fusers');
+
+      expect(res.status).toBe(400);
+      expect(request).not.toHaveBeenCalled();
+    });
+
+    it('rejects a literal ".." segment sent raw', async () => {
+      const res = await get('/api/tasks/a/../b');
+
+      expect(res.status).toBe(400);
+      expect(request).not.toHaveBeenCalled();
+    });
+
+    it('rejects a "." segment', async () => {
+      const res = await get('/api/tasks/a/./b');
+
+      expect(res.status).toBe(400);
+      expect(request).not.toHaveBeenCalled();
+    });
+
+    it('still forwards a segment that merely contains dots', async () => {
+      const res = await get('/api/tasks/a..b/v1.2');
+
+      expect(res.status).toBe(200);
+      expect(downstreamUrl()).toBe('http://task.test/api/tasks/a..b/v1.2');
+    });
+
+    it('forwards a space and a percent sign encoded', async () => {
+      await get('/api/tasks/a%20b/50%25');
+
+      expect(downstreamUrl()).toBe('http://task.test/api/tasks/a%20b/50%25');
+    });
+  });
+
   it.each([
     ['auth', 'http://auth.test'],
     ['users', 'http://user.test'],

@@ -1,4 +1,4 @@
-import { All, Controller, Req, Res } from '@nestjs/common';
+import { All, BadRequestException, Controller, Req, Res } from '@nestjs/common';
 import { HttpService } from '@nestjs/axios';
 import { Request, Response } from 'express';
 import { firstValueFrom } from 'rxjs';
@@ -129,7 +129,18 @@ export class ProxyController {
   ) {
     // Express 4 fills params[0] from the trailing `*`; it is undefined when
     // the request is the bare prefix, so never interpolate it directly.
-    const subPath: string = (req.params as Record<string, string>)?.[0] ?? '';
+    const rawSubPath: string = (req.params as Record<string, string>)?.[0] ?? '';
+    // The param is already decoded, so an encoded slash plus dots shows up
+    // here as "../". A dot segment would be normalised by the URL parser and
+    // could leave the service root for this prefix, so refuse it before
+    // calling anything.
+    const segments = rawSubPath === '' ? [] : rawSubPath.split('/');
+    if (segments.some((segment) => segment === '.' || segment === '..')) {
+      throw new BadRequestException('Invalid path');
+    }
+    // Re-encode each segment so decoded characters (spaces, percent signs,
+    // question marks, hashes) cannot change the meaning of the URL we build.
+    const subPath = segments.map(encodeURIComponent).join('/');
     const query = req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : '';
     const url = `${target.url}/api/${target.prefix}${subPath ? `/${subPath}` : ''}${query}`;
 
