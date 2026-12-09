@@ -67,6 +67,9 @@ export class CircuitBreakerService {
             statusCode: 503,
             error: 'Service Unavailable',
             message: `Service ${name} is currently unavailable`,
+            // opossum runs fail(), which opens the circuit once the threshold is
+            // crossed, before it calls the fallback, so the call that trips the
+            // circuit already reports 'open' (opossum lib/circuit.js, handleError).
             circuit: breaker.opened ? 'open' : breaker.halfOpen ? 'halfOpen' : 'closed',
           },
         };

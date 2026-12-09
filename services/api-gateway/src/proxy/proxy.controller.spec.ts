@@ -148,6 +148,22 @@ describe('ProxyController circuit breaking', () => {
     });
   });
 
+  it('reports the circuit as open on the very call that trips it', async () => {
+    request.mockImplementation(() => {
+      throw new Error('connect ECONNREFUSED');
+    });
+
+    for (let i = 0; i < 9; i++) {
+      const res = await call('proxyUsers');
+      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ circuit: 'closed' }));
+    }
+    // opossum opens the circuit before it runs the fallback, so the answer to
+    // the tripping call already says so.
+    const tripping = await call('proxyUsers');
+
+    expect(tripping.json).toHaveBeenCalledWith(expect.objectContaining({ circuit: 'open' }));
+  });
+
   it('relays 4xx answers without counting them against the circuit', async () => {
     request.mockReturnValue(reply(404, { message: 'not found' }));
 
