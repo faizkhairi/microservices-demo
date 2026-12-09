@@ -65,8 +65,14 @@ const AUTH_SCHEME_CREDENTIAL = /\b(Bearer|Basic)(\s+)[A-Za-z0-9\-._~+/]+=*/gi;
 // signature may be empty (unsecured JWT).
 const JWT_SHAPE = /eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/g;
 
+// `scheme://user:pass@host`. The password may itself contain `@`, so the
+// match runs to the last `@` before the path, query or fragment. A URL with
+// only a user name (no colon) is not matched.
+const URL_USERINFO = /\b([a-z][a-z0-9+.-]*:\/\/)[^\s/?#"'<>@:]*:[^\s/?#"'<>]*@/gi;
+
 function redactDirect(text: string): string {
   return text
+    .replace(URL_USERINFO, `$1${REDACTED}:${REDACTED}@`)
     .replace(AUTH_SCHEME_CREDENTIAL, `$1$2${REDACTED}`)
     .replace(JWT_SHAPE, REDACTED)
     .replace(SENSITIVE_PARAM, `$1$2=${REDACTED}`);
@@ -107,7 +113,9 @@ function hasSensitiveWhenDecoded(text: string): boolean {
 }
 
 /**
- * Replaces credentials found in `text`: `Bearer`/`Basic` values, JWT-shaped
+ * Replaces credentials found in `text`: the user and password of a
+ * `scheme://user:pass@host` URL (`scheme://REDACTED:REDACTED@host`),
+ * `Bearer`/`Basic` values, JWT-shaped
  * values (whatever they are called) and the value of every sensitive query
  * parameter. The scheme word is kept as written (`basic x` becomes
  * `basic REDACTED`). The scheme rule runs first so that

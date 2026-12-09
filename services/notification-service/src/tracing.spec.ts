@@ -147,6 +147,50 @@ describe('redactText', () => {
   });
 });
 
+describe('redactText with URL userinfo', () => {
+  it.each([
+    ['https://user:pass@host/x?keep=1', 'https://REDACTED:REDACTED@host/x?keep=1'],
+    ['redis://default:s3cret@cache:6379', 'redis://REDACTED:REDACTED@cache:6379'],
+    [
+      'postgresql://app:pw@db:5432/app?sslmode=require',
+      'postgresql://REDACTED:REDACTED@db:5432/app?sslmode=require',
+    ],
+    ['amqp+tls://u:p%40ss@mq/vhost', 'amqp+tls://REDACTED:REDACTED@mq/vhost'],
+    ['HTTP://User:Pass@host', 'HTTP://REDACTED:REDACTED@host'],
+  ])('redacts the userinfo of %s', (text, expected) => {
+    expect(redactText(text)).toBe(expected);
+  });
+
+  it('redacts a password that contains @', () => {
+    const out = redactText('https://user:p@ss@host/x');
+    expect(out).toBe('https://REDACTED:REDACTED@host/x');
+    expect(out).not.toContain('ss');
+  });
+
+  it('redacts a URL inside a longer message', () => {
+    expect(redactText('connect ECONNREFUSED redis://default:s3cret@cache:6379 (retry)')).toBe(
+      'connect ECONNREFUSED redis://REDACTED:REDACTED@cache:6379 (retry)',
+    );
+  });
+
+  it('leaves URLs without userinfo alone', () => {
+    for (const text of [
+      'http://host:8080/x',
+      'http://host/x?email=a@b.com',
+      'http://host:8080?email=a@b.com',
+      'mail me at a@b.com',
+    ]) {
+      expect(redactText(text)).toBe(text);
+    }
+  });
+
+  it('scrubs the userinfo in span attributes', () => {
+    const span = { name: 'n', attributes: { 'url.full': 'https://u:p@host/x' } };
+    redactSpan(span as never);
+    expect(span.attributes['url.full']).toBe('https://REDACTED:REDACTED@host/x');
+  });
+});
+
 describe('redactText with percent-encoded input', () => {
   it('redacts the query of a percent-encoded key', () => {
     const out = redactText('/x?%74oken=abc123&keep=1');
