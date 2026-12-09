@@ -38,6 +38,7 @@ import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';
  *  - a SQL double-quoted word is read as an identifier
  *  - SQL comment text is kept (only the free-text rules run on it)
  *  - a SQL block comment does not nest: the first closing mark ends it, so a quote after an inner one can open a literal and what follows it can be left
+ *  - free text that holds a SQL word (SELECT, INSERT, UPDATE, DELETE, WHERE or FROM) reads every `::` as a cast, so `password::hunter2` next to one is left
  *  - a backslash does not escape a quote in a plain SQL `'...'` literal
  *  - a dollar-quote tag longer than 64 characters is not recognised
  *  - the userinfo of a URL ends at the first `/` after `scheme://`, so a password with a raw `/` is not found, and a `file:` URL has none
@@ -557,7 +558,20 @@ function withMarkerKept(text: string, scrub: (body: string) => string): string {
  * tested on URL-shaped input, which redactText would redact structurally first.
  */
 export function redactPatterns(text: string): string {
-  return withMarkerKept(capText(text), redactPatternsOf);
+  return withMarkerKept(capText(text), withCastsKept);
+}
+
+// A message that quotes a statement (`SELECT "token"::text FROM t`) holds casts, not
+// `name: value` pairs. When the text has a SQL word each `::` is swapped for a
+// private-use mark while the patterns run, and put back after.
+const SQL_WORD = /\b(?:SELECT|INSERT|UPDATE|DELETE|WHERE|FROM)\b/i;
+const TEXT_CAST_MARK = '\uE001';
+const TEXT_CAST_MARK_PATTERN = /\uE001/g;
+
+function withCastsKept(text: string): string {
+  if (!SQL_WORD.test(text)) return redactPatternsOf(text);
+  const swapped = text.replace(TEXT_CAST_MARK_PATTERN, '').replace(/::/g, TEXT_CAST_MARK);
+  return redactPatternsOf(swapped).replace(TEXT_CAST_MARK_PATTERN, '::');
 }
 
 function redactPatternsOf(text: string): string {

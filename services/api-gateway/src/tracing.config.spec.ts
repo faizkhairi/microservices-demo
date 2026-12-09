@@ -691,8 +691,34 @@ describe('redactText with known secret shapes', () => {
     }
   });
 
-  // Outside a statement the :: guard does not apply: `password::hunter2` is a
-  // value after a colon, as it was before the cast rule.
+  // A message that quotes a statement (it holds SELECT, INSERT, UPDATE, DELETE,
+  // WHERE or FROM as a word) gets the same guard: `::` is a cast there.
+  it.each([
+    'error in SELECT "token"::text FROM users',
+    'failed: SELECT authorization::text FROM t WHERE id = 1',
+    'update failed: WHERE secret::text = $1',
+    'select api_key::bytea from t',
+  ])('does not read a :: cast in the SQL text of a message as a name: value pair in %s', (text) => {
+    expect(redactFull(text)).toBe(text);
+    const span = { name: 'n', events: [], attributes: { 'exception.message': text } };
+    redactSpan(span as never);
+    expect(span.attributes['exception.message']).toBe(text);
+  });
+
+  it('still redacts a secret in a message that quotes a statement', () => {
+    expect(redactFull('SELECT "token"::text FROM t, password=hunter2')).toBe(
+      'SELECT "token"::text FROM t, password=REDACTED',
+    );
+    expect(redactFull('FROM t token: abc123')).toBe('FROM t token: REDACTED');
+  });
+
+  // Pinned: a text that holds a SQL word reads every `::` as a cast.
+  it('pins that a name::value next to a SQL word is left', () => {
+    expect(redactFull('SELECT failed, password::hunter2')).toContain('hunter2');
+  });
+
+  // Outside a statement and with no SQL word the :: guard does not apply:
+  // `password::hunter2` is a value after a colon, as it was before the cast rule.
   it.each([
     ['password::hunter2', 'password:REDACTED'],
     ['token::abc', 'token:REDACTED'],
