@@ -52,11 +52,39 @@ describe('outbox configuration validation', () => {
     ).toThrow(/OUTBOX_BATCH_SIZE.*OUTBOX_MAX_ATTEMPTS/);
   });
 
-  it('requires the publish timeout to stay below the transaction timeout', () => {
-    const valid = loadOutboxConfig({});
-    expect(() =>
-      (outboxConfig as any).validateOutboxConfig({ ...valid, publishTimeoutMs: Number.POSITIVE_INFINITY }),
-    ).toThrow(/OUTBOX_PUBLISH_TIMEOUT_MS/);
+  // setTimeout and setInterval treat anything above 2^31 - 1 ms (about 24.8
+  // days) as 1 ms, so an over-large value would silently become a hot loop.
+  describe('timer limit (2147483647 ms)', () => {
+    const MAX = '2147483647';
+    const OVER = '2147483648';
+
+    it.each([
+      ['OUTBOX_POLL_INTERVAL_MS'],
+      ['OUTBOX_BACKOFF_CAP_MS'],
+      ['OUTBOX_PUBLISH_TIMEOUT_MS'],
+      ['OUTBOX_RETENTION_HOURS'],
+    ])('rejects a finite %s above the limit', (name) => {
+      expect(() => loadOutboxConfig({ [name]: OVER })).toThrow(new RegExp(`${name}.*2147483647`));
+    });
+
+    it('accepts the poll interval, backoff cap and retention exactly at the limit', () => {
+      expect(() =>
+        loadOutboxConfig({
+          OUTBOX_POLL_INTERVAL_MS: MAX,
+          OUTBOX_BACKOFF_CAP_MS: MAX,
+          OUTBOX_RETENTION_HOURS: MAX,
+        }),
+      ).not.toThrow();
+    });
+
+    it('rejects a publish timeout whose transaction timeout would pass the limit', () => {
+      // The row transaction outlasts the publish by TRANSACTION_MARGIN_MS.
+      expect(() => loadOutboxConfig({ OUTBOX_PUBLISH_TIMEOUT_MS: MAX })).toThrow(
+        /OUTBOX_PUBLISH_TIMEOUT_MS.*transaction timeout/,
+      );
+      const largest = String(2147483647 - outboxConfig.TRANSACTION_MARGIN_MS);
+      expect(() => loadOutboxConfig({ OUTBOX_PUBLISH_TIMEOUT_MS: largest })).not.toThrow();
+    });
   });
 
   describe('at service startup', () => {

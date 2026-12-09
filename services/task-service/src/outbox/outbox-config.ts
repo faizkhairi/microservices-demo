@@ -25,6 +25,9 @@ export interface OutboxConfig {
   retentionHours: number;
 }
 
+/** setTimeout and setInterval overflow above this and fire after 1 ms. */
+export const MAX_TIMER_MS = 2_147_483_647;
+
 /** Headroom on top of the publish timeout for the claim and the row update. */
 export const TRANSACTION_MARGIN_MS = 5000;
 
@@ -71,14 +74,29 @@ export function validateOutboxConfig(config: OutboxConfig): void {
   atLeast('OUTBOX_PUBLISH_TIMEOUT_MS', config.publishTimeoutMs, 1);
   atLeast('OUTBOX_RETENTION_HOURS', config.retentionHours, 1);
 
+  // Timer-backed settings must fit in a 32-bit timer delay. Retention is in
+  // hours and not a timer, but is held to the same bound so that the
+  // millisecond cutoff stays a valid Date.
+  const atMost = (name: string, value: number, max: number) => {
+    if (Number.isInteger(value) && value > max) {
+      problems.push(`${name} must be <= ${max} (got ${value})`);
+    }
+  };
+  atMost('OUTBOX_POLL_INTERVAL_MS', config.intervalMs, MAX_TIMER_MS);
+  atMost('OUTBOX_BACKOFF_CAP_MS', config.backoffCapMs, MAX_TIMER_MS);
+  atMost('OUTBOX_RETENTION_HOURS', config.retentionHours, MAX_TIMER_MS);
+
   if (config.backoffCapMs < config.backoffBaseMs) {
     problems.push(
       `OUTBOX_BACKOFF_CAP_MS (${config.backoffCapMs}) must be >= OUTBOX_BACKOFF_BASE_MS (${config.backoffBaseMs})`,
     );
   }
-  if (config.publishTimeoutMs >= transactionTimeoutMs(config)) {
+  // The row transaction outlasts the publish by TRANSACTION_MARGIN_MS, and its
+  // timeout is a timer too, so the publish timeout leaves room for the margin.
+  if (Number.isInteger(config.publishTimeoutMs) && transactionTimeoutMs(config) > MAX_TIMER_MS) {
     problems.push(
-      `OUTBOX_PUBLISH_TIMEOUT_MS (${config.publishTimeoutMs}) must be below the transaction timeout (${transactionTimeoutMs(config)})`,
+      `OUTBOX_PUBLISH_TIMEOUT_MS (${config.publishTimeoutMs}) plus the ${TRANSACTION_MARGIN_MS} ms transaction margin ` +
+        `must be <= ${MAX_TIMER_MS}, the largest timer delay; the transaction timeout would be ${transactionTimeoutMs(config)}`,
     );
   }
 
