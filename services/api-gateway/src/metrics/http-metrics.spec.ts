@@ -99,11 +99,17 @@ describe('Gateway HTTP metrics', () => {
   it('counts a request the client aborts before the response, with a bounded status label', async () => {
     // The handler never answers, so the only way the request ends is the abort.
     request.mockReturnValue(NEVER);
+    request.mockClear();
     const controller = new AbortController();
     const pending = fetch(`${base}/api/tasks/abort-me-path`, { signal: controller.signal }).catch(
       () => undefined,
     );
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    // Abort only once the request has reached the handler, so the route is
+    // matched and labelled; a fixed sleep races with a slow machine.
+    for (let i = 0; i < 200 && request.mock.calls.length === 0; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    expect(request).toHaveBeenCalledTimes(1);
     controller.abort();
     await pending;
 
