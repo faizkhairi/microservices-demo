@@ -19,6 +19,7 @@ function makeReq(
   return {
     method,
     url,
+    originalUrl: url,
     params: subPath === undefined ? {} : { 0: subPath },
     headers,
     body: undefined,
@@ -44,7 +45,11 @@ describe('ProxyController circuit breaking', () => {
     path = 'list',
   ) => {
     const res = makeRes();
-    await controller[method](makeReq(`/api/x/${path}?a=1`, 'GET', path), res as unknown as Response);
+    const prefix = { proxyTasks: 'tasks', proxyUsers: 'users', proxyAuth: 'auth', proxyNotifications: 'notifications' }[method];
+    await controller[method](
+      makeReq(`/api/${prefix}/${path}?a=1`, 'GET', path),
+      res as unknown as Response,
+    );
     return res;
   };
 

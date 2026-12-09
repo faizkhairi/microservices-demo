@@ -112,6 +112,27 @@ describe('ProxyController routes over real HTTP', () => {
     expect(downstreamUrl()).toBe('http://task.test/api/tasks/abcpath');
   });
 
+  describe('encoded slashes in the subpath', () => {
+    it('keeps an encoded slash inside one segment', async () => {
+      const res = await get('/api/tasks/a%2Fb');
+
+      expect(res.status).toBe(200);
+      expect(downstreamUrl()).toBe('http://task.test/api/tasks/a%2Fb');
+    });
+
+    it('keeps an encoded slash next to real segment boundaries', async () => {
+      await get('/api/tasks/x/a%2Fb/y?next=%2Fhome');
+
+      expect(downstreamUrl()).toBe('http://task.test/api/tasks/x/a%2Fb/y?next=%2Fhome');
+    });
+
+    it('matches the route prefix case-insensitively like Express does', async () => {
+      await get('/API/Tasks/abc');
+
+      expect(downstreamUrl()).toBe('http://task.test/api/tasks/abc');
+    });
+  });
+
   describe('dot segments in the subpath', () => {
     // node:http sends the path exactly as given, so raw ".." reaches Express.
     it('rejects an encoded slash that decodes to a parent segment', async () => {
@@ -130,6 +151,27 @@ describe('ProxyController routes over real HTTP', () => {
 
     it('rejects a "." segment', async () => {
       const res = await get('/api/tasks/a/./b');
+
+      expect(res.status).toBe(400);
+      expect(request).not.toHaveBeenCalled();
+    });
+
+    it('rejects dot segments hidden inside one encoded segment', async () => {
+      const res = await get('/api/tasks/a%2F..%2Fb');
+
+      expect(res.status).toBe(400);
+      expect(request).not.toHaveBeenCalled();
+    });
+
+    it('rejects an encoded dot segment', async () => {
+      const res = await get('/api/tasks/%2e%2e/users');
+
+      expect(res.status).toBe(400);
+      expect(request).not.toHaveBeenCalled();
+    });
+
+    it('rejects a malformed percent escape', async () => {
+      const res = await get('/api/tasks/%zz');
 
       expect(res.status).toBe(400);
       expect(request).not.toHaveBeenCalled();

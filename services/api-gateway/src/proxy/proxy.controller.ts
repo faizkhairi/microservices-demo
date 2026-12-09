@@ -163,26 +163,58 @@ export class ProxyController {
     return result;
   };
 
+  /**
+   * Builds the downstream sub path and query from the raw request URL.
+   *
+   * Express 4 decodes `req.params`, so `a%2Fb` would arrive as `a/b` and turn
+   * one segment into two. The raw `originalUrl` is split on `/` first, and
+   * only then is each segment decoded, checked and encoded again, so an
+   * encoded slash stays inside its segment.
+   */
+  private downstreamPath(
+    req: Request,
+    prefix: string,
+  ): { subPath: string; query: string } {
+    const rawUrl = req.originalUrl ?? req.url;
+    const queryStart = rawUrl.indexOf('?');
+    const rawPath = queryStart === -1 ? rawUrl : rawUrl.slice(0, queryStart);
+    const query = queryStart === -1 ? '' : rawUrl.slice(queryStart);
+
+    // Express matches the route prefix case-insensitively, so slice by length.
+    const routePrefix = `/api/${prefix}`;
+    const rest = rawPath.slice(routePrefix.length);
+    if (rest !== '' && !rest.startsWith('/')) {
+      throw new BadRequestException('Invalid path');
+    }
+    const rawSegments = rest === '' || rest === '/' ? [] : rest.slice(1).split('/');
+
+    const segments = rawSegments.map((raw) => {
+      let decoded: string;
+      try {
+        decoded = decodeURIComponent(raw);
+      } catch {
+        throw new BadRequestException('Invalid path');
+      }
+      // A dot segment would be normalised by the URL parser and could leave
+      // the service root for this prefix, and a downstream that decodes `%2F`
+      // would see one inside a single segment as a separator, so refuse both.
+      if (decoded.split('/').some((part) => part === '.' || part === '..')) {
+        throw new BadRequestException('Invalid path');
+      }
+      // Re-encode so decoded characters (spaces, percent signs, question
+      // marks, hashes, slashes) cannot change the meaning of the URL we build.
+      return encodeURIComponent(decoded);
+    });
+
+    return { subPath: segments.join('/'), query };
+  }
+
   private async forward(
     target: Target,
     req: Request,
     res: Response,
   ) {
-    // Express 4 fills params[0] from the trailing `*`; it is undefined when
-    // the request is the bare prefix, so never interpolate it directly.
-    const rawSubPath: string = (req.params as Record<string, string>)?.[0] ?? '';
-    // The param is already decoded, so an encoded slash plus dots shows up
-    // here as "../". A dot segment would be normalised by the URL parser and
-    // could leave the service root for this prefix, so refuse it before
-    // calling anything.
-    const segments = rawSubPath === '' ? [] : rawSubPath.split('/');
-    if (segments.some((segment) => segment === '.' || segment === '..')) {
-      throw new BadRequestException('Invalid path');
-    }
-    // Re-encode each segment so decoded characters (spaces, percent signs,
-    // question marks, hashes) cannot change the meaning of the URL we build.
-    const subPath = segments.map(encodeURIComponent).join('/');
-    const query = req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : '';
+    const { subPath, query } = this.downstreamPath(req, target.prefix);
     const url = `${target.url}/api/${target.prefix}${subPath ? `/${subPath}` : ''}${query}`;
 
     const forwardHeaders = forwardableHeaders(req.headers as Record<string, string>);
