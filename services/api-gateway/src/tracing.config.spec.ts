@@ -691,6 +691,22 @@ describe('redactText with known secret shapes', () => {
     }
   });
 
+  // A comment in a statement is text, not SQL: `password::hunter2` in it is a
+  // name: value pair as it is anywhere else.
+  it.each([
+    ['SELECT 1 /* password::hunter2 */', 'SELECT ? /* password:REDACTED */'],
+    [`SELECT 1 ${'-'.repeat(2)} token::abc123
+FROM t`, `SELECT ? ${'-'.repeat(2)} token:REDACTED
+FROM t`],
+    ['SELECT "token"::text /* token::abc123 */ FROM t', 'SELECT "token"::text /* token:REDACTED */ FROM t'],
+  ])('still redacts a name::value inside a SQL comment in %j', (statement, expected) => {
+    for (const key of ['db.statement', 'db.query.text']) {
+      const span = { name: 'n', attributes: { [key]: statement } };
+      redactSpan(span as never);
+      expect(span.attributes[key]).toBe(expected);
+    }
+  });
+
   // A message that quotes a statement (it holds SELECT, INSERT, UPDATE, DELETE,
   // WHERE or FROM as a word) gets the same guard: `::` is a cast there.
   it.each([

@@ -541,7 +541,14 @@ function redactedDecodedView(text: string): string | null {
  * decoded).
  */
 export function redactText(text: string): string {
-  return redactPatterns(withMarkerKept(capText(text), redactUrlsInText));
+  return scrubText(text, true);
+}
+
+// `keepCasts` is false for a statement attribute: its real casts are already
+// marked (CAST_MARK), and a `::` left in it is in a comment, where it is text.
+function scrubText(text: string, keepCasts: boolean): string {
+  const urlsDone = withMarkerKept(capText(text), redactUrlsInText);
+  return withMarkerKept(capText(urlsDone), keepCasts ? withCastsKept : redactPatternsOf);
 }
 
 // The scrub runs on the text without its truncation marker, which goes back on
@@ -872,7 +879,7 @@ function redactAttributeString(key: string, input: string): string {
     // sanitiser swaps each one for CAST_MARK so the free-text rules do not read it
     // as a colon; the marks go back to `::` afterwards.
     const swapped = sanitizeSql(value.replace(CAST_MARK_PATTERN, ''));
-    return redactText(marked(swapped)).replace(CAST_MARK_PATTERN, '::');
+    return scrubText(marked(swapped), false).replace(CAST_MARK_PATTERN, '::');
   }
   if (QUERY_ATTRIBUTES.has(key)) {
     const lead = value.startsWith('?') ? '?' : '';
