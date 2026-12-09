@@ -1,5 +1,6 @@
 import {
   Injectable,
+  Logger,
   ConflictException,
   UnauthorizedException,
   NotFoundException,
@@ -18,6 +19,8 @@ const REFRESH_TOKEN_TYP = 'refresh';
 
 @Injectable()
 export class AuthService {
+  private readonly logger = new Logger(AuthService.name);
+
   constructor(
     private prisma: PrismaService,
     private jwtService: JwtService,
@@ -96,7 +99,12 @@ export class AuthService {
   }
 
   /**
-   * Refresh access token using refresh token
+   * Refresh access token using refresh token.
+   *
+   * Reuse is detected and logged: a genuine refresh token with no row gets a
+   * 401 and a warning with the user id. Other sessions are not revoked, because
+   * telling the stolen chain from the user's other devices needs a token
+   * family (a `familyId` column), which the schema does not have yet.
    */
   async refreshTokens(refreshToken: string) {
     // The token must be a genuine refresh token: valid signature and expiry,
@@ -126,11 +134,13 @@ export class AuthService {
       });
 
       if (!storedToken) {
-        // A genuine refresh token with no row was already rotated (or logged
-        // out), so someone is replaying it. Revoke every session of that
-        // user, including the newer token the rotation issued. This commits
-        // (the 401 is thrown after the transaction), so it is not rolled back.
-        await tx.refreshToken.deleteMany({ where: { userId } });
+        // A genuine refresh token with no row was already rotated or logged
+        // out. That is also what a harmless duplicate request after the
+        // commit looks like, so it is only logged and refused. Other sessions
+        // of the user are left alone: without a token family (a familyId
+        // column, not part of the schema) there is no way to tell the stolen
+        // chain from the user's other devices, and revoking them all would
+        // sign the user out everywhere on a double submit.
         return { kind: 'reused' as const };
       }
 
@@ -153,6 +163,10 @@ export class AuthService {
       return { kind: 'rotated' as const, tokens };
     });
 
+    if (outcome.kind === 'reused') {
+      // The user id is logged, never the token itself.
+      this.logger.warn(`Refresh token reuse detected for user ${userId}`);
+    }
     if (outcome.kind === 'expired') {
       throw new UnauthorizedException('Refresh token expired');
     }

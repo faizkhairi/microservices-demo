@@ -1,6 +1,6 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { JwtService } from '@nestjs/jwt';
-import { ConflictException, UnauthorizedException, NotFoundException } from '@nestjs/common';
+import { ConflictException, Logger, UnauthorizedException, NotFoundException } from '@nestjs/common';
 import * as bcrypt from 'bcrypt';
 import { AuthService } from './auth.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -291,16 +291,21 @@ describe('AuthService', () => {
       expect(prisma.refreshToken.create).not.toHaveBeenCalled();
     });
 
-    it('treats a genuine refresh token with no row as reuse and revokes all tokens of that user', async () => {
+    it('answers a genuine refresh token with no row with 401, logs a warning and revokes nothing', async () => {
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
       prisma.refreshToken.findUnique.mockResolvedValue(null);
-      prisma.refreshToken.deleteMany.mockResolvedValue({ count: 2 });
+      const token = signRefresh();
 
-      await expect(service.refreshTokens(signRefresh())).rejects.toBeInstanceOf(
-        UnauthorizedException,
-      );
+      await expect(service.refreshTokens(token)).rejects.toBeInstanceOf(UnauthorizedException);
 
-      expect(prisma.refreshToken.deleteMany).toHaveBeenCalledWith({ where: { userId: 'user-1' } });
+      expect(warn).toHaveBeenCalledTimes(1);
+      const message = String(warn.mock.calls[0][0]);
+      expect(message).toContain('user-1');
+      expect(message).not.toContain(token);
+      expect(prisma.refreshToken.deleteMany).not.toHaveBeenCalled();
+      expect(prisma.refreshToken.delete).not.toHaveBeenCalled();
       expect(prisma.refreshToken.create).not.toHaveBeenCalled();
+      warn.mockRestore();
     });
 
     it('rejects an access token (no typ claim) even if its string is in the database', async () => {

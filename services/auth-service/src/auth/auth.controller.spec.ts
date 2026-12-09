@@ -1,6 +1,6 @@
 import * as http from 'http';
 import { AddressInfo } from 'net';
-import { Global, INestApplication, Module, ValidationPipe } from '@nestjs/common';
+import { Global, INestApplication, Logger, Module, ValidationPipe } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { PrismaService } from '../prisma/prisma.service';
@@ -266,11 +266,12 @@ describe('Auth endpoints over HTTP', () => {
     expect((await call('GET', '/auth/me', { token: winner.json.accessToken })).status).toBe(200);
   });
 
-  it('answers a replayed, already rotated refresh token with 401 and revokes the newer token too', async () => {
+  it('answers a replayed, already rotated refresh token with 401, logs it and keeps the other sessions', async () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
     const { refreshToken: first, user } = await registerAndLogin('reuse@example.com');
     const rotated = await call('POST', '/auth/refresh', { body: { refreshToken: first } });
     expect(rotated.status).toBe(200);
-    // A second session of the same user must be revoked as well.
+    // A second session of the same user must survive the replay.
     const other = await call('POST', '/auth/login', {
       body: { email: 'reuse@example.com', password: 'correct-horse-battery' },
     });
@@ -279,12 +280,16 @@ describe('Auth endpoints over HTTP', () => {
     const replay = await call('POST', '/auth/refresh', { body: { refreshToken: first } });
 
     expect(replay.status).toBe(401);
-    expect(prisma.refreshTokens.filter((r) => r.userId === user.id)).toHaveLength(0);
+    expect(prisma.refreshTokens.filter((r) => r.userId === user.id)).toHaveLength(2);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0][0])).toContain(user.id);
+    expect(String(warn.mock.calls[0][0])).not.toContain(first);
     for (const token of [rotated.json.refreshToken, other.json.refreshToken]) {
       expect((await call('POST', '/auth/refresh', { body: { refreshToken: token } })).status).toBe(
-        401,
+        200,
       );
     }
+    warn.mockRestore();
   });
 
   it('does not revoke other users when a token is replayed', async () => {

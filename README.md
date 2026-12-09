@@ -233,6 +233,7 @@ npm run test:e2e
 ### Security
 - ✅ **JWT authentication** — Stateless auth with 15-minute access tokens
 - ✅ **Refresh tokens** — 7-day expiration for secure re-authentication
+- ✅ **Refresh rotation** — each refresh token works once; reuse of a rotated token is detected and logged (401 plus a warning with the user id). Other sessions are not revoked, because family-scoped revocation would need a `familyId` column on the refresh token table (not done)
 - ✅ **Bcrypt password hashing** — Industry-standard (salt rounds: 10)
 - ✅ **Rate limiting** — 100 req/min per IP at API Gateway
 - ✅ **Owner-only access** — Users can only access their own data
