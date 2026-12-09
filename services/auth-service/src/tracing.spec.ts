@@ -1960,6 +1960,24 @@ describe('redactSpan database statements', () => {
     expect(sql(statement)).toBe(expected);
   });
 
+  // A comment is skipped, so a quote inside it does not open a literal that would
+  // swallow (or mis-pair) what follows. The comment text itself is kept.
+  // `DD` is the SQL line comment marker (two hyphens), spelled out here.
+  const DD = '-'.repeat(2);
+  it.each([
+    [`SELECT 1 ${DD} it's a note\nWHERE a = 'x'`, `SELECT ? ${DD} it's a note\nWHERE a = ?`],
+    ["SELECT 1 /* don't */ , 'x'", "SELECT ? /* don't */ , ?"],
+    [`SELECT 1 ${DD} open 'quote`, `SELECT ? ${DD} open 'quote`],
+    ["SELECT 1 /* open ' comment", "SELECT ? /* open ' comment"],
+    [`SELECT 5 /* a */ + 6 ${DD} b\n+ 7`, `SELECT ? /* a */ + ? ${DD} b\n+ ?`],
+    [`SELECT '${DD}not a comment', '/*x*/', 2`, 'SELECT ?, ?, ?'],
+    [`SELECT $$${DD} x$$, 1`, 'SELECT ?, ?'],
+    [`SELECT "a${DD}b" FROM t ${DD} c\nWHERE x = 1`, `SELECT "a${DD}b" FROM t ${DD} c\nWHERE x = ?`],
+    [`SELECT 1${DD}2`, `SELECT ?${DD}2`],
+  ])('skips the comments in %j', (statement, expected) => {
+    expect(sql(statement)).toBe(expected);
+  });
+
   it('treats a backslash as an ordinary character in a plain string', () => {
     expect(sql("SELECT 'C:\\' , 1")).toBe('SELECT ? , ?');
   });

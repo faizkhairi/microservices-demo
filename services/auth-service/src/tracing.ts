@@ -569,7 +569,7 @@ const redactWholeValue = (value: unknown): unknown =>
 // every value, whatever the column is called (`SET reset_token = ? WHERE id = ?`).
 // This is a single left to right scan, so it is linear. It knows: '...' with ''
 // inside, E'...' with backslash escapes, $tag$...$tag$, and numbers (decimal,
-// exponent, hex). Placeholders (`$1`, `?`, `:name`, `@p1`, `%s`), identifiers
+// exponent, hex). Comments (line and block) are skipped, kept as text. Placeholders (`$1`, `?`, `:name`, `@p1`, `%s`), identifiers
 // and "quoted" or `quoted` identifiers are kept. A literal that is not closed
 // runs to the end of the statement.
 const DB_STATEMENT_ATTRIBUTES = new Set(['db.statement', 'db.query.text']);
@@ -607,6 +607,14 @@ function sanitizeSql(sql: string): string {
       if (escapeString) out = out.slice(0, -1);
       out += '?';
       i = endOfString(sql, i, escapeString);
+    } else if ((ch === '-' && sql[i + 1] === '-') || (ch === '/' && sql[i + 1] === '*')) {
+      // A comment: two hyphens to the end of the line, or `/* ... */`. It is kept as
+      // text and not scanned, so a quote inside it opens no literal.
+      const block = ch === '/';
+      const close = sql.indexOf(block ? '*/' : '\n', i + 2);
+      const end = close === -1 ? sql.length : close + (block ? 2 : 0);
+      out += sql.slice(i, end);
+      i = end;
     } else if (ch === '"' || ch === '`') {
       const close = sql.indexOf(ch, i + 1);
       const end = close === -1 ? sql.length : close + 1;
