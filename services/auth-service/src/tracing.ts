@@ -4,25 +4,35 @@ import { getNodeAutoInstrumentations } from '@opentelemetry/auto-instrumentation
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';
 
 /*
- * What is redacted, and how far to trust it.
+ * What is redacted, and how far to trust it. ARCHITECTURE.md (Tracing) has the
+ * full table; each limit below is pinned by a spec.
  *
- * EXACT, by structure (no name list): URL attributes (every query value, the
- * userinfo and the fragment), header attributes (an allowlist of safe names,
- * everything else is replaced) and process.command_args / process.command_line
- * (only the executable and the script are kept).
+ * EXACT, by structure (no name list):
+ *  - URL attributes: every query value, matrix parameter values, query parts
+ *    with no `=`, the userinfo and the fragment. Path segments are NOT touched;
+ *  - header attributes: an allowlist of safe names, everything else is replaced;
+ *  - any attribute whose key ends in a credential word (`login.password`);
+ *  - db.statement and db.query.text: string and numeric literals become `?`;
+ *  - process.command, process.command_args and process.command_line: the
+ *    executable, the node flag names and the script are kept.
  *
  * BEST EFFORT, by pattern: free text (span names, exception messages and
- * stacktraces, db.statement, every other string attribute). redactText finds
- * credential names, `Bearer`/`Basic` values, JWTs and URL userinfo in prose. It
- * cannot know what a secret looks like, so it will miss some. Known limits:
- *  - a delimiter that is encoded twice in front of a scheme word;
- *  - a literal space followed by an encoded token character;
+ * stacktraces, every other string attribute, capped at 32 KB). redactText finds
+ * URLs, credential names, `Bearer`/`Basic` values, JWTs, fixed secret shapes
+ * and URL userinfo in prose. It cannot know what a secret looks like, so it
+ * will miss some. Known limits:
+ *  - path segments, in URLs and in text;
  *  - an encoded scheme word (`%42earer`);
- *  - a quoted value that holds escaped quotes;
- *  - values nested inside objects that were already turned into text;
+ *  - a literal space or an encoded space inside a credential;
  *  - a space around the equals sign (`password = x`);
- *  - the tail of a JWE (five segments).
- * Keep secrets out of span names and messages at the source.
+ *  - an unquoted colon value keeps every word after the first;
+ *  - a quoted value that holds escaped quotes;
+ *  - an attribute value that is an object;
+ *  - the segments after the third of a JWE;
+ *  - a name that does not end in a credential word, or has a prefix over 64
+ *    characters;
+ *  - a double-quoted word in a SQL statement (read as an identifier).
+ * Keep secrets out of URL paths, span names and messages at the source.
  */
 
 const DEFAULT_SERVICE_NAME = 'auth-service';
