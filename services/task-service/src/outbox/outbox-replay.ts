@@ -1,5 +1,7 @@
 import { PrismaClient } from '@prisma/client';
 
+type ReplayDb = Pick<PrismaClient, 'outboxEvent' | '$executeRaw'>;
+
 export const REPLAY_HELP = `Put dead-lettered outbox rows back in the queue.
 
 Usage (inside the running container, or any shell with DATABASE_URL set):
@@ -19,10 +21,13 @@ dead-lettered, so a replayed row would reach consumers after them, out of
 order. Consumers are idempotent but not order-safe (the search index would
 re-index a task that was already deleted). By default a row is therefore
 REFUSED when a later row for the same task and channel has already been sent,
-and the reason is printed. --all replays the safe rows and lists the refused
-ones. Pass --force to replay a refused row anyway, when you have checked that
-its consumers can take it out of order. The exit code is 1 when any row was
-refused or the arguments are wrong.
+and the reason is printed. The check and the re-queue are one SQL statement,
+so a later row sent while the command runs cannot slip past it; if that
+happens the row is reported as refused (raced) and left dead-lettered.
+--all replays the safe rows and lists the refused ones. Pass --force to
+replay a refused row anyway, when you have checked that its consumers can
+take it out of order. The exit code is 1 when any row was refused or the
+arguments are wrong.
 `;
 
 export type ReplayTarget = { id: string } | { all: true };
@@ -63,8 +68,56 @@ export function parseReplayArgs(argv: string[]): ReplayArgs {
   throw new Error('Usage: outbox-replay <row id> | --all [--force]. Use --help for details.');
 }
 
+/**
+ * Re-queues one dead-lettered row (KAFKA or BULLMQ), unless a later row of the same task and
+ * channel has been sent. The check and the update are one statement, so the
+ * answer cannot go stale between them: a relay publishing a later row of the
+ * task at that moment either commits first (this updates nothing) or after
+ * (the row was legitimately re-queued first). Returns the number of rows
+ * changed: 0 means refused, raced, or no longer dead-lettered.
+ *
+ * It resets the same columns as the unconditional path: failedAt, attempts and
+ * nextAttemptAt (null means due now).
+ */
+async function requeueUnlessLaterSent(prisma: ReplayDb, id: string): Promise<number> {
+  return prisma.$executeRaw`
+    UPDATE "outbox_events" AS o
+    SET "failedAt" = NULL, "attempts" = 0, "nextAttemptAt" = NULL
+    WHERE o."id" = ${id}
+      AND o."failedAt" IS NOT NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM "outbox_events" l
+        WHERE l."aggregateId" = o."aggregateId"
+          AND l."channel" = o."channel"
+          AND l."seq" > o."seq"
+          AND l."sentAt" IS NOT NULL
+      )`;
+}
+
+async function explainRefusal(
+  prisma: ReplayDb,
+  row: { id: string; aggregateId: string; channel: string; seq: bigint },
+): Promise<RefusedRow> {
+  const later = await prisma.outboxEvent.findFirst({
+    where: {
+      aggregateId: row.aggregateId,
+      channel: row.channel as 'KAFKA' | 'BULLMQ',
+      seq: { gt: row.seq },
+      sentAt: { not: null },
+    },
+    select: { id: true },
+    orderBy: { seq: 'asc' },
+  });
+  const reason = later
+    ? `a later ${row.channel} event of task ${row.aggregateId} (row ${later.id}) was already sent, ` +
+      'so replaying this one would deliver it out of order. Re-run with --force to replay it anyway.'
+    : 'it was not re-queued: it is no longer dead-lettered, or a later event of the task was sent at the ' +
+      'same moment (raced). Nothing was changed; check the row and re-run if it is still dead-lettered.';
+  return { id: row.id, aggregateId: row.aggregateId, channel: row.channel, reason };
+}
+
 export async function replayDeadLettered(
-  prisma: Pick<PrismaClient, 'outboxEvent'>,
+  prisma: ReplayDb,
   target: ReplayTarget,
   options: ReplayOptions = { force: false },
 ): Promise<ReplayResult> {
@@ -78,44 +131,44 @@ export async function replayDeadLettered(
   });
 
   const refused: RefusedRow[] = [];
-  const replayable: string[] = [];
+  const unconditional: string[] = [];
+  let replayed = 0;
 
   for (const row of dead) {
-    if (!options.force) {
-      // A sent row after this one means consumers already saw a newer event of
-      // the same task on this channel.
-      const later = await prisma.outboxEvent.findFirst({
-        where: {
-          aggregateId: row.aggregateId,
-          channel: row.channel,
-          seq: { gt: row.seq },
-          sentAt: { not: null },
-        },
-        select: { id: true },
-        orderBy: { seq: 'asc' },
-      });
-      if (later) {
-        refused.push({
-          id: row.id,
-          aggregateId: row.aggregateId,
-          channel: row.channel,
-          reason:
-            `a later ${row.channel} event of task ${row.aggregateId} (row ${later.id}) was already sent, ` +
-            'so replaying this one would deliver it out of order. Re-run with --force to replay it anyway.',
-        });
-        continue;
-      }
+    if (options.force) {
+      unconditional.push(row.id);
+      continue;
     }
-    replayable.push(row.id);
+    const changed = await requeueUnlessLaterSent(prisma, row.id);
+    if (changed > 0) {
+      replayed += changed;
+    } else {
+      refused.push(await explainRefusal(prisma, row));
+    }
   }
 
-  if (replayable.length === 0) return { replayed: 0, refused };
+  if (unconditional.length > 0) {
+    const result = await prisma.outboxEvent.updateMany({
+      where: { id: { in: unconditional }, failedAt: { not: null } },
+      data: { failedAt: null, attempts: 0, nextAttemptAt: null },
+    });
+    replayed += result.count;
+  }
+  return { replayed, refused };
+}
 
-  const result = await prisma.outboxEvent.updateMany({
-    where: { id: { in: replayable }, failedAt: { not: null } },
-    data: { failedAt: null, attempts: 0, nextAttemptAt: null },
-  });
-  return { replayed: result.count, refused };
+/** Runs a replay, prints the outcome, and returns the process exit code. */
+export async function runReplay(
+  prisma: ReplayDb,
+  args: ReplayArgs,
+  out: Pick<Console, 'log' | 'error'> = console,
+): Promise<number> {
+  const { replayed, refused } = await replayDeadLettered(prisma, args, { force: args.force });
+  out.log(`Re-queued ${replayed} dead-lettered outbox row(s)`);
+  for (const row of refused) {
+    out.error(`Refused ${row.id}: ${row.reason}`);
+  }
+  return refused.length > 0 ? 1 : 0;
 }
 
 async function main(argv: string[]): Promise<number> {
@@ -127,12 +180,7 @@ async function main(argv: string[]): Promise<number> {
   const args = parseReplayArgs(argv);
   const prisma = new PrismaClient();
   try {
-    const { replayed, refused } = await replayDeadLettered(prisma, args, { force: args.force });
-    console.log(`Re-queued ${replayed} dead-lettered outbox row(s)`);
-    for (const row of refused) {
-      console.error(`Refused ${row.id}: ${row.reason}`);
-    }
-    return refused.length > 0 ? 1 : 0;
+    return await runReplay(prisma, args);
   } finally {
     await prisma.$disconnect();
   }
