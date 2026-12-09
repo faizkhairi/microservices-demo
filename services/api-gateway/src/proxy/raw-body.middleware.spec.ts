@@ -158,21 +158,26 @@ describe('rawBody middleware', () => {
     }, 4000);
 
     it('does not time out a slow body that keeps making progress', async () => {
-      const res = (await send({ 'content-length': 8 }, (req) => {
+      // Writes 200 ms apart against a 600 ms idle timeout: a 400 ms margin, so a
+      // busy parallel worker cannot make a healthy upload look stalled.
+      options = { idleTimeoutMs: 600 };
+      const started = Date.now();
+      const res = (await send({ 'content-length': 10 }, (req) => {
         let sent = 0;
         const timer = setInterval(() => {
           req.write('ab');
-          if (++sent === 4) {
+          if (++sent === 5) {
             clearInterval(timer);
             req.end();
           }
-        }, 100);
+        }, 200);
       })) as { status: number };
 
-      // 400 ms in total, well past one idle period, but never idle for 150 ms.
+      // About 1000 ms in total, past one idle period, but never idle for 600 ms.
       expect(res.status).toBe(200);
-      expect(nextCalls[0].body?.toString()).toBe('abababab');
-    }, 4000);
+      expect(Date.now() - started).toBeGreaterThan(600);
+      expect(nextCalls[0].body?.toString()).toBe('ababababab');
+    }, 5000);
 
     it('answers 408 at the absolute deadline for a client that trickles bytes inside the idle window', async () => {
       // A byte every 100 ms never idles for 400 ms, so only the total
