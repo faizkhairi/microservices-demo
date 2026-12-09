@@ -139,6 +139,9 @@ describe('replayDeadLettered', () => {
     expect(lockSql).toContain('"aggregateId" =');
     expect(lockSql).toContain('"channel" =');
     expect(lockSql).toContain('"seq" >');
+    // Only unsent rows are locked: a row already sent is visible to the UPDATE
+    // without a lock, and locking it would block the relay's purge for nothing.
+    expect(lockSql).toContain('"sentAt" IS NULL');
     expect(lockSql).toMatch(/FOR UPDATE\s*$/);
     expect(lockSql).not.toMatch(/SKIP LOCKED/i);
     expect(lockParams).toEqual(['task-1', 'KAFKA', 5n]);

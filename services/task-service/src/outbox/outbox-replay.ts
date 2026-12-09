@@ -103,6 +103,15 @@ const REPLAY_TX_TIMEOUT_MS = 60_000;
  * REPEATABLE READ the snapshot would be taken before the wait, so the
  * isolation level is set explicitly.
  *
+ * The lock read takes only rows with sentAt NULL. A row that is already sent
+ * needs no lock: the UPDATE sees it through its own snapshot. A row that is in
+ * flight shows NULL in the lock read's snapshot (the relay has not committed),
+ * so it still matches and the read waits for it. When the relay commits during
+ * the wait, Postgres re-checks the row, finds sentAt set and drops it from the
+ * locked set; the UPDATE that follows then sees sentAt and refuses the row.
+ * Without the condition the read would lock every later sent row of the task
+ * (up to the retention window) and block the purge of those rows meanwhile.
+ *
  * The lock read also queues the relays for these rows (they skip locked rows),
  * which is harmless: the transaction is short. Not run against a live
  * database here.
@@ -126,6 +135,7 @@ async function requeueUnlessLaterSent(
         WHERE "aggregateId" = ${row.aggregateId}
           AND "channel" = ${row.channel}::"OutboxChannel"
           AND "seq" > ${row.seq}
+          AND "sentAt" IS NULL
         FOR UPDATE`;
       return tx.$executeRaw`
         UPDATE "outbox_events" AS o
