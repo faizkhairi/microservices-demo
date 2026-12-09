@@ -94,6 +94,9 @@ config:
 # None of these have a default: the chart fails to render until all are set.
 #   jwtSecret          at least 32 characters (user tokens)
 #   serviceJwtSecret   at least 32 characters, a different value (service tokens)
+#   The chart only checks length and that the two differ. The services are the
+#   gate: at start-up they also reject placeholders, padding, fewer than 10
+#   distinct characters and a repeated short pattern. Use generated values.
 #   *DatabaseUrl       full connection string, contains the DB password
 # Example:
 #   helm install microservices-demo ./helm/microservices-demo -n microservices-demo --create-namespace \
