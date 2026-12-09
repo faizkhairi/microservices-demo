@@ -383,6 +383,54 @@ describe('redactText with quoted, JSON and colon forms', () => {
     expect(redactText(text)).toBe(expected);
   });
 
+  it.each([
+    ['password: x', 'password: REDACTED'],
+    ['passwd: x', 'passwd: REDACTED'],
+    ['secret: x', 'secret: REDACTED'],
+    ['token: x', 'token: REDACTED'],
+    ['api_key: x', 'api_key: REDACTED'],
+    ['apikey: x', 'apikey: REDACTED'],
+    ['api-key: x', 'api-key: REDACTED'],
+    ['authorization: x', 'authorization: REDACTED'],
+    ['access_token: x', 'access_token: REDACTED'],
+    ['refresh_token: x', 'refresh_token: REDACTED'],
+    ['client_secret: x', 'client_secret: REDACTED'],
+    ['private_key: x', 'private_key: REDACTED'],
+    ['private-key=x', 'private-key=REDACTED'],
+  ])('keeps the colon form for the strong name in %s', (text, expected) => {
+    expect(redactText(text)).toBe(expected);
+  });
+
+  it.each([
+    "connect failed { code: 'ECONNREFUSED', errno: -111 }",
+    'Error: { code: ECONNREFUSED }',
+    'code: 404',
+    'key: value',
+    'session: expired',
+    'sid: 12',
+    'auth: failed',
+    'sig: ok',
+    '/x?q=a%20code%3A123',
+    '/x?q=session%3A%20expired&page=2',
+  ])('does not treat the plain word in %s as a credential name', (text) => {
+    expect(redactText(text)).toBe(text);
+  });
+
+  it.each([
+    ['{"code":"c"}', '{"code":"REDACTED"}'],
+    ['{"code": 500}', '{"code": REDACTED}'],
+    ["{'key': 'k'}", "{'key': 'REDACTED'}"],
+    ['{"session": "s", "sid": "1"}', '{"session": "REDACTED", "sid": "REDACTED"}'],
+  ])('still redacts a quoted JSON key of any listed name in %s', (text, expected) => {
+    expect(redactText(text)).toBe(expected);
+  });
+
+  it('still redacts the equals form of a weak name', () => {
+    expect(redactText('/x?code=abc&key=k&session=s&sid=1&auth=a')).toBe(
+      '/x?code=REDACTED&key=REDACTED&session=REDACTED&sid=REDACTED&auth=REDACTED',
+    );
+  });
+
   it('redacts an Authorization header written as text', () => {
     const out = redactText('Authorization: Bearer abc123');
     expect(out).not.toContain('abc123');

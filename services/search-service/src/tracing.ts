@@ -50,6 +50,8 @@ export const REDACTED_QUERY_PARAMS = [
   'refresh-token',
   'id-token',
   'client-secret',
+  'private_key',
+  'private-key',
   // Session and JWT carriers.
   'jwt',
   'session',
@@ -76,13 +78,45 @@ const PARAM_EQUALS = new RegExp(
   'gi',
 );
 
-// `name: value` and JSON `"name": "value"` or `"name": 12`. An unquoted value
-// runs to the next space, comma, semicolon or closing bracket. A value that
-// starts with `//` is a URL scheme (`auth://host`), not a value.
-const PARAM_COLON = new RegExp(
-  `${PARAM_START}${PARAM_NAMES}(["']?)(\\s*:\\s*)(?!//)(${QUOTED_VALUE}|[^\\s,;}\\])"']+)`,
-  'gi',
-);
+// The colon form reads text such as `code: 'ECONNREFUSED'`, `key: value` or
+// `session: expired` in an error message, where the name is a plain word. So
+// the bare `name: value` form is limited to names that are credentials
+// whatever the context (STRONG_COLON_NAMES). Any listed name is still redacted
+// in a quoted JSON key, `"code": 500` or `'key': 'k'`.
+const STRONG_COLON_NAMES = [
+  'password',
+  'passwd',
+  'secret',
+  'token',
+  'api_key',
+  'apikey',
+  'api-key',
+  'x-api-key',
+  'authorization',
+  'access_token',
+  'access-token',
+  'refresh_token',
+  'refresh-token',
+  'id_token',
+  'id-token',
+  'client_secret',
+  'client-secret',
+  'private_key',
+  'private-key',
+];
+const STRONG_PARAM_NAMES = `(${STRONG_COLON_NAMES.map(escapeRegExp).join('|')})`;
+
+// `name: value`. An unquoted value runs to the next space, comma, semicolon or
+// closing bracket. A value that starts with `//` is a URL scheme
+// (`password://host`), not a value. An unquoted value that holds a space
+// (`password: my secret`) loses only its first word to the match; the rest of
+// it stays in the text, because a space also ends an ordinary value.
+const COLON_VALUE = `(\\s*:\\s*)(?!//)(${QUOTED_VALUE}|[^\\s,;}\\])"']+)`;
+const PARAM_COLON = new RegExp(`${PARAM_START}${STRONG_PARAM_NAMES}(["']?)${COLON_VALUE}`, 'gi');
+
+// `"name": value` with the closing quote of the key present (JSON, a quoted
+// object literal), for every listed name.
+const PARAM_COLON_QUOTED_KEY = new RegExp(`${PARAM_START}${PARAM_NAMES}(["'])${COLON_VALUE}`, 'gi');
 
 /** Keeps the quotes around a redacted value, so JSON and quoted text stay shaped. */
 function redactParamValue(
@@ -166,7 +200,8 @@ function redactDirect(text: string, withSchemes = true): string {
   return schemed
     .replace(JWT_SHAPE, REDACTED)
     .replace(PARAM_EQUALS, redactParamValue)
-    .replace(PARAM_COLON, redactParamValue);
+    .replace(PARAM_COLON, redactParamValue)
+    .replace(PARAM_COLON_QUOTED_KEY, redactParamValue);
 }
 
 const PERCENT_RUN = /(?:%[0-9a-f]{2})+/gi;
@@ -215,7 +250,8 @@ function hasSensitiveWhenDecoded(text: string): boolean {
  * `Bearer`/`Basic` values, JWT-shaped
  * values (whatever they are called) and the value of every sensitive
  * parameter, in the forms `name=value`, `name='value'`, `"name":"value"`,
- * `"name": value` and `name: value`. The scheme word is kept as written (`basic x` becomes
+ * `"name": value` and, for the strong names only (password, secret, token,
+ * api_key, authorization and the like), `name: value`. The scheme word is kept as written (`basic x` becomes
  * `basic REDACTED`). The scheme rule runs first so that
  * `authorization=Bearer abc` loses the part after the space too. A scheme word
  * whose space is percent-encoded (`Bearer%20abc`) is redacted in place and is
