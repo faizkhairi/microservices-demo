@@ -285,7 +285,8 @@ npm run test:e2e
   still replayed and the BULLMQ and `--force` update still runs. Later KAFKA rows of the same task are
   skipped and listed after a row that failed or was refused (for age or by the ordering guard), because
   sending them first would leave the earlier row out of order. A failed row may be unchanged (a connection
-  lost at commit leaves its state unknown), so check its state before re-running. BULLMQ and `--force` rows
+  lost at commit leaves its state unknown), so check its state before re-running. A row that is refused only because it is no longer dead-lettered (someone else already re-queued it) does
+  not hold back the task's later rows. BULLMQ and `--force` rows
   are updated in one batch that reports a count only. When it changes fewer rows than it was given, a warning
   gives the count and the ids tried: the ids are the rows tried and the outcome per row is unknown. A row that
   someone else re-queued or deleted at the same time gives the same warning, and the exit code is 1. The exit
