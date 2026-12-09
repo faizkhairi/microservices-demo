@@ -208,7 +208,7 @@ npm run test:e2e
 - ✅ **Service decomposition** — Clear domain boundaries (auth, users, tasks, notifications, search)
 
 ### Message-Driven Architecture
-- ✅ **BullMQ + Redis** — Async job processing with retry/DLQ semantics
+- ✅ **BullMQ + Redis** — Async job processing; jobs run once, no retry or dead-letter queue is configured (see ADR 002)
 - ✅ **Kafka event bus** — `task.created` / `task.updated` / `task.deleted` topic consumed by Notification and Search services independently
 - ✅ **Real-time notifications** — Socket.IO WebSocket gateway pushes in-app alerts on Kafka events
 - ✅ **Decoupled services** — Task Service publishes events; it never calls Notification or Search directly
@@ -218,7 +218,7 @@ npm run test:e2e
 - ✅ **Redis cache-aside** — User profile reads (60s TTL) and task list reads (30s TTL), invalidated on write
 
 ### Resilience
-- ✅ **Circuit breaker (opossum)** — API Gateway trips per-downstream-service circuits on repeated failures, exposes `GET /health/circuit`
+- ✅ **Circuit breaker (opossum)** — API Gateway trips a per-service circuit when a service is unreachable, times out or answers 502/503/504 (at least half of the calls failing once 10 have been seen); other statuses, 500 included, pass through and do not count. Exposes `GET /health/circuit`
 - ✅ **Health checks** — Every service has a `/health` endpoint
 
 ### Security
@@ -230,7 +230,7 @@ npm run test:e2e
 ### Observability
 - ✅ **Prometheus metrics**: `/metrics` endpoint on API Gateway in Prometheus format; Prometheus scrapes only that service
 - ✅ **Grafana dashboards** — Auto-provisioned datasource + dashboard on container start
-- ✅ **Structured logging** — Correlation-friendly service-scoped loggers
+- ✅ **Service-scoped logging** — NestJS `Logger` or console output to stdout; no structured logging library
 
 ### DevOps
 - ✅ **Docker Compose** — One-command local environment (17 containers)
@@ -359,7 +359,7 @@ Try it locally with `examples/websocket-client.html`.
 ✅ **Observability** — Prometheus metrics + Grafana dashboards
 ✅ **Modern stack mastery** — Nuxt 4, NestJS, Prisma, PostgreSQL, Redis, Kafka, Elasticsearch
 ✅ **DevOps capabilities** — Docker Compose, Kubernetes manifests, Helm chart
-✅ **Enterprise patterns**: JWT auth, circuit breaking, structured logging
+✅ **Enterprise patterns**: JWT auth, circuit breaking, health checks
 ✅ **Scalability** — Each service can scale independently, HPA-driven autoscaling
 
 ---
@@ -375,7 +375,7 @@ turnkey production system.
 logic in each service: auth-service (password hashing, JWT issue/verify, login
 failure paths), api-gateway's circuit breaker (open/fallback/half-open recovery),
 task-service, user-service, and notification-service CRUD with ownership checks,
-queue-worker's job dispatch and retry semantics, and search-service's query
+queue-worker's job dispatch and failure propagation, and search-service's query
 construction. Trivial passthrough controllers and DTOs are not separately unit
 tested.
 
