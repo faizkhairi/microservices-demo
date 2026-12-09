@@ -180,7 +180,6 @@ services:
       USER_SERVICE_URL: http://user-service:4002
       TASK_SERVICE_URL: http://task-service:4003
       NOTIFICATION_SERVICE_URL: http://notification-service:4004
-      SEARCH_SERVICE_URL: http://search-service:4005
       CORS_ORIGIN: http://localhost:3000
     ports:
       - "4000:4000"

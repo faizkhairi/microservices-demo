@@ -31,8 +31,6 @@ spec:
               value: "http://task-service:4003"
             - name: NOTIFICATION_SERVICE_URL
               value: "http://notification-service:4004"
-            - name: SEARCH_SERVICE_URL
-              value: "http://search-service:4005"
             - name: JWT_SECRET
               valueFrom:
                 secretKeyRef:

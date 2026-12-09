@@ -22,11 +22,15 @@ spec:
         - name: {{ $svc.name }}
           image: "{{ $.Values.image.registry }}/{{ $svc.name }}:{{ $.Values.image.tag }}"
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          {{- if $svc.port }}
           ports:
             - containerPort: {{ $svc.port }}
+          {{- end }}
           env:
+            {{- if $svc.portEnv }}
             - name: {{ $svc.portEnv }}
               value: {{ $svc.port | quote }}
+            {{- end }}
             {{- range $name, $value := $svc.env }}
             - name: {{ $name }}
               value: {{ $value | quote }}

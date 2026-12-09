@@ -6,7 +6,7 @@ image:
   tag: "latest"
 
 # Per-service settings, mirroring k8s/deployments/:
-#   portEnv      name of the env var that carries the listen port
+#   port, portEnv  listen port and the env var carrying it (omit both for a worker with no Service)
 #   jwtSecret    read JWT_SECRET from the chart Secret
 #   dbSecretKey  chart Secret key holding this service's DATABASE_URL
 #   env          extra literal env vars
@@ -22,7 +22,6 @@ services:
       USER_SERVICE_URL: "http://user-service:4002"
       TASK_SERVICE_URL: "http://task-service:4003"
       NOTIFICATION_SERVICE_URL: "http://notification-service:4004"
-      SEARCH_SERVICE_URL: "http://search-service:4005"
   authService:
     name: auth-service
     port: 4001
@@ -56,6 +55,14 @@ services:
     port: 4005
     replicas: 1
     portEnv: SEARCH_SERVICE_PORT
+  # Background worker: listens on no meaningful port (no HTTP routes), so no port,
+  # no Service and no probe are rendered for it.
+  queueWorker:
+    name: queue-worker
+    replicas: 1
+    jwtSecret: true
+    env:
+      NOTIFICATION_SERVICE_URL: "http://notification-service:4004"
 
 ingress:
   enabled: true
