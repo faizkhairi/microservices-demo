@@ -22,6 +22,9 @@ export const REDACTED_QUERY_PARAMS = [
   'X-Amz-Security-Token',
 ];
 
+/** Upper bound on flushing spans at exit, so a hung exporter cannot block it. */
+export const SHUTDOWN_TIMEOUT_MS = 5000;
+
 export function createInstrumentations() {
   return getNodeAutoInstrumentations({
     // Filesystem, DNS and socket spans drown out the request spans.
@@ -34,6 +37,45 @@ export function createInstrumentations() {
       redactedQueryParamsServer: REDACTED_QUERY_PARAMS,
     },
   });
+}
+
+/**
+ * Flushes buffered spans and exits on SIGTERM or SIGINT. The flush is bounded
+ * by SHUTDOWN_TIMEOUT_MS: the process exits even when the collector is down
+ * and the exporter never answers.
+ */
+export function registerShutdown(
+  sdk: { shutdown(): Promise<void> },
+  proc: {
+    once(signal: 'SIGTERM' | 'SIGINT', listener: () => void): unknown;
+    exit(code?: number): unknown;
+  } = process,
+  timeoutMs: number = SHUTDOWN_TIMEOUT_MS,
+): void {
+  let shuttingDown = false;
+
+  const onSignal = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () => reject(new Error(`timed out after ${timeoutMs} ms`)),
+        timeoutMs,
+      );
+    });
+
+    Promise.race([sdk.shutdown(), timeout])
+      .catch((err) => console.error('OpenTelemetry shutdown failed', err))
+      .finally(() => {
+        clearTimeout(timer);
+        proc.exit(0);
+      });
+  };
+
+  proc.once('SIGTERM', onSignal);
+  proc.once('SIGINT', onSignal);
 }
 
 /**
@@ -64,13 +106,7 @@ export function startTracing(
   });
   sdk.start();
 
-  // Flush buffered spans before the process exits.
-  process.once('SIGTERM', () => {
-    sdk
-      .shutdown()
-      .catch((err) => console.error('OpenTelemetry shutdown failed', err))
-      .finally(() => process.exit(0));
-  });
+  registerShutdown(sdk);
 
   return sdk;
 }
