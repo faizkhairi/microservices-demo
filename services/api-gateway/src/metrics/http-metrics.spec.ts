@@ -60,6 +60,35 @@ describe('Gateway HTTP metrics', () => {
     expect(request).toHaveBeenCalledTimes(1);
   });
 
+  it('counts a request that matches no handler as route "unmatched", never by raw URL', async () => {
+    const res = await fetch(`${base}/no/such/thing-8f14e45f`);
+    expect(res.status).toBe(404);
+
+    const body = await scrape();
+    expect(body).toContain(
+      'http_requests_total{method="GET",route="unmatched",status_code="404"} 1\n',
+    );
+    expect(body).toContain(
+      'http_request_duration_seconds_count{method="GET",route="unmatched",status_code="404"} 1\n',
+    );
+    // No high-cardinality label: the raw path must not leak into any series.
+    expect(body).not.toContain('8f14e45f');
+  });
+
+  it('labels a matched request with its route template, not the raw URL', async () => {
+    request.mockReturnValue(of({ status: 200, data: {} }));
+
+    await fetch(`${base}/api/tasks/id-0b1f6a-path`);
+    await fetch(`${base}/api/tasks/id-77c2d9-path`);
+
+    const body = await scrape();
+    expect(body).not.toContain('id-0b1f6a');
+    expect(body).not.toContain('id-77c2d9');
+    expect(body).toMatch(
+      /http_requests_total\{method="GET",route="\/api\/tasks\/\*[a-z]*",status_code="200"\} 2\n/,
+    );
+  });
+
   it('does not count scrapes of /metrics itself', async () => {
     await scrape();
     await scrape();
