@@ -152,31 +152,90 @@ describe('SearchService external versioning (seq)', () => {
       expect(debugSpy).not.toHaveBeenCalledWith(expect.stringContaining('stale'));
     });
 
-    it('logs a stale write at debug when the stored version is close to the incoming seq', async () => {
-      await service.indexTask('task-1', 'user-1', 'new', 'COMPLETED', 1010);
+    describe('version conflict warning (at most once per 60 s)', () => {
+      beforeEach(() => {
+        jest.useFakeTimers({ now: new Date('2026-12-09T10:00:00.000Z') });
+      });
+      afterEach(() => {
+        jest.useRealTimers();
+      });
 
-      await service.indexTask('task-1', 'user-1', 'old', 'PENDING', 10);
+      const staleIndex = (taskId: string, seq: number) => service.indexTask(taskId, 'user-1', 'old', 'PENDING', seq);
 
-      expect(debugSpy).toHaveBeenCalled();
-      expect(warnSpy).not.toHaveBeenCalled();
-    });
+      it('logs every stale write at debug, and warns on the first one with the count and the latest write', async () => {
+        await service.indexTask('task-1', 'user-1', 'new', 'COMPLETED', 40);
 
-    it('warns when the stored version is more than 1000 above the incoming seq (seq went backwards)', async () => {
-      await service.indexTask('task-1', 'user-1', 'new', 'COMPLETED', 1011);
+        await staleIndex('task-1', 10);
 
-      await expect(service.indexTask('task-1', 'user-1', 'old', 'PENDING', 10)).resolves.toBeUndefined();
+        expect(debugSpy).toHaveBeenCalledWith(expect.stringContaining('task-1'));
+        expect(warnSpy).toHaveBeenCalledTimes(1);
+        const line = String(warnSpy.mock.calls[0][0]);
+        expect(line).toContain('1 version conflict');
+        expect(line).toContain('task-1');
+        expect(line).toContain('seq 10');
+        expect(line).toContain('stored version 40');
+      });
 
-      expect(warnSpy).toHaveBeenCalledWith(expect.stringMatching(/seq went backwards|restore/i));
-      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('1011'));
-    });
+      it('warns at most once in 60 s, then reports the count of the conflicts since the last warning', async () => {
+        await service.indexTask('task-1', 'user-1', 'new', 'COMPLETED', 500);
+        await service.indexTask('task-2', 'user-1', 'new', 'COMPLETED', 600);
 
-    it('skips the backwards rule, and only logs at debug, when the conflict body has no current version', async () => {
-      es.index.mockRejectedValueOnce(conflict());
+        await staleIndex('task-1', 10); // t0: warns (1 conflict)
+        jest.advanceTimersByTime(10_000);
+        await staleIndex('task-1', 11); // inside the window
+        await staleIndex('task-2', 12); // inside the window
+        expect(warnSpy).toHaveBeenCalledTimes(1);
 
-      await expect(service.indexTask('task-1', 'user-1', 't', 'PENDING', 5)).resolves.toBeUndefined();
+        jest.advanceTimersByTime(50_001); // 60.001 s since the warning
+        await staleIndex('task-2', 13);
 
-      expect(debugSpy).toHaveBeenCalled();
-      expect(warnSpy).not.toHaveBeenCalled();
+        expect(warnSpy).toHaveBeenCalledTimes(2);
+        const line = String(warnSpy.mock.calls[1][0]);
+        expect(line).toContain('3 version conflicts');
+        expect(line).toContain('task-2');
+        expect(line).toContain('seq 13');
+        expect(line).toContain('stored version 600');
+      });
+
+      it('does not warn again at 59 s', async () => {
+        await service.indexTask('task-1', 'user-1', 'new', 'COMPLETED', 500);
+        await staleIndex('task-1', 10);
+
+        jest.advanceTimersByTime(59_000);
+        await staleIndex('task-1', 11);
+
+        expect(warnSpy).toHaveBeenCalledTimes(1);
+      });
+
+      it('uses no seq gap threshold: a small gap and a large gap are counted the same way', async () => {
+        await service.indexTask('task-1', 'user-1', 'new', 'COMPLETED', 20);
+        await service.indexTask('task-2', 'user-1', 'new', 'COMPLETED', 900000);
+
+        await staleIndex('task-1', 10); // gap 10
+        await staleIndex('task-2', 10); // gap 899990
+
+        expect(warnSpy).toHaveBeenCalledTimes(1);
+        expect(String(warnSpy.mock.calls[0][0])).not.toMatch(/1000/);
+      });
+
+      it('says the stored version is unknown when the conflict body does not carry it', async () => {
+        es.index.mockRejectedValueOnce(conflict());
+
+        await expect(service.indexTask('task-1', 'user-1', 't', 'PENDING', 5)).resolves.toBeUndefined();
+
+        expect(String(warnSpy.mock.calls[0][0])).toContain('stored version unknown');
+      });
+
+      it('counts stale deletes in the same window as stale indexes', async () => {
+        await service.indexTask('task-1', 'user-1', 'new', 'COMPLETED', 50);
+        await staleIndex('task-1', 10); // warns, count 1
+
+        jest.advanceTimersByTime(60_001);
+        await service.deleteTask('task-1', 11);
+
+        expect(warnSpy).toHaveBeenCalledTimes(2);
+        expect(String(warnSpy.mock.calls[1][0])).toContain('delete of task task-1');
+      });
     });
 
     it('re-creates the document when an index with a higher seq follows a delete', async () => {
@@ -211,7 +270,6 @@ describe('SearchService external versioning (seq)', () => {
       await expect(service.deleteTask('task-1', 3)).resolves.toBeUndefined();
 
       expect(debugSpy).toHaveBeenCalled();
-      expect(warnSpy).not.toHaveBeenCalled();
     });
 
     it('treats a 404 on delete as success', async () => {

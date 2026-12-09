@@ -11,11 +11,11 @@ type EsError = {
 const VERSION_CONFLICT_TYPE = 'version_conflict_engine_exception';
 
 /**
- * A stored version more than this far above the incoming seq is not a late
- * copy (those are a few rows behind). It points at seq going backwards, for
- * example after the task-service database was restored from a backup.
+ * Version conflicts are expected now and then: a late copy of an older event is
+ * exactly what external versioning rejects. So they are counted and reported
+ * at most once per this interval, not once per message.
  */
-const SEQ_REGRESSION_GAP = 1000;
+const CONFLICT_WARN_INTERVAL_MS = 60_000;
 
 /**
  * True for the 409 Elasticsearch returns when an external version is not newer.
@@ -67,6 +67,8 @@ const isPermanentClientError = (err: unknown): boolean => {
 export class SearchService implements OnModuleInit {
   private readonly logger = new Logger(SearchService.name);
   private warnedMissingSeq = false;
+  private conflictsSinceWarning = 0;
+  private lastConflictWarningAt: number | undefined;
 
   constructor(private readonly esService: ElasticsearchService) {}
 
@@ -122,18 +124,37 @@ export class SearchService implements OnModuleInit {
     return {};
   }
 
-  /** Logs a write that lost to a newer stored version. Debug, unless seq looks reset. */
+  /**
+   * Records a write that lost to a newer stored version. Every one is logged at
+   * debug. A warning is logged at most once per CONFLICT_WARN_INTERVAL_MS, with
+   * the number of conflicts since the previous warning and the latest write.
+   *
+   * There is no threshold on how far the stored version is above seq. seq is a
+   * single BIGSERIAL shared by every task, so the gap between two writes of one
+   * task is the number of outbox rows written meanwhile: under load a normal
+   * late copy is far behind, and a small real reset (seq going backwards after
+   * a database restore) is not. A rate, read with the stored version in the
+   * warning, says more than one number. The count is reported with the next
+   * conflict after the interval; there is no timer, so conflicts after the
+   * last warning are not flushed until another one arrives.
+   */
   private logStale(op: 'index' | 'delete', taskId: string, seq: number, err: unknown) {
-    const stored = storedVersionOf(err);
-    if (stored !== undefined && stored - seq > SEQ_REGRESSION_GAP) {
-      this.logger.warn(
-        `Stale ${op} of task ${taskId} rejected: stored version ${stored} is more than ${SEQ_REGRESSION_GAP} above ` +
-          `incoming seq ${seq}. seq may have gone backwards (for example a task-service database restore); ` +
-          'check the outbox seq sequence.',
-      );
+    this.logger.debug(`Ignored stale ${op} of task ${taskId} (seq ${seq}): newer version already stored`);
+    this.conflictsSinceWarning++;
+    const now = Date.now();
+    if (this.lastConflictWarningAt !== undefined && now - this.lastConflictWarningAt < CONFLICT_WARN_INTERVAL_MS) {
       return;
     }
-    this.logger.debug(`Ignored stale ${op} of task ${taskId} (seq ${seq}): newer version already stored`);
+    const stored = storedVersionOf(err);
+    const count = this.conflictsSinceWarning;
+    this.logger.warn(
+      `${count} version conflict${count === 1 ? '' : 's'} since the last warning (rejected as stale). ` +
+        `Latest: ${op} of task ${taskId}, seq ${seq}, stored version ${stored ?? 'unknown'}. A few are expected ` +
+        '(late copies of retried sends). A steady stream, or stored versions at or above recent seq values, ' +
+        'suggest seq went backwards (for example a task-service database restore); check the outbox seq sequence.',
+    );
+    this.conflictsSinceWarning = 0;
+    this.lastConflictWarningAt = now;
   }
 
   /**
