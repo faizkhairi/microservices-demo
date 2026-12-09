@@ -1,7 +1,11 @@
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module';
+import { getJwtSecret } from './auth/jwt-secret';
 
 async function bootstrap() {
+  // Fail at start-up, not on the first job, when the shared secret is missing.
+  getJwtSecret();
+
   const app = await NestFactory.create(AppModule);
 
   await app.listen(3000); // Port doesn't matter, worker doesn't expose HTTP

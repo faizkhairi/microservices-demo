@@ -7,13 +7,14 @@ import { EmailService } from '../email/email.service';
 import { JwtStrategy } from '../auth/jwt.strategy';
 import { KafkaConsumerController } from '../kafka/kafka-consumer.service';
 import { RealtimeModule } from '../realtime/realtime.module';
+import { getJwtSecret } from '../auth/jwt-secret';
 
 @Module({
   imports: [
     PassportModule,
     RealtimeModule,
     JwtModule.register({
-      secret: process.env.JWT_SECRET || 'your-secret-key',
+      secret: getJwtSecret(),
     }),
   ],
   controllers: [NotificationsController, KafkaConsumerController],

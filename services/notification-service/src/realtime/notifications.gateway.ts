@@ -9,6 +9,7 @@ import { JwtService } from '@nestjs/jwt';
 import { Logger } from '@nestjs/common';
 import { Server, Socket } from 'socket.io';
 import { JwtPayload } from '../auth/jwt.strategy';
+import { getJwtSecret } from '../auth/jwt-secret';
 
 export interface NotificationPayload {
   id: string;
@@ -82,7 +83,7 @@ export class NotificationsGateway
 
     try {
       const payload = this.jwtService.verify<JwtPayload>(token, {
-        secret: process.env.JWT_SECRET || 'your-secret-key',
+        secret: getJwtSecret(),
       });
       return payload.sub;
     } catch {

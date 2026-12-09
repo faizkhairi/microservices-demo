@@ -8,12 +8,13 @@ import { TasksService } from './tasks.service';
 import { TaskQueueService } from '../queue/task-queue.service';
 import { KafkaProducerService } from '../kafka/kafka-producer.service';
 import { JwtStrategy } from '../auth/jwt.strategy';
+import { getJwtSecret } from '../auth/jwt-secret';
 
 @Module({
   imports: [
     PassportModule,
     JwtModule.register({
-      secret: process.env.JWT_SECRET || 'your-secret-key',
+      secret: getJwtSecret(),
     }),
     CacheModule.registerAsync({
       isGlobal: false,

@@ -1,4 +1,5 @@
 import { createHmac } from 'crypto';
+import { getJwtSecret } from './jwt-secret';
 
 const base64url = (input: Buffer | string): string =>
   Buffer.from(input).toString('base64url');
@@ -11,12 +12,9 @@ const base64url = (input: Buffer | string): string =>
  * this package has no JWT library.
  */
 export function signServiceToken(
-  secret: string | undefined = process.env.JWT_SECRET,
+  secret: string = getJwtSecret(),
   ttlSeconds = 60,
 ): string {
-  if (!secret) {
-    throw new Error('JWT_SECRET is not set, cannot call the notification service');
-  }
   const now = Math.floor(Date.now() / 1000);
   const header = base64url(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
   const payload = base64url(

@@ -4,7 +4,7 @@ import { NotificationsGateway } from './notifications.gateway';
 describe('NotificationsGateway', () => {
   let gateway: NotificationsGateway;
   let jwtService: JwtService;
-  const secret = 'test-secret';
+  const secret = 'test-secret-'.padEnd(40, 'x'); // the services require 32 characters or more
 
   beforeEach(() => {
     process.env.JWT_SECRET = secret;

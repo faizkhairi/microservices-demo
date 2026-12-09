@@ -13,7 +13,7 @@ describe('TaskProcessor', () => {
     processor = new TaskProcessor();
     jest.clearAllMocks();
     process.env.NOTIFICATION_SERVICE_URL = 'http://notification-service:4004';
-    process.env.JWT_SECRET = 'worker-test-secret';
+    process.env.JWT_SECRET = 'worker-test-secret-0123456789-abcdefghij';
   });
 
   afterAll(() => {
@@ -68,7 +68,7 @@ describe('TaskProcessor', () => {
       );
 
       const config = mockedAxios.post.mock.calls[0][2];
-      const claims = verifyBearer(config?.headers?.Authorization, 'worker-test-secret');
+      const claims = verifyBearer(config?.headers?.Authorization, 'worker-test-secret-0123456789-abcdefghij');
       expect(claims.sub).toBe('queue-worker');
       expect(claims.typ).toBe('service');
     },
