@@ -756,23 +756,23 @@ describe('redactSpan URL attributes', () => {
   };
 
   it.each([
-    ['url.full', 'https://h/x?accessToken=abc&page=2', 'https://h/x?accessToken=REDACTED&page=REDACTED'],
-    ['http.url', 'http://h:3000/x?refreshToken=abc&page=2', 'http://h:3000/x?refreshToken=REDACTED&page=REDACTED'],
-    ['http.target', '/x?accessToken=abc&page=2', '/x?accessToken=REDACTED&page=REDACTED'],
+    ['url.full', 'https://h/x?accessToken=abc&n=2', 'https://h/x?accessToken=REDACTED&n=REDACTED'],
+    ['http.url', 'http://h:3000/x?refreshToken=abc&n=2', 'http://h:3000/x?refreshToken=REDACTED&n=REDACTED'],
+    ['http.target', '/x?accessToken=abc&n=2', '/x?accessToken=REDACTED&n=REDACTED'],
     ['url.original', '/x?csrf_token=abc&q=a%20b', '/x?csrf_token=REDACTED&q=REDACTED'],
     ['url.full', 'https://h/x?a=1;b=2', 'https://h/x?a=REDACTED;b=REDACTED'],
-    ['url.full', 'https://h/x?flag&a=1&empty=', 'https://h/x?flag&a=REDACTED&empty=REDACTED'],
+    ['url.full', 'https://h/x?flag&a=1&empty=', 'https://h/x?REDACTED&a=REDACTED&empty=REDACTED'],
     ['url.full', 'https://h/x?next=%2Fy%3Ftoken%3Dabc', 'https://h/x?next=REDACTED'],
     ['url.full', 'https://h/x?a=b=c', 'https://h/x?a=REDACTED'],
   ])('redacts every query value of %s (%s)', (key, value, expected) => {
     const out = redactAttribute(key, value);
     expect(out).toBe(expected);
-    expect(String(out)).not.toMatch(/abc|page=2|a%20b/);
+    expect(String(out)).not.toMatch(/abc|n=2|a%20b/);
   });
 
   it.each([
-    ['url.query', 'accessToken=abc&page=2', 'accessToken=REDACTED&page=REDACTED'],
-    ['url.query', '?accessToken=abc&page=2', '?accessToken=REDACTED&page=REDACTED'],
+    ['url.query', 'accessToken=abc&n=2', 'accessToken=REDACTED&n=REDACTED'],
+    ['url.query', '?accessToken=abc&n=2', '?accessToken=REDACTED&n=REDACTED'],
     ['url.query', '', ''],
   ])('redacts the query string in %s (%s)', (key, value, expected) => {
     expect(redactAttribute(key, value)).toBe(expected);
@@ -792,6 +792,51 @@ describe('redactSpan URL attributes', () => {
     ['https://a:b@c@h/x', 'https://REDACTED:REDACTED@h/x'],
   ])('keeps the userinfo redaction (%s)', (value, expected) => {
     expect(redactAttribute('url.full', value)).toBe(expected);
+  });
+
+  it.each([
+    ['url.full', 'https://h/x;jsessionid=A1?a=1', 'https://h/x;jsessionid=REDACTED?a=REDACTED'],
+    ['url.full', 'https://h/a;k=v/b;k2=v2/c', 'https://h/a;k=REDACTED/b;k2=REDACTED/c'],
+    ['http.target', '/x;jsessionid=A1', '/x;jsessionid=REDACTED'],
+    ['url.path', '/x;k1=A1;k2=B2', '/x;k1=REDACTED;k2=REDACTED'],
+    ['url.full', 'https://h/x;flag/y', 'https://h/x;flag/y'],
+  ])('redacts the matrix parameter values of %s (%s)', (key, value, expected) => {
+    expect(redactAttribute(key, value)).toBe(expected);
+  });
+
+  it.each([
+    ['url.full', 'https://h/verify?9f86d081884c7d659a2feaa0c55ad015', 'https://h/verify?REDACTED'],
+    ['http.target', '/verify?abc123&a=1', '/verify?REDACTED&a=REDACTED'],
+    ['url.query', '9f86d081884c7d65', 'REDACTED'],
+    ['url.full', 'https://h/x?a=1&&b=2', 'https://h/x?a=REDACTED&&b=REDACTED'],
+  ])('redacts a query part with no equals sign in %s (%s)', (key, value, expected) => {
+    expect(redactAttribute(key, value)).toBe(expected);
+  });
+
+  it('keeps the value of a few paging and sorting names', () => {
+    expect(
+      redactAttribute(
+        'url.full',
+        'https://h/x?page=2&limit=50&offset=100&per_page=25&page_size=10&sort=-createdAt&order=asc,name',
+      ),
+    ).toBe('https://h/x?page=2&limit=50&offset=100&per_page=25&page_size=10&sort=-createdAt&order=asc,name');
+    expect(redactAttribute('http.target', '/x?PAGE=3&q=abc')).toBe('/x?PAGE=3&q=REDACTED');
+    expect(redactAttribute('url.query', 'page=2&token=abc')).toBe('page=2&token=REDACTED');
+  });
+
+  it('keeps such a value only when it is a number, or a short plain word for sort and order', () => {
+    expect(redactAttribute('http.target', '/x?page=abc123def&limit=1e9999&offset=-1')).toBe(
+      '/x?page=REDACTED&limit=REDACTED&offset=REDACTED',
+    );
+    expect(redactAttribute('http.target', '/x?sort=a%20b&order=' + 'a'.repeat(65))).toBe(
+      '/x?sort=REDACTED&order=REDACTED',
+    );
+  });
+
+  it('keeps the path segments (a secret in a path is not found)', () => {
+    expect(redactAttribute('url.full', 'https://h/reset/9f86d081884c7d65/confirm')).toBe(
+      'https://h/reset/9f86d081884c7d65/confirm',
+    );
   });
 
   it('leaves a URL with no query, fragment or userinfo as it is', () => {

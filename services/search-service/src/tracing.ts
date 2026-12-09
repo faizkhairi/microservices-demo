@@ -455,7 +455,8 @@ function sanitizeSql(sql: string): string {
 // URLs are redacted by their structure, not by credential names: every query
 // value is replaced and the names stay, so a secret under a name nobody listed
 // (`?accessToken=`, `?x=`) cannot get through. The userinfo and the fragment
-// go too. A query part with no `=` is a bare name (`?debug`) and stays.
+// go too, and so do matrix parameter values (`;jsessionid=`) and query parts
+// with no `=`. Path segments stay.
 const URL_ATTRIBUTES = new Set([
   'url.full',
   'url.original',
@@ -472,15 +473,38 @@ const FRAGMENT_ATTRIBUTES = new Set(['url.fragment']);
 const URL_WITH_QUERY = /^(?:[a-z][a-z0-9+.-]*:\/\/|\/)[^\s?]*\?[^\s]*$/i;
 const URL_SCHEME_AUTHORITY = /^([a-z][a-z0-9+.-]*:\/\/)([^/]*)/i;
 
+// Query names whose value is paging or sorting, not data. The value is kept only
+// when it has the expected shape (digits, or a short plain word), so a secret
+// sent under one of these names is still replaced.
+const NUMERIC_QUERY_NAMES = new Set(['page', 'limit', 'offset', 'per_page', 'page_size']);
+const WORD_QUERY_NAMES = new Set(['sort', 'order']);
+
+function keepsQueryValue(name: string, value: string): boolean {
+  const lower = name.toLowerCase();
+  if (NUMERIC_QUERY_NAMES.has(lower)) return /^\d{1,9}$/.test(value);
+  if (WORD_QUERY_NAMES.has(lower)) return /^[A-Za-z0-9_.,:+-]{1,64}$/.test(value);
+  return false;
+}
+
+// Every `name=value` part loses its value (names stay), except the paging names
+// above. A part with no `=` is a token on its own (`/verify?9f86d0...`), so it is
+// replaced whole. `&` and `;` both separate parts.
 function redactQueryString(query: string): string {
   return query
     .split(/([&;])/)
     .map((part, index) => {
-      if (index % 2 === 1) return part;
+      if (index % 2 === 1 || part === '') return part;
       const equals = part.indexOf('=');
-      return equals === -1 ? part : `${part.slice(0, equals + 1)}${REDACTED}`;
+      if (equals === -1) return REDACTED;
+      const name = part.slice(0, equals);
+      return keepsQueryValue(name, part.slice(equals + 1)) ? part : `${name}=${REDACTED}`;
     })
     .join('');
+}
+
+// `;name=value` in a path segment (`/x;jsessionid=A1`). The names stay.
+function redactMatrixParams(path: string): string {
+  return path.replace(/;([^;/=?#]*)=[^;/?#]*/g, `;$1=${REDACTED}`);
 }
 
 function redactAuthority(base: string): string {
@@ -500,7 +524,7 @@ function redactUrl(url: string): string {
   if (hash !== -1) fragment = hash === url.length - 1 ? '#' : `#${REDACTED}`;
 
   const question = head.indexOf('?');
-  const base = redactAuthority(question === -1 ? head : head.slice(0, question));
+  const base = redactMatrixParams(redactAuthority(question === -1 ? head : head.slice(0, question)));
   const query = question === -1 ? '' : `?${redactQueryString(head.slice(question + 1))}`;
   return `${base}${query}${fragment}`;
 }
