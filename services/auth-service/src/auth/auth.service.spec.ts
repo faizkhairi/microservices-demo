@@ -240,11 +240,30 @@ describe('AuthService', () => {
       expect(prisma.refreshToken.create).not.toHaveBeenCalled();
     });
 
-    it('rejects a service token and a token that is not a JWT', async () => {
-      const serviceToken = jwtService.sign({ sub: 'queue-worker', typ: 'service' });
+    it('rejects a service token even when its string is stored as a refresh token', async () => {
+      // Same secret, valid signature and expiry, and a row that matches, so
+      // only the typ check can reject it. A DB miss must not be what saves us.
+      const serviceToken = jwtService.sign(
+        { sub: 'user-1', email: 'user@example.com', typ: 'service' },
+        { expiresIn: '7d' },
+      );
+      prisma.refreshToken.findUnique.mockResolvedValue(rowFor(serviceToken));
+      prisma.refreshToken.deleteMany.mockResolvedValue({ count: 1 });
 
       await expect(service.refreshTokens(serviceToken)).rejects.toBeInstanceOf(UnauthorizedException);
+
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+      expect(prisma.refreshToken.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects a token that is not a JWT even when its string is stored as a refresh token', async () => {
+      // Only the signature check can reject this one.
+      prisma.refreshToken.findUnique.mockResolvedValue(rowFor('not-a-jwt'));
+      prisma.refreshToken.deleteMany.mockResolvedValue({ count: 1 });
+
       await expect(service.refreshTokens('not-a-jwt')).rejects.toBeInstanceOf(UnauthorizedException);
+
+      expect(prisma.$transaction).not.toHaveBeenCalled();
       expect(prisma.refreshToken.create).not.toHaveBeenCalled();
     });
 
