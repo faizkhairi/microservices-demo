@@ -302,6 +302,14 @@ describe('TasksService', () => {
       });
 
       it('emits exactly one task.completed when two requests complete the task at once', async () => {
+        // What this proves: the service emits task.completed only when the
+        // conditional updateMany reports count 1, and ignores count 0. It does
+        // NOT prove the guarantee itself. Here the mock hands out count 1 to the
+        // first caller by construction. In production the guarantee is
+        // Postgres: under READ COMMITTED the second UPDATE waits for the first
+        // transaction's row lock, then re-checks `status <> COMPLETED` against
+        // the committed row and matches nothing. That needs a live database to
+        // verify and is not covered here.
         // Both requests read PENDING before either transaction runs.
         prisma.task.findUnique.mockResolvedValue({ id: 'task-1', userId: ownerId, status: TaskStatus.PENDING });
         let claimed = false;

@@ -215,30 +215,51 @@ describe('OutboxRelayService', () => {
       });
     });
 
-    it('carries on with the next claim; the claim query keeps same-task rows behind the failed one', async () => {
-      feed(
-        row({ id: 'evt-1' }),
-        row({ id: 'evt-2', aggregateId: 'task-2', eventType: 'task.updated' }),
-        row({ id: 'evt-3', aggregateId: 'task-3', eventType: 'task.deleted' }),
-      );
-      kafka.publish
-        .mockResolvedValueOnce(undefined)
-        .mockRejectedValueOnce(new Error('boom'))
-        .mockResolvedValueOnce(undefined);
+    it('carries on after a failure: the same task stays behind the failed row, other tasks go ahead', async () => {
+      // A small in-memory model of the claim query (pending rows, backoff, and
+      // the NOT EXISTS guard on aggregateId and channel), so the relay is
+      // exercised against rows that really share a task. The guard itself is
+      // SQL; its text is pinned in the tests above and its behaviour needs a
+      // live Postgres, so this checks what the relay does around it: it records
+      // the failure with a future nextAttemptAt and keeps claiming.
+      type Model = OutboxRow & { seq: number; sentAt?: Date; failedAt?: Date; nextAttemptAt?: Date };
+      const rows: Model[] = [
+        { ...row({ id: 'evt-1', aggregateId: 'task-1' }), seq: 1 },
+        { ...row({ id: 'evt-2', aggregateId: 'task-1', eventType: 'task.updated' }), seq: 2 },
+        { ...row({ id: 'evt-3', aggregateId: 'task-2', eventType: 'task.updated' }), seq: 3 },
+      ];
+      const pending = () => rows.filter((r) => !r.sentAt && !r.failedAt);
+      tx.$queryRaw.mockImplementation(async () => {
+        const claim = pending().find(
+          (r) =>
+            (!r.nextAttemptAt || r.nextAttemptAt.getTime() <= Date.now()) &&
+            !pending().some(
+              (o) => o.aggregateId === r.aggregateId && o.channel === r.channel && o.seq < r.seq,
+            ),
+        );
+        return claim ? [claim] : [];
+      });
+      tx.outboxEvent.update.mockImplementation(async ({ where, data }: any) => {
+        const target = rows.find((r) => r.id === where.id)!;
+        if (data.sentAt) target.sentAt = data.sentAt;
+        if (data.failedAt) target.failedAt = data.failedAt;
+        if (data.nextAttemptAt) target.nextAttemptAt = data.nextAttemptAt;
+        return {};
+      });
+      // evt-1 is the first publish and it fails; everything else succeeds.
+      kafka.publish.mockRejectedValueOnce(new Error('boom')).mockResolvedValue(undefined);
 
       const handled = await relay.processBatch();
 
-      expect(handled).toBe(3);
-      expect(kafka.publish).toHaveBeenCalledTimes(3);
-      const updates = tx.outboxEvent.update.mock.calls.map((c) => [
-        c[0].where.id,
-        'sentAt' in c[0].data ? 'sent' : 'failed',
-      ]);
-      expect(updates).toEqual([
-        ['evt-1', 'sent'],
-        ['evt-2', 'failed'],
+      expect(handled).toBe(2);
+      // evt-2 shares task-1 with the failed evt-1, so it is never published.
+      expect(kafka.publish.mock.calls.map((call) => call[3])).toEqual(['evt-1', 'evt-3']);
+      expect(rows.map((r) => [r.id, r.sentAt ? 'sent' : 'pending'])).toEqual([
+        ['evt-1', 'pending'],
+        ['evt-2', 'pending'],
         ['evt-3', 'sent'],
       ]);
+      expect(rows[0].nextAttemptAt!.getTime()).toBeGreaterThan(Date.now());
     });
 
     describe('retry schedule', () => {
