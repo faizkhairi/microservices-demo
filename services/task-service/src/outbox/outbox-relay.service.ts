@@ -3,6 +3,7 @@ import { context } from '@opentelemetry/api';
 import { PrismaService } from '../prisma/prisma.service';
 import { TaskQueueService } from '../queue/task-queue.service';
 import { KafkaProducerService } from '../kafka/kafka-producer.service';
+import { backoffDelayMs, loadOutboxConfig } from './outbox-config';
 import { TraceCarrier, contextFromCarrier } from '../queue/trace-context';
 
 export interface OutboxRow {
@@ -33,12 +34,10 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
   private timer?: NodeJS.Timeout;
   private running = false;
 
-  private readonly batchSize = parseInt(process.env.OUTBOX_BATCH_SIZE || '50', 10);
-  private readonly intervalMs = parseInt(process.env.OUTBOX_POLL_INTERVAL_MS || '1000', 10);
-  // Dead letter: a row that has failed this many times is marked failed and is
-  // no longer retried. It stays in the table for inspection and manual replay,
-  // and the rows behind it are published instead of waiting on it forever.
-  private readonly maxAttempts = parseInt(process.env.OUTBOX_MAX_ATTEMPTS || '10', 10);
+  // Retry schedule and dead-letter limit: see outbox-config.ts. A row that has
+  // failed `maxAttempts` times is marked failed and is no longer retried; it
+  // stays in the table for inspection and `npm run outbox:replay`.
+  readonly config = loadOutboxConfig();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -51,7 +50,7 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
       this.logger.log('Outbox relay disabled (OUTBOX_RELAY_ENABLED=false)');
       return;
     }
-    this.timer = setInterval(() => void this.tick(), this.intervalMs);
+    this.timer = setInterval(() => void this.tick(), this.config.intervalMs);
     this.timer.unref();
   }
 
@@ -67,7 +66,7 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
       let processed: number;
       do {
         processed = await this.processBatch();
-      } while (processed === this.batchSize);
+      } while (processed === this.config.batchSize);
     } catch (err) {
       this.logger.error(`Outbox poll failed: ${(err as Error).message}`);
     } finally {
@@ -89,8 +88,9 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
           SELECT "id", "channel", "eventType", "aggregateId", "payload", "attempts", "traceContext"
           FROM "outbox_events"
           WHERE "sentAt" IS NULL AND "failedAt" IS NULL
+            AND ("nextAttemptAt" IS NULL OR "nextAttemptAt" <= now())
           ORDER BY "createdAt", "id"
-          LIMIT ${this.batchSize}
+          LIMIT ${this.config.batchSize}
           FOR UPDATE SKIP LOCKED`;
 
         let published = 0;
@@ -107,13 +107,24 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
             this.logger.warn(
               `Outbox publish failed for ${row.eventType} ${row.id} (attempt ${row.attempts + 1}): ${message}`,
             );
-            const deadLetter = row.attempts + 1 >= this.maxAttempts;
+            const deadLetter = row.attempts + 1 >= this.config.maxAttempts;
             await tx.outboxEvent.update({
               where: { id: row.id },
               data: {
                 attempts: { increment: 1 },
                 lastError: message.slice(0, 500),
-                ...(deadLetter ? { failedAt: new Date() } : {}),
+                ...(deadLetter
+                  ? { failedAt: new Date() }
+                  : {
+                      nextAttemptAt: new Date(
+                        Date.now() +
+                          backoffDelayMs(
+                            row.attempts,
+                            this.config.backoffBaseMs,
+                            this.config.backoffCapMs,
+                          ),
+                      ),
+                    }),
               },
             });
             if (deadLetter) {

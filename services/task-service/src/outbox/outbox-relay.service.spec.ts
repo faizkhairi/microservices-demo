@@ -85,7 +85,11 @@ describe('OutboxRelayService', () => {
       expect(tx.outboxEvent.update).toHaveBeenCalledTimes(1);
       expect(tx.outboxEvent.update).toHaveBeenCalledWith({
         where: { id: 'evt-1' },
-        data: { attempts: { increment: 1 }, lastError: 'broker unavailable' },
+        data: {
+          attempts: { increment: 1 },
+          lastError: 'broker unavailable',
+          nextAttemptAt: expect.any(Date),
+        },
       });
       const data = tx.outboxEvent.update.mock.calls[0][0].data;
       expect(data).not.toHaveProperty('sentAt');
@@ -126,7 +130,7 @@ describe('OutboxRelayService', () => {
 
     describe('dead letter after max attempts', () => {
       it('marks the row failed on its last attempt', async () => {
-        tx.$queryRaw.mockResolvedValue([row({ attempts: 9 })]);
+        tx.$queryRaw.mockResolvedValue([row({ attempts: 23 })]);
         kafka.publish.mockRejectedValue(new Error('poison'));
 
         const published = await relay.processBatch();
@@ -143,7 +147,7 @@ describe('OutboxRelayService', () => {
       });
 
       it('does not mark the row failed before its last attempt', async () => {
-        tx.$queryRaw.mockResolvedValue([row({ attempts: 8 })]);
+        tx.$queryRaw.mockResolvedValue([row({ attempts: 22 })]);
         kafka.publish.mockRejectedValue(new Error('poison'));
 
         await relay.processBatch();
@@ -153,7 +157,7 @@ describe('OutboxRelayService', () => {
 
       it('keeps publishing the rows behind a dead-lettered row', async () => {
         tx.$queryRaw.mockResolvedValue([
-          row({ id: 'evt-poison', attempts: 9 }),
+          row({ id: 'evt-poison', attempts: 23 }),
           row({ id: 'evt-2', eventType: 'task.updated' }),
           row({ id: 'evt-3', eventType: 'task.deleted' }),
         ]);
@@ -193,6 +197,68 @@ describe('OutboxRelayService', () => {
 
       expect(published).toBe(0);
       expect(tx.outboxEvent.update.mock.calls[0][0].data.lastError).toContain('task.mystery');
+    });
+  });
+
+  describe('retry schedule', () => {
+    const NOW = 1_800_000_000_000;
+    let nowSpy: jest.SpyInstance;
+
+    beforeEach(() => {
+      nowSpy = jest.spyOn(Date, 'now').mockReturnValue(NOW);
+    });
+    afterEach(() => nowSpy.mockRestore());
+
+    it.each([
+      [0, 1000],
+      [1, 2000],
+      [8, 256000],
+      [9, 300000],
+      [15, 300000],
+    ])('after failure with %i prior attempts, schedules the next attempt %i ms later', async (attempts, delay) => {
+      tx.$queryRaw.mockResolvedValue([row({ attempts })]);
+      kafka.publish.mockRejectedValue(new Error('broker unavailable'));
+
+      await relay.processBatch();
+
+      const data = tx.outboxEvent.update.mock.calls[0][0].data;
+      expect(data.nextAttemptAt).toEqual(new Date(NOW + delay));
+      expect(data).not.toHaveProperty('failedAt');
+    });
+
+    it('claims only rows that are due', async () => {
+      tx.$queryRaw.mockResolvedValue([]);
+
+      await relay.processBatch();
+
+      const sql = (tx.$queryRaw.mock.calls[0][0] as TemplateStringsArray).join('?');
+      expect(sql).toContain('("nextAttemptAt" IS NULL OR "nextAttemptAt" <= now())');
+    });
+
+    it('does not dead-letter a row through a burst of 10 consecutive failures', async () => {
+      kafka.publish.mockRejectedValue(new Error('broker down'));
+
+      for (let attempts = 0; attempts < 10; attempts++) {
+        tx.$queryRaw.mockResolvedValue([row({ attempts })]);
+        await relay.processBatch();
+      }
+
+      expect(tx.outboxEvent.update).toHaveBeenCalledTimes(10);
+      for (const [call] of tx.outboxEvent.update.mock.calls) {
+        expect(call.data).not.toHaveProperty('failedAt');
+        expect(call.data.nextAttemptAt).toBeInstanceOf(Date);
+      }
+    });
+
+    it('does not set a next attempt on the dead-lettering failure', async () => {
+      tx.$queryRaw.mockResolvedValue([row({ attempts: 23 })]);
+      kafka.publish.mockRejectedValue(new Error('poison'));
+
+      await relay.processBatch();
+
+      const data = tx.outboxEvent.update.mock.calls[0][0].data;
+      expect(data.failedAt).toEqual(expect.any(Date));
+      expect(data).not.toHaveProperty('nextAttemptAt');
     });
   });
 
