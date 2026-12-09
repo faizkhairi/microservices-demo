@@ -274,7 +274,8 @@ npm run test:e2e
   Replaying one row by id is refused when an earlier dead-lettered KAFKA row of the same task is not part of
   the run, because sending the later row first would leave the earlier one out of order. The refusal names the
   earlier row: replay it first, include it with `--all`, or use `--force`. `--all`, `--force` and BULLMQ rows
-  skip this lookup.
+  skip this lookup. `--all` replays the rows that were dead-lettered when it read them: a row that is
+  dead-lettered while the run is going is left for the next run, not re-checked per row.
   Run the replay with the relay's environment: the retention refusal reads `OUTBOX_RETENTION_HOURS` and the
   transaction timeout is derived from `OUTBOX_PUBLISH_TIMEOUT_MS` (the relay's lock hold plus a margin, so a
   raised publish timeout is covered). Those are the only two variables read; another bad `OUTBOX_*` value does
@@ -285,8 +286,10 @@ npm run test:e2e
   still replayed and the BULLMQ and `--force` update still runs. Later KAFKA rows of the same task are
   skipped and listed after a row that failed or was refused (for age or by the ordering guard), because
   sending them first would leave the earlier row out of order. A failed row may be unchanged (a connection
-  lost at commit leaves its state unknown), so check its state before re-running. A row that is refused only because it is no longer dead-lettered (someone else already re-queued it) does
-  not hold back the task's later rows. BULLMQ and `--force` rows
+  lost at commit leaves its state unknown), so check its state before re-running. A row that is refused only because it is no longer dead-lettered (someone else already re-queued, sent or
+  deleted it) does not hold back the task's later rows. A row whose update changed nothing but which is still
+  dead-lettered, with the later event that blocked it no longer found (most likely purged by retention), does
+  hold them back: check it, then re-run or use `--force`. BULLMQ and `--force` rows
   are updated in one batch that reports a count only. When it changes fewer rows than it was given, a warning
   gives the count and the ids tried: the ids are the rows tried and the outcome per row is unknown. A row that
   someone else re-queued or deleted at the same time gives the same warning, and the exit code is 1. The exit
