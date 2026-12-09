@@ -92,7 +92,7 @@ export interface ReplayResult {
   /** Rows whose re-queue threw (a timeout, a lost connection). They stay dead-lettered. */
   failed: FailedRow[];
   /**
-   * Rows not tried because an earlier row of the same task and channel failed
+   * Rows not tried because an earlier KAFKA row of the same task failed
    * in this run: replaying them first would send them ahead of it. They stay
    * dead-lettered.
    */
@@ -258,7 +258,7 @@ export async function replayDeadLettered(
   const refused: RefusedRow[] = [];
   const failed: FailedRow[] = [];
   const skipped: SkippedRow[] = [];
-  // Task and channel pairs that have a failed row: later rows of the pair wait.
+  // Tasks that have a failed row: later KAFKA rows of the task wait.
   const blocked = new Map<string, string>();
   const replayedIds: string[] = [];
   const unconditional: typeof dead = [];
@@ -292,9 +292,12 @@ export async function replayDeadLettered(
     }
     // One row failing (a transaction timeout, a lost connection) must not end
     // the run: the rest are still replayed and the failure is reported. But a
-    // later row of the same task and channel is not replayed after it: it would
-    // be sent first, and the failed row would then be refused as out of order.
-    const key = `${row.aggregateId}|${row.channel}`;
+    // later row of the same task is not replayed after it: it would be sent
+    // first, and the failed row would then be refused as out of order. Only
+    // KAFKA rows reach this point (BULLMQ rows and --force rows go to the
+    // unconditional batch above, which has no ordering), so the task id alone
+    // is the key.
+    const key = row.aggregateId;
     const blockedBy = blocked.get(key);
     if (blockedBy !== undefined) {
       skipped.push({

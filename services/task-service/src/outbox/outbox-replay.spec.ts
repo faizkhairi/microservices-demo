@@ -448,7 +448,7 @@ describe('replayDeadLettered', () => {
       expect(result.failed).toEqual([expect.objectContaining({ id: 'job-1', error: 'connection lost' })]);
     });
 
-    it('skips later rows of the SAME task and channel after a failure, so seq order is kept', async () => {
+    it('skips later KAFKA rows of the SAME task after a failure, so seq order is kept', async () => {
       // A (seq 1) fails. If B (seq 2, same task) were replayed and sent, A would
       // later be refused without --force. A different task is not affected.
       const same = [dead('evt-A', 'task-1', 1), dead('evt-B', 'task-1', 2), dead('evt-C', 'task-2', 3)];
@@ -469,7 +469,7 @@ describe('replayDeadLettered', () => {
       expect(queryRaw.mock.calls.filter((c) => c[1] === 'task-1')).toHaveLength(1);
     });
 
-    it('does not skip a later row of the same task on another channel', async () => {
+    it('does not block a BULLMQ row of the same task: it skips the guard and goes in the batch', async () => {
       const mixed = [dead('evt-A', 'task-1', 1), dead('job-B', 'task-1', 2, 'BULLMQ')];
       const { prisma, queryRaw, updateMany } = makePrisma(mixed);
       queryRaw.mockRejectedValue(new Error('connection reset'));
