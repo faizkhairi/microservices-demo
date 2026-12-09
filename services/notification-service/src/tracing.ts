@@ -128,7 +128,11 @@ const URL_USERINFO = /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/)[^\s/?#"'<>@:]*:[^
 // a capital or one of `+/=`), so `/docs/Basic%20auth` and `?q=basic%20income`
 // stay readable. A real `Basic` value shorter than that (3 bytes or fewer of
 // user:password) is the one case this leaves; `Bearer` is always redacted.
-const ENCODED_AUTH_SCHEME = /\b(Bearer|Basic)((?:%(?:25)*20|\+)+)([A-Za-z0-9\-._~+/]+=*)/gi;
+// The token may hold `/`, `+` and `=` written as `%2F`, `%2B` and `%3D` (also
+// encoded twice, `%252F`); each alternative starts with a different character,
+// so the scan stays linear.
+const ENCODED_AUTH_SCHEME =
+  /\b(Bearer|Basic)((?:%(?:25)*20|\+)+)((?:[A-Za-z0-9\-._~+/]|%(?:25)*(?:2[BF]|3D))+=*)/gi;
 const BASE64_LOOKING = /^(?=.{8})(?=.*[A-Z0-9+/=])/;
 
 function redactEncodedAuthScheme(

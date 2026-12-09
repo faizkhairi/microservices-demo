@@ -250,6 +250,17 @@ describe('redactText with percent-encoded input', () => {
       expect(out).not.toContain('dXNlcjpwYXNz');
     });
 
+    it.each([
+      ['/x?h=Bearer%20abc%2Fdef&keep=1', '/x?h=Bearer%20REDACTED&keep=1'],
+      ['/x?h=Bearer%20abc%2fdef%2Bghi%3D%3D&keep=1', '/x?h=Bearer%20REDACTED&keep=1'],
+      ['/x?h=Bearer%20abc%252Fdef&keep=1', '/x?h=Bearer%20REDACTED&keep=1'],
+      ['/x?h=Basic%20dXNl%2FcjpwYXNz&keep=1', '/x?h=Basic%20REDACTED&keep=1'],
+    ])('redacts a credential that holds an encoded / + or = (%s)', (text, expected) => {
+      const out = redactText(text);
+      expect(out).toBe(expected);
+      expect(out).not.toMatch(/def|ghi|cjpw/);
+    });
+
     it('does not blank a route that merely contains the word Basic', () => {
       expect(redactText('/docs/Basic%20auth')).toBe('/docs/Basic%20auth');
       expect(redactText('GET /docs/Basic%20auth')).toBe('GET /docs/Basic%20auth');
@@ -394,6 +405,9 @@ describe('redactText on adversarial input', () => {
     'Bearer then encoded spaces': 'Bearer' + '%20'.repeat(Math.ceil(SIZE / 3)),
     'Bearer then pluses': 'Bearer' + '+'.repeat(SIZE),
     'Bearer encoded spaces repeated': 'Bearer%20'.repeat(Math.ceil(SIZE / 9)),
+    'Bearer then encoded slashes': 'Bearer%20' + '%2F'.repeat(Math.ceil(SIZE / 3)),
+    'Bearer then escapes without a tail': 'Bearer%20' + '%25'.repeat(Math.ceil(SIZE / 3)),
+    'Bearer then mixed escapes repeated': 'Bearer%20a%2F'.repeat(Math.ceil(SIZE / 13)),
     'parameters repeated': '?token=a&'.repeat(Math.ceil(SIZE / 9)),
     'parameter names without a value': '&token'.repeat(Math.ceil(SIZE / 6)),
     'quoted name then whitespace': '"password"' + ' '.repeat(SIZE),
