@@ -27,25 +27,12 @@ function readSecret(name: SecretName): string {
 }
 
 /**
- * Returns the secret that signs and verifies USER tokens, from `JWT_SECRET`.
- * Only auth-service signs with it; the other services only verify.
- *
- * There is deliberately no default. A built-in fallback would let anyone who
- * has read the source mint tokens for a deployment that forgot to set the
- * variable, so a missing or short value stops the service instead. It is
- * called while modules and strategies are set up, so the process fails
- * during start-up and not on the first request.
- */
-export function getJwtSecret(): string {
-  return readSecret('JWT_SECRET');
-}
-
-/**
  * Returns the secret for SERVICE tokens, from `SERVICE_JWT_SECRET`. It is
  * separate from `JWT_SECRET` on purpose: only queue-worker (signs) and
  * notification-service (verifies) hold it, so no other service can mint a
- * service token, and a leaked user secret cannot mint one either. Same
- * fail-fast rules as `getJwtSecret`.
+ * service token, and a leaked user secret cannot mint one either. There is
+ * deliberately no default: a missing, short or weak value stops the process
+ * at start-up (main.ts calls this before anything else).
  */
 export function getServiceJwtSecret(): string {
   return readSecret('SERVICE_JWT_SECRET');

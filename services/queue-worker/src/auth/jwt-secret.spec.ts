@@ -1,30 +1,4 @@
-import { getJwtSecret, getServiceJwtSecret, MIN_JWT_SECRET_LENGTH } from './jwt-secret';
-
-describe('JWT secret', () => {
-  const saved = process.env.JWT_SECRET;
-
-  afterEach(() => {
-    process.env.JWT_SECRET = saved;
-  });
-
-  it('refuses a missing JWT_SECRET with a clear message', () => {
-    delete process.env.JWT_SECRET;
-
-    expect(() => getJwtSecret()).toThrow(/JWT_SECRET is not set.*\.env\.example/);
-  });
-
-  it('refuses a secret shorter than the minimum', () => {
-    process.env.JWT_SECRET = 'abcdefgh'.repeat(4).slice(0, MIN_JWT_SECRET_LENGTH - 1);
-
-    expect(() => getJwtSecret()).toThrow(/too short/);
-  });
-
-  it('returns a secret of the minimum length', () => {
-    process.env.JWT_SECRET = 'abcdefgh'.repeat(4).slice(0, MIN_JWT_SECRET_LENGTH);
-
-    expect(getJwtSecret()).toBe(process.env.JWT_SECRET);
-  });
-});
+import { getServiceJwtSecret, MIN_JWT_SECRET_LENGTH } from './jwt-secret';
 
 describe('service JWT secret', () => {
   const saved = process.env.SERVICE_JWT_SECRET;
@@ -60,10 +34,9 @@ describe('service JWT secret', () => {
 });
 
 describe('secret variety', () => {
-  const saved = { jwt: process.env.JWT_SECRET, service: process.env.SERVICE_JWT_SECRET };
+  const saved = { service: process.env.SERVICE_JWT_SECRET };
 
   afterEach(() => {
-    process.env.JWT_SECRET = saved.jwt;
     process.env.SERVICE_JWT_SECRET = saved.service;
   });
 
@@ -73,24 +46,16 @@ describe('secret variety', () => {
     ['seven distinct characters', 'abcdefg'.repeat(6)],
   ];
 
-  it.each(weak)('refuses a long JWT_SECRET made of %s', (_label, secret) => {
-    process.env.JWT_SECRET = secret;
-
-    expect(secret.length).toBeGreaterThanOrEqual(MIN_JWT_SECRET_LENGTH);
-    expect(() => getJwtSecret()).toThrow(/too few distinct characters/);
-  });
-
   it.each(weak)('refuses a long SERVICE_JWT_SECRET made of %s', (_label, secret) => {
     process.env.SERVICE_JWT_SECRET = secret;
 
+    expect(secret.length).toBeGreaterThanOrEqual(MIN_JWT_SECRET_LENGTH);
     expect(() => getServiceJwtSecret()).toThrow(/too few distinct characters/);
   });
 
   it('accepts a secret with exactly eight distinct characters', () => {
-    process.env.JWT_SECRET = 'abcdefgh'.repeat(5);
     process.env.SERVICE_JWT_SECRET = 'stuvwxyz'.repeat(5);
 
-    expect(getJwtSecret()).toBe('abcdefgh'.repeat(5));
     expect(getServiceJwtSecret()).toBe('stuvwxyz'.repeat(5));
   });
 });

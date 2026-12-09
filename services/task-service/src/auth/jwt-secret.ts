@@ -39,14 +39,3 @@ function readSecret(name: SecretName): string {
 export function getJwtSecret(): string {
   return readSecret('JWT_SECRET');
 }
-
-/**
- * Returns the secret for SERVICE tokens, from `SERVICE_JWT_SECRET`. It is
- * separate from `JWT_SECRET` on purpose: only queue-worker (signs) and
- * notification-service (verifies) hold it, so no other service can mint a
- * service token, and a leaked user secret cannot mint one either. Same
- * fail-fast rules as `getJwtSecret`.
- */
-export function getServiceJwtSecret(): string {
-  return readSecret('SERVICE_JWT_SECRET');
-}

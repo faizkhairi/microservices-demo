@@ -4,7 +4,7 @@ import { INestApplication } from '@nestjs/common';
 import { JwtModule, JwtService } from '@nestjs/jwt';
 import { PassportModule } from '@nestjs/passport';
 import { Test } from '@nestjs/testing';
-import { getJwtSecret, getServiceJwtSecret } from '../auth/jwt-secret';
+import { getJwtSecret } from '../auth/jwt-secret';
 import { JwtStrategy } from '../auth/jwt.strategy';
 import { UsersController } from './users.controller';
 import { UsersService } from './users.service';
@@ -94,7 +94,7 @@ describe('UsersController authentication', () => {
   });
 
   it('rejects a user token signed with SERVICE_JWT_SECRET', async () => {
-    const token = new JwtService({ secret: getServiceJwtSecret() }).sign(
+    const token = new JwtService({ secret: process.env.SERVICE_JWT_SECRET }).sign(
       { sub: 'u1', email: 'u1@example.com' },
       { issuer: 'auth-service' },
     );

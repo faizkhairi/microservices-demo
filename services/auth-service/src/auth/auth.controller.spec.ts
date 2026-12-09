@@ -5,7 +5,7 @@ import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuthModule } from './auth.module';
-import { getJwtSecret, getServiceJwtSecret } from './jwt-secret';
+import { getJwtSecret } from './jwt-secret';
 
 /**
  * Drives the real AuthModule (controller, service, JwtModule and passport
@@ -342,7 +342,7 @@ describe('Auth endpoints over HTTP', () => {
   describe('token issuer and secret', () => {
     it('rejects a user token signed with SERVICE_JWT_SECRET', async () => {
       const { user } = await registerAndLogin('svc-secret@example.com');
-      const forged = new JwtService({ secret: getServiceJwtSecret() }).sign(
+      const forged = new JwtService({ secret: process.env.SERVICE_JWT_SECRET }).sign(
         { sub: user.id, email: 'svc-secret@example.com' },
         { expiresIn: '5m', issuer: 'auth-service' },
       );
