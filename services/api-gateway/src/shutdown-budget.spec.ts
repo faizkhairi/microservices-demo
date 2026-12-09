@@ -52,28 +52,40 @@ describe('shutdown budget', () => {
     });
   });
 
-  describe('helm chart', () => {
-    it('sets terminationGracePeriodSeconds on the pod spec', () => {
-      const deployment = read('helm', 'microservices-demo', 'templates', 'deployment.yaml');
-      const match = /^ {6}terminationGracePeriodSeconds: (\d+)$/m.exec(deployment);
-      expect(match).not.toBeNull();
-      expect(Number(match![1])).toBeGreaterThanOrEqual(GRACE_SECONDS);
-    });
-  });
-
-  describe('k8s manifests', () => {
+  // On Kubernetes the pod is removed from the Service endpoints at the same time
+  // as the container gets SIGTERM, and kube-proxy and the ingress take a moment
+  // to notice. The preStop sleep keeps the listener open during that moment, and
+  // it runs before SIGTERM, so it comes off the same grace period.
+  describe('pod specs (helm chart and k8s manifests)', () => {
+    const MARGIN_SECONDS = 5;
     const dir = path.join(REPO_ROOT, 'k8s', 'deployments');
-    const files = fs.readdirSync(dir).filter((file) => file.endsWith('.yaml'));
+    const manifests: Record<string, string> = {
+      'helm/deployment.yaml': read('helm', 'microservices-demo', 'templates', 'deployment.yaml'),
+    };
+    for (const file of fs.readdirSync(dir).filter((f) => f.endsWith('.yaml'))) {
+      manifests[`k8s/${file}`] = fs.readFileSync(path.join(dir, file), 'utf8');
+    }
+    const names = Object.keys(manifests);
 
-    it('has deployments to check', () => {
-      expect(files.length).toBeGreaterThan(0);
+    it('has the helm template and the k8s deployments to check', () => {
+      expect(names).toContain('helm/deployment.yaml');
+      expect(names.length).toBeGreaterThan(1);
     });
 
-    it.each(files)('%s sets terminationGracePeriodSeconds on the pod spec', (file) => {
-      const manifest = fs.readFileSync(path.join(dir, file), 'utf8');
-      const match = /^ {6}terminationGracePeriodSeconds: (\d+)$/m.exec(manifest);
+    it.each(names)('%s sleeps in preStop before SIGTERM', (name) => {
+      const match = /^ {12}preStop:\n {14}exec:\n {16}command: \["sleep", "(\d+)"\]$/m.exec(
+        manifests[name],
+      );
       expect(match).not.toBeNull();
-      expect(Number(match![1])).toBeGreaterThanOrEqual(GRACE_SECONDS);
+      expect(Number(match![1])).toBeGreaterThanOrEqual(1);
+    });
+
+    it.each(names)('%s leaves room for preStop, the app close and the flush', (name) => {
+      const text = manifests[name];
+      const sleep = Number(/command: \["sleep", "(\d+)"\]/.exec(text)![1]);
+      const grace = /^ {6}terminationGracePeriodSeconds: (\d+)$/m.exec(text);
+      expect(grace).not.toBeNull();
+      expect(Number(grace![1])).toBeGreaterThanOrEqual(sleep + BUDGET_SECONDS + MARGIN_SECONDS);
     });
   });
 });
@@ -93,7 +105,7 @@ describe('container start command', () => {
     expect(execForm || shellWithExec).toBe(true);
   });
 
-  it('adds no command or args override to the helm chart or k8s manifests', () => {
+  it('adds no container command or args override to the helm chart or k8s manifests', () => {
     const files = [
       path.join(REPO_ROOT, 'helm', 'microservices-demo', 'templates', 'deployment.yaml'),
       ...fs
@@ -101,7 +113,8 @@ describe('container start command', () => {
         .map((file) => path.join(REPO_ROOT, 'k8s', 'deployments', file)),
     ];
     for (const file of files) {
-      expect(fs.readFileSync(file, 'utf8')).not.toMatch(/^\s*(command|args):/m);
+      // Container level only (ten spaces): the preStop exec has its own command.
+      expect(fs.readFileSync(file, 'utf8')).not.toMatch(/^ {10}(command|args):/m);
     }
   });
 });
