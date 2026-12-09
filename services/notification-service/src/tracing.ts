@@ -286,20 +286,28 @@ const normaliseFlagName = (flag: string) => flag.replace(/^-+/, '').replace(/-/g
 
 const SENSITIVE_FLAG_NAMES = new Set(REDACTED_QUERY_PARAMS.map(normaliseFlagName));
 
+// A token that is plainly another long flag (`--verbose`, `--token=x`), so a
+// secret flag with no value in front of it (`--auth --verbose`) does not eat it
+// and `--password --token abc` still scrubs `abc`. Anything else after a secret
+// flag is its value, a leading dash included (`--password -abc`). A value that
+// itself looks like `--word` is the one case this leaves.
+const LONG_FLAG_SHAPE = /^--[a-z][a-z0-9_-]*(=|$)/i;
+
 /**
  * Scrubs the tokens of a command line: `--token=abc` and `--token abc` (the
  * name matches the same list as the query parameters, with `-` or `_`), plus
- * credentials inside any other token (a URL with userinfo, `Bearer x`).
+ * credentials inside any other token (a URL with userinfo, `Bearer x`). The
+ * short form `-p<value>` is not handled: `-p` also means a port, a print flag
+ * or a path, so matching it would redact ordinary arguments.
  */
 function redactCommandTokens(tokens: unknown[]): unknown[] {
   let redactNext = false;
   return tokens.map((token) => {
     if (typeof token !== 'string') return token;
-    if (redactNext && !token.startsWith('-')) {
+    if (redactNext) {
       redactNext = false;
-      return REDACTED;
+      if (!LONG_FLAG_SHAPE.test(token)) return REDACTED;
     }
-    redactNext = false;
 
     const withValue = /^(--?[^=\s]+)=/.exec(token);
     if (withValue) {

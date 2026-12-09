@@ -652,6 +652,58 @@ describe('redactSpan resource attributes', () => {
     );
   });
 
+  describe('a value that starts with a dash', () => {
+    const argsOf = (args: string[]) => {
+      const span = {
+        name: 'n',
+        resource: new FakeResource({ 'process.command_args': args }),
+      };
+      redactSpan(span as never);
+      return resourceOf(span).attributes['process.command_args'];
+    };
+
+    it('redacts the value after a sensitive flag when it starts with a dash', () => {
+      expect(argsOf(['node', '--password', '-abc', 'dist/main'])).toEqual([
+        'node',
+        '--password',
+        'REDACTED',
+        'dist/main',
+      ]);
+      expect(argsOf(['node', '--api-key', '-----BEGIN', '--port=1'])).toEqual([
+        'node',
+        '--api-key',
+        'REDACTED',
+        '--port=1',
+      ]);
+    });
+
+    it('redacts it in a command line string too', () => {
+      const span = {
+        name: 'n',
+        resource: new FakeResource({ 'process.command_line': 'node --password -abc --port=3000' }),
+      };
+      redactSpan(span as never);
+      expect(resourceOf(span).attributes['process.command_line']).toBe(
+        'node --password REDACTED --port=3000',
+      );
+    });
+
+    it('treats a following long flag as a flag, so the sensitive flag after it is still scrubbed', () => {
+      expect(argsOf(['node', '--password', '--token', 'abc123'])).toEqual([
+        'node',
+        '--password',
+        '--token',
+        'REDACTED',
+      ]);
+      expect(argsOf(['node', '--auth', '--verbose', '--port=1'])).toEqual([
+        'node',
+        '--auth',
+        '--verbose',
+        '--port=1',
+      ]);
+    });
+  });
+
   it('leaves the SDK resource itself untouched and keeps its other members', () => {
     const original = new FakeResource({ 'process.command_args': ARGS });
     const span = { name: 'n', resource: original };
