@@ -332,6 +332,11 @@ npm run test:e2e
   dropping every event meanwhile would lose data. The cost is that the partition stalls until the fault is
   fixed. An operator sees it as the same error repeating in the search-service log and the consumer group
   lag growing on `task.*` topics, with no new documents indexed. This has not been run against a live Kafka.
+  The same applies to `ProductNotSupportedError` and `DeserializationError`: they are retried because the
+  cause is infrastructure, but if it is permanent (a proxy or the wrong server at the Elasticsearch URL, for
+  example) the partition stalls exactly as it does for 401 and 403, until an operator fixes the URL or the
+  proxy. The operator sees the same error repeating in the search-service log (kafkajs logs each failed attempt with the
+  error name and message) and the consumer group lag growing on `task.*` topics, with no new documents indexed.
 
   Client errors with no status, by class name (read from `@elastic/transport` 8.x, `lib/errors.js`,
   `Transport.js` and `Serializer.js`):
