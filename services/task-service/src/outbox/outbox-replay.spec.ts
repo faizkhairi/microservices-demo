@@ -1,4 +1,9 @@
-import { REPLAY_HELP, parseReplayArgs, replayDeadLettered, runReplay } from './outbox-replay';
+import { replayTransactionTimeoutMs } from './outbox-config';
+import { REPLAY_HELP, ReplayOptions, parseReplayArgs, replayDeadLettered, runReplay } from './outbox-replay';
+
+/** The settings the CLI loads from the relay's config. */
+const SETTINGS = { publishTimeoutMs: 5000 };
+const opts = (o: Partial<ReplayOptions> = {}): ReplayOptions => ({ force: false, ...SETTINGS, ...o });
 
 describe('parseReplayArgs', () => {
   it('accepts one row id', () => {
@@ -103,7 +108,7 @@ describe('replayDeadLettered', () => {
   it('re-queues a dead-lettered row with one conditional statement when no later row of that task was sent', async () => {
     const { prisma, executeRaw, updateMany } = makePrisma([dead('evt-1', 'task-1', 5)]);
 
-    const result = await replayDeadLettered(prisma, { id: 'evt-1' }, { force: false });
+    const result = await replayDeadLettered(prisma, { id: 'evt-1' }, opts({ force: false }));
 
     expect(result.replayed).toBe(1);
     expect(result.refused).toEqual([]);
@@ -128,7 +133,7 @@ describe('replayDeadLettered', () => {
     // The lock read waits for that commit; the UPDATE then has a fresh snapshot.
     const { prisma, executeRaw, queryRaw, transaction } = makePrisma([dead('evt-1', 'task-1', 5)]);
 
-    await replayDeadLettered(prisma, { id: 'evt-1' }, { force: false });
+    await replayDeadLettered(prisma, { id: 'evt-1' }, opts({ force: false }));
 
     expect(transaction).toHaveBeenCalledTimes(1);
     expect(queryRaw).toHaveBeenCalledTimes(1);
@@ -152,7 +157,7 @@ describe('replayDeadLettered', () => {
   it('runs the transaction under READ COMMITTED, so the UPDATE takes a fresh snapshot after the lock wait', async () => {
     const { prisma, transaction } = makePrisma([dead('evt-1', 'task-1', 5)]);
 
-    await replayDeadLettered(prisma, { id: 'evt-1' }, { force: false });
+    await replayDeadLettered(prisma, { id: 'evt-1' }, opts({ force: false }));
 
     expect(transaction.mock.calls[0][1]).toEqual(expect.objectContaining({ isolationLevel: 'ReadCommitted' }));
   });
@@ -163,7 +168,7 @@ describe('replayDeadLettered', () => {
     prisma.$executeRaw = outside;
     prisma.$queryRaw = outside;
 
-    await replayDeadLettered(prisma, { id: 'evt-1' }, { force: false });
+    await replayDeadLettered(prisma, { id: 'evt-1' }, opts({ force: false }));
 
     expect(transaction).toHaveBeenCalledTimes(1);
     expect(outside).not.toHaveBeenCalled();
@@ -172,7 +177,7 @@ describe('replayDeadLettered', () => {
   it('refuses a row whose later sibling was already sent, and says why', async () => {
     const { prisma } = makePrisma([dead('evt-1', 'task-1', 5)], ['evt-1']);
 
-    const result = await replayDeadLettered(prisma, { id: 'evt-1' }, { force: false });
+    const result = await replayDeadLettered(prisma, { id: 'evt-1' }, opts({ force: false }));
 
     expect(result.replayed).toBe(0);
     expect(result.refused).toHaveLength(1);
@@ -190,7 +195,7 @@ describe('replayDeadLettered', () => {
     const { prisma, executeRaw, findFirst } = makePrisma([dead('evt-1', 'task-1', 5)]);
     executeRaw.mockResolvedValueOnce(0);
 
-    const result = await replayDeadLettered(prisma, { id: 'evt-1' }, { force: false });
+    const result = await replayDeadLettered(prisma, { id: 'evt-1' }, opts({ force: false }));
 
     expect(result.replayed).toBe(0);
     expect(result.refused).toHaveLength(1);
@@ -216,7 +221,7 @@ describe('replayDeadLettered', () => {
       return [];
     });
 
-    const result = await replayDeadLettered(prisma, { id: 'evt-1' }, { force: false });
+    const result = await replayDeadLettered(prisma, { id: 'evt-1' }, opts({ force: false }));
 
     expect(result.replayed).toBe(0);
     expect(await executeRaw.mock.results[0].value).toBe(0);
@@ -232,7 +237,7 @@ describe('replayDeadLettered', () => {
       ['evt-1'],
     );
 
-    const result = await replayDeadLettered(prisma, { all: true }, { force: false });
+    const result = await replayDeadLettered(prisma, { all: true }, opts({ force: false }));
 
     expect(result.replayed).toBe(1);
     expect(result.refused.map((r) => r.id)).toEqual(['evt-1']);
@@ -242,7 +247,7 @@ describe('replayDeadLettered', () => {
   it('replays a row anyway with --force, with the unconditional update and no check', async () => {
     const { prisma, updateMany, findFirst, executeRaw } = makePrisma([dead('evt-1', 'task-1', 5)], ['evt-1']);
 
-    const result = await replayDeadLettered(prisma, { id: 'evt-1' }, { force: true });
+    const result = await replayDeadLettered(prisma, { id: 'evt-1' }, opts({ force: true }));
 
     expect(result.replayed).toBe(1);
     expect(result.refused).toEqual([]);
@@ -260,9 +265,9 @@ describe('replayDeadLettered', () => {
       ['job-1'],
     );
 
-    const result = await replayDeadLettered(prisma, { id: 'job-1' }, { force: false });
+    const result = await replayDeadLettered(prisma, { id: 'job-1' }, opts({ force: false }));
 
-    expect(result).toEqual({ replayed: 1, refused: [] });
+    expect(result).toEqual({ replayed: 1, replayedIds: ['job-1'], refused: [], failed: [] });
     expect(executeRaw).not.toHaveBeenCalled();
     expect(findFirst).not.toHaveBeenCalled();
     expect(updateMany).toHaveBeenCalledWith({
@@ -277,7 +282,7 @@ describe('replayDeadLettered', () => {
       ['evt-1', 'job-1'],
     );
 
-    const result = await replayDeadLettered(prisma, { all: true }, { force: false });
+    const result = await replayDeadLettered(prisma, { all: true }, opts({ force: false }));
 
     expect(result.replayed).toBe(2);
     expect(result.refused.map((r) => r.id)).toEqual(['evt-1']);
@@ -299,7 +304,7 @@ describe('replayDeadLettered', () => {
     it('refuses, without --force, a KAFKA row older than the retention window, with a clear reason', async () => {
       const { prisma, transaction, updateMany } = makePrisma([aged('evt-1', 169)]);
 
-      const result = await replayDeadLettered(prisma, { id: 'evt-1' }, { force: false, retentionHours: 168, now: NOW });
+      const result = await replayDeadLettered(prisma, { id: 'evt-1' }, opts({ force: false, retentionHours: 168, now: NOW }));
 
       expect(result.replayed).toBe(0);
       expect(result.refused).toHaveLength(1);
@@ -314,7 +319,7 @@ describe('replayDeadLettered', () => {
     it('runs the ordering check as usual for a row inside the window', async () => {
       const { prisma, executeRaw } = makePrisma([aged('evt-1', 167)]);
 
-      const result = await replayDeadLettered(prisma, { id: 'evt-1' }, { force: false, retentionHours: 168, now: NOW });
+      const result = await replayDeadLettered(prisma, { id: 'evt-1' }, opts({ force: false, retentionHours: 168, now: NOW }));
 
       expect(result.replayed).toBe(1);
       expect(executeRaw).toHaveBeenCalledTimes(1);
@@ -323,7 +328,7 @@ describe('replayDeadLettered', () => {
     it('treats a row exactly at the window edge as inside it', async () => {
       const { prisma } = makePrisma([aged('evt-1', 168)]);
 
-      const result = await replayDeadLettered(prisma, { id: 'evt-1' }, { force: false, retentionHours: 168, now: NOW });
+      const result = await replayDeadLettered(prisma, { id: 'evt-1' }, opts({ force: false, retentionHours: 168, now: NOW }));
 
       expect(result.replayed).toBe(1);
     });
@@ -331,25 +336,25 @@ describe('replayDeadLettered', () => {
     it('replays an old row with --force', async () => {
       const { prisma, updateMany } = makePrisma([aged('evt-1', 500)]);
 
-      const result = await replayDeadLettered(prisma, { id: 'evt-1' }, { force: true, retentionHours: 168, now: NOW });
+      const result = await replayDeadLettered(prisma, { id: 'evt-1' }, opts({ force: true, retentionHours: 168, now: NOW }));
 
-      expect(result).toEqual({ replayed: 1, refused: [] });
+      expect(result).toEqual({ replayed: 1, replayedIds: ['evt-1'], refused: [], failed: [] });
       expect(updateMany).toHaveBeenCalledTimes(1);
     });
 
     it('does not apply the window to a BULLMQ row, which skips the guard', async () => {
       const { prisma, updateMany } = makePrisma([aged('job-1', 500, 'BULLMQ')]);
 
-      const result = await replayDeadLettered(prisma, { id: 'job-1' }, { force: false, retentionHours: 168, now: NOW });
+      const result = await replayDeadLettered(prisma, { id: 'job-1' }, opts({ force: false, retentionHours: 168, now: NOW }));
 
-      expect(result).toEqual({ replayed: 1, refused: [] });
+      expect(result).toEqual({ replayed: 1, replayedIds: ['job-1'], refused: [], failed: [] });
       expect(updateMany).toHaveBeenCalledTimes(1);
     });
 
     it('with --all, refuses only the old rows', async () => {
       const { prisma, executeRaw } = makePrisma([aged('evt-old', 200), { ...aged('evt-new', 1), aggregateId: 'task-2' }]);
 
-      const result = await replayDeadLettered(prisma, { all: true }, { force: false, retentionHours: 168, now: NOW });
+      const result = await replayDeadLettered(prisma, { all: true }, opts({ force: false, retentionHours: 168, now: NOW }));
 
       expect(result.replayed).toBe(1);
       expect(result.refused.map((r) => r.id)).toEqual(['evt-old']);
@@ -359,7 +364,7 @@ describe('replayDeadLettered', () => {
     it('selects createdAt so the age can be checked', async () => {
       const { prisma, findMany } = makePrisma([aged('evt-1', 1)]);
 
-      await replayDeadLettered(prisma, { id: 'evt-1' }, { force: false, retentionHours: 168, now: NOW });
+      await replayDeadLettered(prisma, { id: 'evt-1' }, opts({ force: false, retentionHours: 168, now: NOW }));
 
       expect(findMany.mock.calls[0][0].select).toEqual(expect.objectContaining({ createdAt: true }));
     });
@@ -368,19 +373,94 @@ describe('replayDeadLettered', () => {
       const { prisma } = makePrisma([aged('evt-1', 169)]);
       const io = { log: jest.fn(), error: jest.fn() };
 
-      const code = await runReplay(prisma, { id: 'evt-1', force: false }, io, { retentionHours: 168, now: NOW });
+      const code = await runReplay(prisma, { id: 'evt-1', force: false }, io, { ...SETTINGS, retentionHours: 168, now: NOW });
 
       expect(code).toBe(1);
       expect(io.error).toHaveBeenCalledWith(expect.stringContaining('retention window'));
     });
   });
 
+  describe('transaction timeout', () => {
+    // The relay holds a later row's lock for up to publishTimeoutMs plus its own
+    // margin, and the lock read waits for it. A fixed timeout shorter than that
+    // aborts the replay while it is waiting.
+    it('derives the timeout from the publish timeout, not a fixed value', async () => {
+      const { prisma, transaction } = makePrisma([dead('evt-1', 'task-1', 5)]);
+
+      await replayDeadLettered(prisma, { id: 'evt-1' }, opts({ publishTimeoutMs: 120_000 }));
+
+      const timeout = (transaction.mock.calls[0][1] as { timeout: number }).timeout;
+      expect(timeout).toBe(replayTransactionTimeoutMs({ publishTimeoutMs: 120_000 }));
+      expect(timeout).toBeGreaterThan(125_000);
+    });
+
+    it('outlasts the relay lock hold (publish timeout plus its margin)', () => {
+      expect(replayTransactionTimeoutMs({ publishTimeoutMs: 5000 })).toBeGreaterThan(5000 + 5000);
+    });
+  });
+
+  describe('a failing row', () => {
+    const rows = [dead('evt-1', 'task-1', 1), dead('evt-2', 'task-2', 2), dead('evt-3', 'task-3', 3)];
+    const failTask2 = (queryRaw: jest.Mock) =>
+      queryRaw.mockImplementation(async (_strings: unknown, aggregateId: unknown) => {
+        if (aggregateId === 'task-2') throw new Error('Transaction already closed: timeout exceeded');
+        return [];
+      });
+
+    it('does not stop the run: the other rows are still replayed and the failure is reported', async () => {
+      const { prisma, queryRaw } = makePrisma(rows);
+      failTask2(queryRaw);
+
+      const result = await replayDeadLettered(prisma, { all: true }, opts());
+
+      expect(result.replayed).toBe(2);
+      expect(result.replayedIds).toEqual(['evt-1', 'evt-3']);
+      expect(result.failed).toEqual([
+        expect.objectContaining({ id: 'evt-2', aggregateId: 'task-2', error: expect.stringContaining('timeout exceeded') }),
+      ]);
+      expect(result.refused).toEqual([]);
+    });
+
+    it('still runs the trailing update for BULLMQ rows', async () => {
+      const { prisma, queryRaw, updateMany } = makePrisma([...rows, dead('job-1', 'task-4', 4, 'BULLMQ')]);
+      failTask2(queryRaw);
+
+      const result = await replayDeadLettered(prisma, { all: true }, opts());
+
+      expect(updateMany).toHaveBeenCalledTimes(1);
+      expect(result.replayedIds).toEqual(['evt-1', 'evt-3', 'job-1']);
+      expect(result.failed.map((f) => f.id)).toEqual(['evt-2']);
+    });
+
+    it('reports every id of the trailing update as failed when that update throws, and keeps the guarded results', async () => {
+      const { prisma, updateMany } = makePrisma([dead('evt-1', 'task-1', 1), dead('job-1', 'task-4', 4, 'BULLMQ')]);
+      updateMany.mockRejectedValueOnce(new Error('connection lost'));
+
+      const result = await replayDeadLettered(prisma, { all: true }, opts());
+
+      expect(result.replayedIds).toEqual(['evt-1']);
+      expect(result.failed).toEqual([expect.objectContaining({ id: 'job-1', error: 'connection lost' })]);
+    });
+
+    it('makes runReplay print the failure and the replayed rows, and exit 1', async () => {
+      const { prisma, queryRaw } = makePrisma(rows);
+      failTask2(queryRaw);
+      const io = { log: jest.fn(), error: jest.fn() };
+
+      const code = await runReplay(prisma, { all: true, force: false }, io, SETTINGS);
+
+      expect(code).toBe(1);
+      expect(io.log).toHaveBeenCalledWith('Re-queued 2 dead-lettered outbox row(s): evt-1, evt-3');
+      expect(io.error).toHaveBeenCalledWith(expect.stringMatching(/Failed evt-2: .*timeout exceeded/));
+    });
+  });
+
   it('does nothing when no matching row is dead-lettered', async () => {
     const { prisma, updateMany, executeRaw } = makePrisma([]);
 
-    const result = await replayDeadLettered(prisma, { id: 'missing' }, { force: false });
+    const result = await replayDeadLettered(prisma, { id: 'missing' }, opts({ force: false }));
 
-    expect(result).toEqual({ replayed: 0, refused: [] });
+    expect(result).toEqual({ replayed: 0, replayedIds: [], refused: [], failed: [] });
     expect(updateMany).not.toHaveBeenCalled();
     expect(executeRaw).not.toHaveBeenCalled();
   });
@@ -400,7 +480,7 @@ describe('runReplay exit code', () => {
     } as any;
     const io = out();
 
-    const code = await runReplay(prisma, { id: 'evt-1', force: false }, io);
+    const code = await runReplay(prisma, { id: 'evt-1', force: false }, io, SETTINGS);
 
     expect(code).toBe(1);
     expect(io.log).toHaveBeenCalledWith('Re-queued 0 dead-lettered outbox row(s)');
@@ -417,7 +497,7 @@ describe('runReplay exit code', () => {
     } as any;
     const io = out();
 
-    const code = await runReplay(prisma, { id: 'evt-1', force: false }, io);
+    const code = await runReplay(prisma, { id: 'evt-1', force: false }, io, SETTINGS);
 
     expect(code).toBe(0);
     expect(io.error).not.toHaveBeenCalled();

@@ -1,5 +1,5 @@
 import { Prisma, PrismaClient } from '@prisma/client';
-import { loadOutboxConfig } from './outbox-config';
+import { loadOutboxConfig, replayTransactionTimeoutMs } from './outbox-config';
 
 type ReplayDb = Pick<PrismaClient, 'outboxEvent' | '$transaction'>;
 
@@ -35,7 +35,8 @@ independent, so late delivery is harmless. A replayed row whose job was
 already enqueued is ignored by BullMQ through the job id, but only while
 BullMQ still holds that job. No removeOnComplete or removeOnFail is set
 today; setting one would let a replay enqueue a duplicate. The exit code is 1
-when any row was refused or the arguments are wrong.
+when any row was refused or failed, or the arguments are wrong. A row that fails (for example a
+timeout) does not stop the run: the others are replayed, and the failures are listed.
 `;
 
 export type ReplayTarget = { id: string } | { all: true };
@@ -50,6 +51,12 @@ export interface ReplayOptions {
    * see them. Unset skips the check.
    */
   retentionHours?: number;
+  /**
+   * OUTBOX_PUBLISH_TIMEOUT_MS of the relay. The replay transaction waits for a
+   * relay that is publishing, so its timeout is derived from this
+   * (replayTransactionTimeoutMs), not fixed.
+   */
+  publishTimeoutMs: number;
   /** The clock, for tests. */
   now?: Date;
 }
@@ -61,9 +68,20 @@ export interface RefusedRow {
   reason: string;
 }
 
+export interface FailedRow {
+  id: string;
+  aggregateId: string;
+  channel: string;
+  error: string;
+}
+
 export interface ReplayResult {
   replayed: number;
+  /** Rows confirmed re-queued, in the order they were handled. */
+  replayedIds: string[];
   refused: RefusedRow[];
+  /** Rows whose re-queue threw (a timeout, a lost connection). They stay dead-lettered. */
+  failed: FailedRow[];
 }
 
 export function parseReplayArgs(argv: string[]): ReplayArgs {
@@ -84,9 +102,6 @@ export function parseReplayArgs(argv: string[]): ReplayArgs {
   if (ids.length === 1) return { id: ids[0], force };
   throw new Error('Usage: outbox-replay <row id> | --all [--force]. Use --help for details.');
 }
-
-/** Longest the replay waits for an in-flight relay publish to commit. */
-const REPLAY_TX_TIMEOUT_MS = 60_000;
 
 /**
  * Re-queues one dead-lettered row, unless a later row of the same task and
@@ -124,6 +139,9 @@ const REPLAY_TX_TIMEOUT_MS = 60_000;
  * Closing it needs a lock that blocks inserts for the task (an advisory lock
  * the relay also takes, or SERIALIZABLE), which is more than this CLI is worth.
  *
+ * The transaction timeout comes from the relay's publish timeout: the lock
+ * read can wait as long as the relay holds its lock.
+ *
  * Returns the number of rows changed. 0 means the row was not re-queued: a
  * later row was sent (including one that committed during the wait), or the
  * row is no longer dead-lettered, or the later row that blocked it has been
@@ -135,6 +153,7 @@ const REPLAY_TX_TIMEOUT_MS = 60_000;
 async function requeueUnlessLaterSent(
   prisma: ReplayDb,
   row: { id: string; aggregateId: string; channel: string; seq: bigint },
+  timeoutMs: number,
 ): Promise<number> {
   return prisma.$transaction(
     async (tx) => {
@@ -161,7 +180,7 @@ async function requeueUnlessLaterSent(
     {
       isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
       maxWait: 5000,
-      timeout: REPLAY_TX_TIMEOUT_MS,
+      timeout: timeoutMs,
     },
   );
 }
@@ -192,7 +211,7 @@ async function explainRefusal(
 export async function replayDeadLettered(
   prisma: ReplayDb,
   target: ReplayTarget,
-  options: ReplayOptions = { force: false },
+  options: ReplayOptions,
 ): Promise<ReplayResult> {
   const dead = await prisma.outboxEvent.findMany({
     where: {
@@ -207,15 +226,24 @@ export async function replayDeadLettered(
       ? undefined
       : new Date((options.now ?? new Date()).getTime() - options.retentionHours * 3_600_000);
 
+  const timeoutMs = replayTransactionTimeoutMs(options);
   const refused: RefusedRow[] = [];
-  const unconditional: string[] = [];
-  let replayed = 0;
+  const failed: FailedRow[] = [];
+  const replayedIds: string[] = [];
+  const unconditional: typeof dead = [];
+  const fail = (row: { id: string; aggregateId: string; channel: string }, err: unknown) =>
+    failed.push({
+      id: row.id,
+      aggregateId: row.aggregateId,
+      channel: row.channel,
+      error: err instanceof Error ? err.message : String(err),
+    });
 
   for (const row of dead) {
     // --force replays regardless. The guard does not apply to BULLMQ rows:
     // notification jobs are independent, so late delivery is harmless.
     if (options.force || row.channel === 'BULLMQ') {
-      unconditional.push(row.id);
+      unconditional.push(row);
       continue;
     }
     if (cutoff !== undefined && row.createdAt < cutoff) {
@@ -231,22 +259,37 @@ export async function replayDeadLettered(
       });
       continue;
     }
-    const changed = await requeueUnlessLaterSent(prisma, row);
-    if (changed > 0) {
-      replayed += changed;
-    } else {
-      refused.push(await explainRefusal(prisma, row));
+    // One row failing (a transaction timeout, a lost connection) must not end
+    // the run: the rest are still replayed and the failure is reported.
+    try {
+      const changed = await requeueUnlessLaterSent(prisma, row, timeoutMs);
+      if (changed > 0) {
+        replayedIds.push(row.id);
+      } else {
+        refused.push(await explainRefusal(prisma, row));
+      }
+    } catch (err) {
+      fail(row, err);
     }
   }
 
+  let replayed = replayedIds.length;
   if (unconditional.length > 0) {
-    const result = await prisma.outboxEvent.updateMany({
-      where: { id: { in: unconditional }, failedAt: { not: null } },
-      data: { failedAt: null, attempts: 0, nextAttemptAt: null },
-    });
-    replayed += result.count;
+    try {
+      const result = await prisma.outboxEvent.updateMany({
+        where: { id: { in: unconditional.map((row) => row.id) }, failedAt: { not: null } },
+        data: { failedAt: null, attempts: 0, nextAttemptAt: null },
+      });
+      replayed += result.count;
+      // updateMany returns a count, not ids: list them only when all matched.
+      if (result.count === unconditional.length) {
+        replayedIds.push(...unconditional.map((row) => row.id));
+      }
+    } catch (err) {
+      for (const row of unconditional) fail(row, err);
+    }
   }
-  return { replayed, refused };
+  return { replayed, replayedIds, refused, failed };
 }
 
 /** Runs a replay, prints the outcome, and returns the process exit code. */
@@ -254,14 +297,20 @@ export async function runReplay(
   prisma: ReplayDb,
   args: ReplayArgs,
   out: Pick<Console, 'log' | 'error'> = console,
-  settings: { retentionHours?: number; now?: Date } = {},
+  settings: { retentionHours?: number; publishTimeoutMs: number; now?: Date },
 ): Promise<number> {
-  const { replayed, refused } = await replayDeadLettered(prisma, args, { force: args.force, ...settings });
-  out.log(`Re-queued ${replayed} dead-lettered outbox row(s)`);
+  const { replayed, replayedIds, refused, failed } = await replayDeadLettered(prisma, args, {
+    force: args.force,
+    ...settings,
+  });
+  out.log(`Re-queued ${replayed} dead-lettered outbox row(s)${replayedIds.length > 0 ? `: ${replayedIds.join(', ')}` : ''}`);
   for (const row of refused) {
     out.error(`Refused ${row.id}: ${row.reason}`);
   }
-  return refused.length > 0 ? 1 : 0;
+  for (const row of failed) {
+    out.error(`Failed ${row.id}: ${row.error}. The row is unchanged; check it and re-run.`);
+  }
+  return refused.length > 0 || failed.length > 0 ? 1 : 0;
 }
 
 async function main(argv: string[]): Promise<number> {
@@ -273,7 +322,11 @@ async function main(argv: string[]): Promise<number> {
   const args = parseReplayArgs(argv);
   const prisma = new PrismaClient();
   try {
-    return await runReplay(prisma, args, console, { retentionHours: loadOutboxConfig().retentionHours });
+    const config = loadOutboxConfig();
+    return await runReplay(prisma, args, console, {
+      retentionHours: config.retentionHours,
+      publishTimeoutMs: config.publishTimeoutMs,
+    });
   } finally {
     await prisma.$disconnect();
   }

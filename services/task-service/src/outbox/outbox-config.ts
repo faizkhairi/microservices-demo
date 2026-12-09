@@ -35,6 +35,15 @@ export const TRANSACTION_MARGIN_MS = 5000;
 export const transactionTimeoutMs = (config: Pick<OutboxConfig, 'publishTimeoutMs'>): number =>
   config.publishTimeoutMs + TRANSACTION_MARGIN_MS;
 
+/**
+ * Timeout of the replay CLI's transaction. Its lock read waits for a relay that
+ * is publishing a later row of the task, and the relay holds that lock for up
+ * to transactionTimeoutMs; the replay then needs a margin of its own for its
+ * statements. Capped to the largest timer delay.
+ */
+export const replayTransactionTimeoutMs = (config: Pick<OutboxConfig, 'publishTimeoutMs'>): number =>
+  Math.min(MAX_TIMER_MS, transactionTimeoutMs(config) + TRANSACTION_MARGIN_MS);
+
 /** Unset or empty falls back; anything else must parse as a whole number or it is invalid (NaN). */
 const toNumber = (value: string | undefined, fallback: number): number =>
   value === undefined || value.trim() === '' ? fallback : Number(value);
