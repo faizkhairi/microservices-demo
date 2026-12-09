@@ -423,7 +423,7 @@ export const SHUTDOWN_TIMEOUT_MS = 5000;
 /** Upper bound on closing the application (HTTP server, Kafka, Prisma). */
 export const APP_CLOSE_TIMEOUT_MS = 10000;
 
-export function createInstrumentations() {
+export function createInstrumentations(): ReturnType<typeof getNodeAutoInstrumentations> {
   return getNodeAutoInstrumentations({
     // Filesystem, DNS and socket spans drown out the request spans.
     '@opentelemetry/instrumentation-fs': { enabled: false },
