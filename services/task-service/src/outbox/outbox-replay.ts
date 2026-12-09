@@ -60,9 +60,16 @@ earlier row out of order; fix the cause or use --force, then re-run. BULLMQ
 and --force rows are updated in one batch, and the update reports a count
 only: when it changes fewer rows than it was given (a shortfall), a warning
 lists the ids tried, the outcome per row is unknown, and a row that someone
-else re-queued or deleted at the same time gives the same warning. The exit
-code is 1 when any row was refused or failed, when a shortfall was reported,
-or when the arguments are wrong.
+else re-queued or deleted at the same time gives the same warning.
+
+A row refused because it is no longer dead-lettered (someone re-queued,
+sent or deleted it meanwhile) does not hold back later rows of its task: it
+is already out of the dead-letter set. A row that is still dead-lettered and
+its blocker cannot be found (most likely purged by retention) does hold back
+later rows of its task: check it, then re-run or use --force.
+
+The exit code is 1 when any row was refused or failed, when a shortfall was
+reported, or when the arguments are wrong.
 `;
 
 export type ReplayTarget = { id: string } | { all: true };

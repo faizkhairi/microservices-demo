@@ -44,6 +44,11 @@ describe('parseReplayArgs', () => {
     expect(REPLAY_HELP).toMatch(/late\s+delivery is harmless/i);
   });
 
+  it('says in the help text that a no-longer-dead-lettered row does not hold back later rows', () => {
+    expect(REPLAY_HELP).toMatch(/no\s+longer\s+dead-lettered[^.]*does\s+not\s+hold\s+back\s+later/i);
+    expect(REPLAY_HELP).toMatch(/still\s+dead-lettered\s+and\s+its\s+blocker\s+cannot\s+be\s+found[^.]*does\s+hold\s+back/i);
+  });
+
   it('says in the help text that a row older than the retention window is refused', () => {
     expect(REPLAY_HELP).toMatch(/OUTBOX_RETENTION_HOURS/);
     expect(REPLAY_HELP).toMatch(/created before that window is refused/i);
