@@ -1650,6 +1650,9 @@ describe('redactSpan URL attributes', () => {
     ['url.query', 'abcdEFG1[0]=', 'REDACTED'],
     ['url.query', 'abcdefg1[0]=&x[1]=', 'REDACTED&x[1]='],
     ['url.query', 'filter[0]=&items[]=', 'filter[0]=&items[]='],
+    ['url.query', 'k[Zq81xT9]=', 'REDACTED'],
+    ['url.query', 'k[name]=&f[a_b]=&p[123456]=', 'k[name]=&f[a_b]=&p[123456]='],
+    ['url.query', 'k[Name]=&k[1234567]=&k[abcdefgh]=&k[a1]=&k[a-b]=', 'REDACTED&REDACTED&REDACTED&REDACTED&REDACTED'],
   ])('keeps the name of a part with an empty value in %s (%s)', (key, value, expected) => {
     expect(redactAttribute(key, value)).toBe(expected);
   });

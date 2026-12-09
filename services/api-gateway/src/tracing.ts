@@ -823,9 +823,9 @@ function isSortValue(value: string): boolean {
 
 // An empty value keeps its name only when the name is a short plain word
 // (`q=`, `flag=`, `filter[0]=`): at most 8 characters before any `[...]`, not
-// base64 looking. Anything else could be a token followed by its padding.
+// base64 looking; inside the brackets only digits or a short lowercase word. Anything else could be a token followed by its padding.
 const PLAIN_NAME = /^[A-Za-z][A-Za-z0-9_.-]{0,7}$/;
-const INDEXED_NAME = /^[A-Za-z][A-Za-z0-9_]{0,7}\[[A-Za-z0-9_]{0,7}\]$/;
+const INDEXED_NAME = /^[A-Za-z][A-Za-z0-9_]{0,7}\[(?:[0-9]{1,6}|[a-z_]{0,7})\]$/;
 function keepsEmptyName(name: string): boolean {
   const base = name.includes('[') ? name.slice(0, name.indexOf('[')) : name;
   return (INDEXED_NAME.test(name) || PLAIN_NAME.test(name)) && !BASE64_LOOKING.test(base);
