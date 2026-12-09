@@ -135,6 +135,54 @@ describe('http instrumentation query redaction', () => {
     expect(config.redactedQueryParams).toContain('token');
     expect(config.redactedQueryParamsServer).toContain('token');
   });
+
+  // The whole list is pinned: a name added or dropped by accident fails here, and
+  // the instrumentation must be given exactly this list for both directions.
+  const EXPECTED_QUERY_PARAMS = [
+    'token',
+    'sig',
+    'Signature',
+    'AWSAccessKeyId',
+    'X-Goog-Signature',
+    'X-Amz-Signature',
+    'X-Amz-Credential',
+    'X-Amz-Security-Token',
+    'password',
+    'passwd',
+    'pwd',
+    'secret',
+    'access_token',
+    'refresh_token',
+    'id_token',
+    'api_key',
+    'apikey',
+    'key',
+    'code',
+    'client_secret',
+    'authorization',
+    'auth',
+    'api-key',
+    'x-api-key',
+    'access-token',
+    'refresh-token',
+    'id-token',
+    'client-secret',
+    'private_key',
+    'private-key',
+    'jwt',
+    'session',
+    'sid',
+  ];
+
+  it('pins the full list of redacted query parameters', () => {
+    expect(REDACTED_QUERY_PARAMS).toEqual(EXPECTED_QUERY_PARAMS);
+  });
+
+  it('gives the instrumentation exactly that list, for client and server spans', () => {
+    const config = httpInstrumentation();
+    expect(config.redactedQueryParams).toEqual(EXPECTED_QUERY_PARAMS);
+    expect(config.redactedQueryParamsServer).toEqual(EXPECTED_QUERY_PARAMS);
+  });
 });
 
 describe('redactText', () => {
@@ -1806,6 +1854,67 @@ describe('redactSpan database statements', () => {
       best = Math.min(best, Number(process.hrtime.bigint() - start) / 1e6);
     }
     expect(best).toBeLessThan(TIMING_BUDGET_MS);
+  });
+});
+
+// Each limit documented in the file header and in ARCHITECTURE.md is pinned here
+// by what the code does today. A test that fails here means a limit was lifted
+// (update the docs) or a secret that was found is now missed.
+describe('documented limits of the free-text scrubber', () => {
+  const leaks = (text: string, secret: string) => expect(redactFull(text)).toContain(secret);
+
+  it('does not look at path segments', () => {
+    leaks('GET /reset/hunter2/confirm', 'hunter2');
+    const span = { name: 'n', attributes: { 'url.full': 'https://h/reset/hunter2/confirm' } };
+    redactSpan(span as never);
+    expect(span.attributes['url.full']).toBe('https://h/reset/hunter2/confirm');
+  });
+
+  it('does not find an encoded scheme word (%42earer)', () => {
+    leaks('%42earer abc123', 'abc123');
+    leaks('%42earer%20abc123', 'abc123');
+  });
+
+  it('leaves what follows a literal space or an encoded space inside a credential', () => {
+    leaks('Bearer%20ab%20c123', 'c123');
+    leaks('Bearer%20abc 123', ' 123');
+  });
+
+  it('does not take a space around the equals sign', () => {
+    leaks('password = hunter2', 'hunter2');
+  });
+
+  it('redacts only the first word of an unquoted colon value', () => {
+    expect(redactFull('password: my secret words')).toBe('password: REDACTED secret words');
+  });
+
+  it('stops a quoted value at an escaped quote', () => {
+    leaks(String.raw`{"password":"a\"b hunter2"}`, 'hunter2');
+  });
+
+  it('does not look inside an attribute value that is an object', () => {
+    const value = { password: 'hunter2' };
+    const span = { name: 'n', attributes: { 'app.payload': value } as Record<string, unknown> };
+    redactSpan(span as never);
+    expect(span.attributes['app.payload']).toBe(value);
+    expect(JSON.stringify(span.attributes)).toContain('hunter2');
+  });
+
+  it('leaves the segments after the third of a JWE', () => {
+    const out = redactFull('eyJhbGciOiJSU0EtT0FFUCJ9.encryptedkey123.iv123.cipher123.tag123');
+    expect(out).toBe('REDACTED.cipher123.tag123');
+  });
+
+  it('does not take a name that does not end in a credential word', () => {
+    leaks('user=a&pw=hunter2', 'hunter2');
+    leaks('secret_value=hunter2', 'hunter2');
+    leaks('tokens=hunter2', 'hunter2');
+  });
+
+  it('treats a double-quoted word in a statement as an identifier', () => {
+    const span = { name: 'n', attributes: { 'db.statement': 'SELECT 1 WHERE a = "hunter2"' } };
+    redactSpan(span as never);
+    expect(span.attributes['db.statement']).toBe('SELECT ? WHERE a = "hunter2"');
   });
 });
 
