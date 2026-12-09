@@ -195,47 +195,73 @@ export class ProxyController {
   /**
    * Builds the downstream sub path and query from the raw request URL.
    *
+   * The URL parser extracts `pathname` and `search`, so the prefix is never
+   * sliced off a string that starts with a scheme and host.
+   *
    * Express 4 decodes `req.params`, so `a%2Fb` would arrive as `a/b` and turn
-   * one segment into two. The raw `originalUrl` is split on `/` first, and
-   * only then is each segment decoded, checked and encoded again, so an
-   * encoded slash stays inside its segment.
+   * one segment into two. The raw path is split on `/` first, and only then
+   * is each segment decoded, checked and encoded again, so an encoded slash
+   * stays inside its segment.
    */
   private downstreamPath(
     req: Request,
     prefix: string,
   ): { subPath: string; query: string } {
     const rawUrl = req.originalUrl ?? req.url;
-    const queryStart = rawUrl.indexOf('?');
-    const rawPath = queryStart === -1 ? rawUrl : rawUrl.slice(0, queryStart);
-    const query = queryStart === -1 ? '' : rawUrl.slice(queryStart);
+    // Origin-form (`/api/x?y`) or absolute-form (`http://host/api/x?y`, host
+    // ignored). `//host/path` would make the URL parser swap the host.
+    if (!/^(\/(?!\/)|https?:\/\/)/i.test(rawUrl)) {
+      throw new BadRequestException('Invalid path');
+    }
+    // The URL parser collapses dot segments, so they are refused on the raw
+    // path before it can hide them. A backslash is a separator to the parser.
+    for (const raw of rawUrl.split(/[?#]/, 1)[0].split(/[/\\]/)) {
+      this.decodeSegment(raw);
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl, 'http://gateway.invalid');
+    } catch {
+      throw new BadRequestException('Invalid path');
+    }
+    const rawPath = parsed.pathname;
+    const query = parsed.search;
 
     // Express matches the route prefix case-insensitively, so slice by length.
     const routePrefix = `/api/${prefix}`;
+    if (rawPath.slice(0, routePrefix.length).toLowerCase() !== routePrefix) {
+      throw new BadRequestException('Invalid path');
+    }
     const rest = rawPath.slice(routePrefix.length);
     if (rest !== '' && !rest.startsWith('/')) {
       throw new BadRequestException('Invalid path');
     }
     const rawSegments = rest === '' || rest === '/' ? [] : rest.slice(1).split('/');
 
-    const segments = rawSegments.map((raw) => {
-      let decoded: string;
-      try {
-        decoded = decodeURIComponent(raw);
-      } catch {
-        throw new BadRequestException('Invalid path');
-      }
-      // A dot segment would be normalised by the URL parser and could leave
-      // the service root for this prefix, and a downstream that decodes `%2F`
-      // would see one inside a single segment as a separator, so refuse both.
-      if (decoded.split('/').some((part) => part === '.' || part === '..')) {
-        throw new BadRequestException('Invalid path');
-      }
-      // Re-encode so decoded characters (spaces, percent signs, question
-      // marks, hashes, slashes) cannot change the meaning of the URL we build.
-      return encodeURIComponent(decoded);
-    });
+    // Re-encode so decoded characters (spaces, percent signs, question marks,
+    // hashes, slashes) cannot change the meaning of the URL we build.
+    const segments = rawSegments.map((raw) => encodeURIComponent(this.decodeSegment(raw)));
 
     return { subPath: segments.join('/'), query };
+  }
+
+  /**
+   * Returns `raw` decoded. A dot segment would be normalised by the URL parser
+   * and could leave the service root for this prefix, and a downstream that
+   * decodes `%2F` would see one inside a single segment as a separator, so
+   * both are refused, as is a malformed escape.
+   */
+  private decodeSegment(raw: string): string {
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(raw);
+    } catch {
+      throw new BadRequestException('Invalid path');
+    }
+    if (decoded.split('/').some((part) => part === '.' || part === '..')) {
+      throw new BadRequestException('Invalid path');
+    }
+    return decoded;
   }
 
   private async forward(

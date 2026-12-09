@@ -112,6 +112,30 @@ describe('ProxyController routes over real HTTP', () => {
     expect(downstreamUrl()).toBe('http://task.test/api/tasks/abcpath');
   });
 
+  describe('absolute-form request target', () => {
+    // A client may send "GET http://host/path" (RFC 9112 section 3.2.2) and
+    // Express still routes it by pathname. The host is ignored.
+    it('forwards the pathname and query, never a doubled path', async () => {
+      const res = await get('http://gateway.invalid/api/tasks/abc/d?x=1');
+
+      expect(res.status).toBe(200);
+      expect(downstreamUrl()).toBe('http://task.test/api/tasks/abc/d?x=1');
+    });
+
+    it('forwards the bare prefix', async () => {
+      await get('http://gateway.invalid/api/tasks');
+
+      expect(downstreamUrl()).toBe('http://task.test/api/tasks');
+    });
+
+    it('still rejects dot segments', async () => {
+      const res = await get('http://gateway.invalid/api/tasks/a/../b');
+
+      expect(res.status).toBe(400);
+      expect(request).not.toHaveBeenCalled();
+    });
+  });
+
   describe('encoded slashes in the subpath', () => {
     it('keeps an encoded slash inside one segment', async () => {
       const res = await get('/api/tasks/a%2Fb');

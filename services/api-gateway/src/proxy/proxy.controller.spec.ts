@@ -198,6 +198,30 @@ describe('ProxyController circuit breaking', () => {
       ).rejects.toBeInstanceOf(BadRequestException);
       expect(request).not.toHaveBeenCalled();
     });
+
+    it('takes pathname and query from an absolute-form target', async () => {
+      request.mockReturnValue(reply(200));
+
+      await controller.proxyTasks(
+        makeReq('http://gateway.invalid:3000/api/tasks/a%2Fb/c?x=1&y=%2F'),
+        makeRes() as unknown as Response,
+      );
+
+      expect(request.mock.calls[0][0].url).toBe('http://task-service:4003/api/tasks/a%2Fb/c?x=1&y=%2F');
+    });
+
+    it.each([
+      'http://gateway.invalid/api/tasks/a/../b',
+      'http://gateway.invalid/api/tasks/%2e%2e/b',
+      '//evil.invalid/api/tasks/a',
+      'http://gateway.invalid/other/api/tasks',
+      'api/tasks/a',
+    ])('refuses %s with a 400 instead of building a path', async (target) => {
+      await expect(
+        controller.proxyTasks(makeReq(target), makeRes() as unknown as Response),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(request).not.toHaveBeenCalled();
+    });
   });
 
   it('reports the circuit as open on the very call that trips it', async () => {
