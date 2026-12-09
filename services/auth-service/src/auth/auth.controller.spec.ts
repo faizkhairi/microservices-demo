@@ -338,4 +338,44 @@ describe('Auth endpoints over HTTP', () => {
       expect(res.status).toBe(401);
     });
   });
+
+  describe('refresh token edge cases', () => {
+    /** Stores a refresh token string the way login would, so only the JWT checks can reject it. */
+    function storeRow(userId: string, token: string) {
+      prisma.refreshTokens.push({
+        id: `rt-edge-${prisma.refreshTokens.length}`,
+        token,
+        userId,
+        expiresAt: new Date(Date.now() + 60_000),
+      });
+    }
+
+    it('rejects a refresh token signed with HS512 even when the secret is right and the row exists', async () => {
+      const { user } = await registerAndLogin('refresh-hs512@example.com');
+      const forged = new JwtService({ secret: getJwtSecret() }).sign(
+        { sub: user.id, email: 'refresh-hs512@example.com', typ: 'refresh' },
+        { algorithm: 'HS512', expiresIn: '7d', issuer: 'auth-service' },
+      );
+      storeRow(user.id, forged);
+
+      const res = await call('POST', '/auth/refresh', { body: { refreshToken: forged } });
+
+      expect(res.status).toBe(401);
+      // Not mistaken for reuse: the user's real session survives.
+      expect(prisma.refreshTokens.filter((r) => r.userId === user.id).length).toBeGreaterThan(1);
+    });
+
+    it('answers 401 for an expired refresh JWT whose row is still in the database', async () => {
+      const { user } = await registerAndLogin('refresh-expired@example.com');
+      const expired = new JwtService({ secret: getJwtSecret() }).sign(
+        { sub: user.id, email: 'refresh-expired@example.com', typ: 'refresh' },
+        { expiresIn: '-10s', issuer: 'auth-service' },
+      );
+      storeRow(user.id, expired);
+
+      const res = await call('POST', '/auth/refresh', { body: { refreshToken: expired } });
+
+      expect(res.status).toBe(401);
+    });
+  });
 });
