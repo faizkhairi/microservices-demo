@@ -684,7 +684,7 @@ describe('replayDeadLettered', () => {
       expect(transaction).not.toHaveBeenCalled();
     });
 
-    it('looks for an earlier dead KAFKA row of the same task that is not in this run', async () => {
+    it('looks for an earlier dead KAFKA row of the same task (the row itself is excluded by seq)', async () => {
       const { prisma, findFirst } = makePrisma(rows);
 
       await replayDeadLettered(prisma, { id: 'evt-B' }, opts());
@@ -695,7 +695,6 @@ describe('replayDeadLettered', () => {
         channel: 'KAFKA',
         failedAt: { not: null },
         seq: { lt: 2n },
-        id: { notIn: ['evt-B'] },
       });
     });
 

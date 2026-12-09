@@ -376,10 +376,11 @@ export async function replayDeadLettered(
       continue;
     }
     try {
-      // A single-id run holds only this row. An earlier dead-lettered KAFKA row
-      // of the same task that is not in the run would be left behind: this row
+      // A single-id run holds only this row, so any earlier dead-lettered KAFKA
+      // row of the same task is outside it and would be left behind: this row
       // would be sent, and the earlier one could then only be replayed out of
-      // order. With --all every dead row is already in the run, so there is
+      // order. The row itself needs no exclusion: seq < its own seq never
+      // matches it. With --all the run holds every dead row, so there is
       // nothing to look up.
       if ('id' in target) {
         const earlier = await prisma.outboxEvent.findFirst({
@@ -388,7 +389,6 @@ export async function replayDeadLettered(
             channel: 'KAFKA',
             failedAt: { not: null },
             seq: { lt: row.seq },
-            id: { notIn: dead.map((d) => d.id) },
           },
           select: { id: true },
           orderBy: { seq: 'asc' },
