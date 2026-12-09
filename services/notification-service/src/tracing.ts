@@ -5,6 +5,38 @@ import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';
 const DEFAULT_SERVICE_NAME = 'notification-service';
 
 /**
+ * Query parameters whose value is replaced with REDACTED on http spans.
+ *
+ * `token` carries the JWT in the Socket.IO handshake (`?token=`), so it must
+ * never reach a trace backend. Setting this list replaces the library default,
+ * so the default names (signed-URL parameters) are repeated here.
+ */
+export const REDACTED_QUERY_PARAMS = [
+  'token',
+  'sig',
+  'Signature',
+  'AWSAccessKeyId',
+  'X-Goog-Signature',
+  'X-Amz-Signature',
+  'X-Amz-Credential',
+  'X-Amz-Security-Token',
+];
+
+export function createInstrumentations() {
+  return getNodeAutoInstrumentations({
+    // Filesystem, DNS and socket spans drown out the request spans.
+    '@opentelemetry/instrumentation-fs': { enabled: false },
+    '@opentelemetry/instrumentation-dns': { enabled: false },
+    '@opentelemetry/instrumentation-net': { enabled: false },
+    '@opentelemetry/instrumentation-http': {
+      // Outgoing (client) and incoming (server) spans are configured separately.
+      redactedQueryParams: REDACTED_QUERY_PARAMS,
+      redactedQueryParamsServer: REDACTED_QUERY_PARAMS,
+    },
+  });
+}
+
+/**
  * Starts OpenTelemetry tracing when OTEL_EXPORTER_OTLP_ENDPOINT is set.
  * Without it this is a no-op, so local runs and unit tests are unaffected.
  *
@@ -27,14 +59,7 @@ export function startTracing(
     serviceName: env.OTEL_SERVICE_NAME || DEFAULT_SERVICE_NAME,
     // The exporter reads OTEL_EXPORTER_OTLP_ENDPOINT itself and appends /v1/traces.
     traceExporter: overrides.spanProcessors ? undefined : new OTLPTraceExporter(),
-    instrumentations: [
-      getNodeAutoInstrumentations({
-        // Filesystem, DNS and socket spans drown out the request spans.
-        '@opentelemetry/instrumentation-fs': { enabled: false },
-        '@opentelemetry/instrumentation-dns': { enabled: false },
-        '@opentelemetry/instrumentation-net': { enabled: false },
-      }),
-    ],
+    instrumentations: [createInstrumentations()],
     ...overrides,
   });
   sdk.start();

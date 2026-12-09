@@ -23,6 +23,10 @@ async function main() {
     headers: { traceparent: process.env.FIXTURE_TRACEPARENT as string },
   });
 
+  // Third request carries a secret in the query string, as the Socket.IO
+  // handshake does with `?token=`.
+  await fetch(`${base}${path}?token=${process.env.FIXTURE_SECRET}&keep=1`);
+
   await app.close();
 
   // Run the real shutdown handler so buffered spans are flushed to the
