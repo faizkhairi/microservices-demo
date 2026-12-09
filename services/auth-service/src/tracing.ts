@@ -290,8 +290,25 @@ function redactUrlToken(token: string): string {
   return `${redactUrl(token.slice(0, end))}${token.slice(end)}`;
 }
 
+// In free text the userinfo of `scheme://user:pass@host` runs to the LAST `@`
+// of the token (it has no whitespace), because a password may hold `/`, `?` and
+// `#`. A username alone (`https://ghp_x@github.com`) goes too. The price is that
+// an `@` later in the same URL (`?email=a@b.com`, `/file@2x.png`) takes what
+// stands before it: a small over-redaction, accepted and pinned by a spec.
+function redactAbsoluteUrlToken(token: string): string {
+  const start = token.indexOf('://') + 3;
+  const at = token.lastIndexOf('@');
+  const userinfo =
+    at < start
+      ? token
+      : `${token.slice(0, start)}${token.slice(start, at).includes(':') ? `${REDACTED}:${REDACTED}` : REDACTED}${token.slice(at)}`;
+  return redactUrlToken(userinfo);
+}
+
 function redactUrlsInText(text: string): string {
-  return text.replace(TEXT_ABSOLUTE_URL, redactUrlToken).replace(TEXT_PATH_URL, redactUrlToken);
+  return text
+    .replace(TEXT_ABSOLUTE_URL, redactAbsoluteUrlToken)
+    .replace(TEXT_PATH_URL, redactUrlToken);
 }
 
 const PERCENT_RUN = /(?:%[0-9a-f]{2})+/gi;

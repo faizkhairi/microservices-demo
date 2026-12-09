@@ -414,6 +414,41 @@ describe('redactText with URLs inside free text', () => {
     expect(redactFull(out)).toBe(out);
   });
 
+  describe('userinfo', () => {
+    it.each([
+      [
+        'clone https://ghp_AbC123@github.com/org/repo.git failed',
+        'clone https://REDACTED@github.com/org/repo.git failed',
+      ],
+      ['at ssh://git@host/repo ok', 'at ssh://REDACTED@host/repo ok'],
+      ['https://user:p/a?s#ss@host/x', 'https://REDACTED:REDACTED@host/x'],
+      ['https://user:pa/ss@h/x?a=1', 'https://REDACTED:REDACTED@h/x?a=REDACTED'],
+      ['https://u:p%40ss@h/x', 'https://REDACTED:REDACTED@h/x'],
+      ['(https://tok@h/x)', '(https://REDACTED@h/x)'],
+    ])('redacts the userinfo in %s', (text, expected) => {
+      const out = redactFull(text);
+      expect(out).toBe(expected);
+      expect(redactFull(out)).toBe(out);
+    });
+
+    it('stops at whitespace, so an address after a URL is not taken', () => {
+      expect(redactFull('see https://h/x and mail me@example.com')).toBe(
+        'see https://h/x and mail me@example.com',
+      );
+      expect(redactFull('mail me@example.com')).toBe('mail me@example.com');
+    });
+
+    // Pinned: the userinfo ends at the LAST `@` before whitespace, because a
+    // password may hold `/`, `?` and `#`. An `@` later in the same URL therefore
+    // swallows what stands before it.
+    it('pins the over-redaction when an @ follows in the path or query', () => {
+      expect(redactFull('GET https://h/x?email=a@b.com failed')).toBe(
+        'GET https://REDACTED@b.com failed',
+      );
+      expect(redactFull('GET ftp://host/file@2x.png')).toBe('GET ftp://REDACTED@2x.png');
+    });
+  });
+
   it('keeps the allowlisted paging values inside a URL in free text', () => {
     expect(redactFull('GET /list?page=2&limit=10&q=abc failed')).toBe(
       'GET /list?page=2&limit=10&q=REDACTED failed',
