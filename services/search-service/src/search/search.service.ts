@@ -31,8 +31,8 @@ const isVersionConflict = (err: unknown): boolean => {
  * The version Elasticsearch has stored, read from the conflict reason
  * ("... current version [N] is higher or equal to the one provided [M]").
  * The body has no structured field for it, so this parses the message text;
- * when the text does not match, it returns undefined and the caller skips the
- * checks that need it.
+ * when the text does not match, it returns undefined and the warning says the
+ * stored version is unknown.
  */
 const storedVersionOf = (err: unknown): number | undefined => {
   const reason = (err as EsError)?.meta?.body?.error?.reason;
