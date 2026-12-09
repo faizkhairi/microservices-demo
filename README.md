@@ -296,11 +296,23 @@ npm run test:e2e
 
 - **Failed index and delete writes.** search-service has no skip or dead-letter handling, so a handler that
   throws makes kafkajs retry the same offset, and a message that can never succeed would stall its partition.
-  A failed write is therefore classified. It is rethrown (retried) for 429, 5xx, 408, 401, 403 and errors with
-  no status (network, timeout), because a retry can help. For any other 4xx (400 mapping error, 413, a 409
-  that is not a version conflict) it is logged at error with the task id, seq, status and error type, and
-  dropped so the partition moves on. A dropped event is not recovered by this service: it stays in the Kafka
-  log only. A 404 on delete and a version conflict are success. This has not been run against a live Kafka.
+  A failed write is therefore classified. It is rethrown (retried) when a retry can help: 429, 5xx, 408,
+  401 and 403; a missing index (404 `index_not_found_exception`) or closed index (400
+  `index_closed_exception`) on an index write, which are cluster-state faults that clear once the index is
+  created or opened; and an error with no status that is a real transport failure, matched by name
+  (`ConnectionError`, `TimeoutError`, `NoLivingConnectionsError`). Any other 4xx (400 mapping error, 413, a
+  409 that is not a version conflict, a 404 of another type) and any other error with no status (a
+  `TypeError`, or a client `SerializationError` or `ConfigurationError`, which are raised on our side and
+  fail the same way every time) is logged at error with the task id, seq, and the status and error type or
+  the error name and message, and dropped so the partition moves on. A dropped event is not recovered by
+  this service: it stays in the Kafka log only. A 404 on delete and a version conflict are success.
+  A Kafka message whose payload is not an object with the string fields the producer always sends is
+  logged at error (with topic, partition and offset when available) and dropped, because a throw there
+  would retry the same offset for ever.
+  401 and 403 are retried on purpose: they mean a credentials or configuration fault that a fix clears, and
+  dropping every event meanwhile would lose data. The cost is that the partition stalls until the fault is
+  fixed. An operator sees it as the same error repeating in the search-service log and the consumer group
+  lag growing on `task.*` topics, with no new documents indexed. This has not been run against a live Kafka.
 
 - **Rolling out `seq`.** Finish the rollout of task-service (every replica sending `seq`) before relying on
   the guarantee above. While an older replica still publishes events without `seq`, search-service writes
