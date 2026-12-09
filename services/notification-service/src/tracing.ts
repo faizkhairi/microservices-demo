@@ -40,8 +40,8 @@ import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';
  *  - a SQL block comment does not nest: the first closing mark ends it, so a quote after an inner one can open a literal and what follows it can be left
  *  - a backslash does not escape a quote in a plain SQL `'...'` literal
  *  - a dollar-quote tag longer than 64 characters is not recognised
- *  - in free text the userinfo of a URL runs to the last `@` of the word, so an `@` later in it (`?email=a@b.c`) takes the text before it
- *  - in a URL attribute the userinfo ends at the first `/` after `scheme://` (with no `/`, at the first `?` or `#`), and a `file:` URL has none
+ *  - the userinfo of a URL ends at the first `/` after `scheme://`, so a password with a raw `/` is not found, and a `file:` URL has none
+ *  - a URL with a `?` or `#` before the `@` in its host part (`https://h?e=a@b.c`, `https://user:pa?ss@host`) is ambiguous: the whole host part becomes `REDACTED`, host included
  *  - text over 32 KB is cut at a word edge and marked `[TRUNCATED]`: a cut inside a word drops the whole word, so the result can be shorter than 32 KB, and text that is already cut is left as it is
  *  - a delimiter encoded twice in front of a scheme word (listed in an earlier review, not reproduced)
  * Keep secrets out of URL paths, span names and messages at the source.
@@ -366,20 +366,12 @@ function redactUrlToken(token: string): string {
   return `${redactUrl(token.slice(0, end))}${token.slice(end)}`;
 }
 
-// In free text the userinfo of `scheme://user:pass@host` runs to the LAST `@`
-// of the token (it has no whitespace), because a password may hold `/`, `?` and
-// `#`. A username alone (`https://ghp_x@github.com`) goes too. The price is that
-// an `@` later in the same URL (`?email=a@b.com`, `/file@2x.png`) takes what
-// stands before it: a small over-redaction, accepted and pinned by a spec.
+// In free text a `scheme://...` token gets the same rule as a URL attribute
+// (redactUrl), including the userinfo: it ends at the first `/` after the scheme,
+// so an `@` later in the path or query (`/file@2x.png`, `?email=a@b.com`) is not
+// userinfo. A password with a raw `/` is not found.
 function redactAbsoluteUrlToken(token: string): string {
-  const start = token.indexOf('://') + 3;
-  const at = token.lastIndexOf('@');
-  // A `file:` URL has no userinfo; its `@` is a scoped package (`/@nestjs/core`).
-  const userinfo =
-    at < start || token.slice(0, start - 3).toLowerCase() === 'file'
-      ? token
-      : `${token.slice(0, start)}${token.slice(start, at).includes(':') ? `${REDACTED}:${REDACTED}` : REDACTED}${token.slice(at)}`;
-  return redactUrlToken(userinfo);
+  return redactUrlToken(token);
 }
 
 function redactPathUrls(text: string): string {
@@ -803,23 +795,25 @@ function redactMatrixParams(path: string): string {
   return path.replace(/;([^;/=?#]*)=[^;/?#]*/g, `;$1=${REDACTED}`);
 }
 
-// The userinfo is what stands before the last `@` of the authority. The authority
-// runs from `scheme://` (or a leading `//`) to the next `/`, so a `?` or `#` inside
-// a password does not end it, and the URL is read before it is cut at `?` and `#`.
-// A `file:` URL has no userinfo here: `@` in its path is a scoped package.
+// The host part runs from `scheme://` (or a leading `//`) to the first `/`, or to
+// the end. The userinfo is what stands before the last `@` in it. A `?` or `#`
+// before that `@` makes the URL ambiguous: it is either a raw `?` or `#` in a
+// password, or a query that holds an `@` (`https://h?e=a@b.com`). Then the whole
+// host part becomes REDACTED (the host is lost, nothing of a password is left) and
+// the rest is kept from the first `/`. A `file:` URL has no userinfo here: `@` in
+// its path is a scoped package.
 function redactAuthority(url: string): string {
   const start = URL_AUTHORITY_START.exec(url);
   if (!start || start[1]?.toLowerCase() === 'file') return url;
   const from = start[0].length;
-  // With a slash after the host the authority runs to it, whatever it holds. With
-  // none, the first `?` or `#` ends it: an `@` after that is query or fragment.
   const slash = url.indexOf('/', from);
-  const stop = slash === -1 ? url.slice(from).search(/[?#]/) : -1;
-  const end = slash !== -1 ? slash : stop === -1 ? url.length : from + stop;
-  const authority = url.slice(from, end);
-  const at = authority.lastIndexOf('@');
+  const end = slash === -1 ? url.length : slash;
+  const hostPart = url.slice(from, end);
+  const at = hostPart.lastIndexOf('@');
   if (at === -1) return url;
-  const replacement = authority.slice(0, at).includes(':') ? `${REDACTED}:${REDACTED}` : REDACTED;
+  const userinfo = hostPart.slice(0, at);
+  if (/[?#]/.test(userinfo)) return `${start[0]}${REDACTED}${url.slice(end)}`;
+  const replacement = userinfo.includes(':') ? `${REDACTED}:${REDACTED}` : REDACTED;
   return `${start[0]}${replacement}${url.slice(from + at)}`;
 }
 

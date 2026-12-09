@@ -767,8 +767,9 @@ describe('redactText with URLs inside free text', () => {
         'clone https://REDACTED@github.com/org/repo.git failed',
       ],
       ['at ssh://git@host/repo ok', 'at ssh://REDACTED@host/repo ok'],
-      ['https://user:p/a?s#ss@host/x', 'https://REDACTED:REDACTED@host/x'],
-      ['https://user:pa/ss@h/x?a=1', 'https://REDACTED:REDACTED@h/x?a=REDACTED'],
+      ['https://user:p?a#ss@host/x', 'https://REDACTED/x'],
+      ['https://user:pa?ss@host', 'https://REDACTED'],
+      ['https://h?e=a@b.com&x=hunter2/y', 'https://REDACTED/y'],
       ['https://u:p%40ss@h/x', 'https://REDACTED:REDACTED@h/x'],
       ['(https://tok@h/x)', '(https://REDACTED@h/x)'],
     ])('redacts the userinfo in %s', (text, expected) => {
@@ -784,14 +785,19 @@ describe('redactText with URLs inside free text', () => {
       expect(redactFull('mail me@example.com')).toBe('mail me@example.com');
     });
 
-    // Pinned: the userinfo ends at the LAST `@` before whitespace, because a
-    // password may hold `/`, `?` and `#`. An `@` later in the same URL therefore
-    // swallows what stands before it.
-    it('pins the over-redaction when an @ follows in the path or query', () => {
+    // The userinfo ends at the first `/` after the scheme, so an `@` later in the
+    // path or the query is not userinfo.
+    it('does not take an @ after the first slash for userinfo', () => {
       expect(redactFull('GET https://h/x?email=a@b.com failed')).toBe(
-        'GET https://REDACTED@b.com failed',
+        'GET https://h/x?email=REDACTED failed',
       );
-      expect(redactFull('GET ftp://host/file@2x.png')).toBe('GET ftp://REDACTED@2x.png');
+      expect(redactFull('GET ftp://host/file@2x.png')).toBe('GET ftp://host/file@2x.png');
+      expect(redactFull('open /go/https://h/@scope/x now')).toBe('open /go/https://h/@scope/x now');
+    });
+
+    // Pinned: a password with a raw `/` is not found (a URL cannot hold one).
+    it('pins that a password with a raw slash is not found', () => {
+      expect(redactFull('https://user:pa/ss@h/x')).toContain('pa/ss');
     });
   });
 
@@ -913,11 +919,20 @@ describe('redactText with URL userinfo', () => {
     for (const text of [
       'http://host:8080/x',
       'http://host/x?email=a@b.com',
-      'http://host:8080?email=a@b.com',
       'mail me at a@b.com',
     ]) {
       expect(redactText(text)).toBe(text);
     }
+  });
+
+  // An `@` after a `?` or `#` in the host part is ambiguous (a raw `?` in a
+  // password, or a query that holds an address): the whole host part goes.
+  it.each([
+    ['http://host:8080?email=a@b.com', 'http://REDACTED'],
+    ['https://h?e=a@b.com&x=hunter2/y', 'https://REDACTED/y'],
+    ['https://user:pa?ss@host', 'https://REDACTED'],
+  ])('redacts the whole host part of %s', (text, expected) => {
+    expect(redactFull(text)).toBe(expected);
   });
 
   it('scrubs the userinfo in span attributes', () => {
@@ -1362,29 +1377,33 @@ describe('redactSpan URL attributes', () => {
     expect(redactAttribute('url.full', value)).toBe(expected);
   });
 
-  // The userinfo ends at the last @ before the first slash after the scheme, so a
-  // `?` or `#` inside a password does not end it early.
+  // The host part runs from the scheme to the first slash. When a `?` or `#` comes
+  // before the `@` in it, the URL is ambiguous (a raw `?` in a password, or a query
+  // that holds an address) and the whole host part becomes REDACTED.
   it.each([
-    ['https://u:p#x@h/y', 'https://REDACTED:REDACTED@h/y'],
-    ['postgres://app:pa?ss@db/x', 'postgres://REDACTED:REDACTED@db/x'],
-    ['//u:p@h/x', '//REDACTED:REDACTED@h/x'],
-    ['//tok@h/x?a=1', '//REDACTED@h/x?a=REDACTED'],
-    ['https://tok#x@h/y', 'https://REDACTED@h/y'],
-    ['https://u:p?a=b#c@h/y?q=1', 'https://REDACTED:REDACTED@h/y?q=REDACTED'],
-  ])('finds the userinfo before a ? or # in %s', (value, expected) => {
+    ['https://u:p#x@h/y', 'https://REDACTED/y'],
+    ['postgres://app:pa?ss@db/x', 'postgres://REDACTED/x'],
+    ['https://tok#x@h/y', 'https://REDACTED/y'],
+    ['https://u:p?a=b#c@h/y?q=1', 'https://REDACTED/y?q=REDACTED'],
+    ['https://h?e=a@b.com&x=hunter2/y', 'https://REDACTED/y'],
+    ['https://user:pa?ss@host', 'https://REDACTED'],
+    ['http://host:8080?email=a@b.com', 'http://REDACTED'],
+    ['http://host?a=1#x@y', 'http://REDACTED'],
+    ['http://host:8080#x@h', 'http://REDACTED'],
+    ['//host?email=a@b.com', '//REDACTED'],
+  ])('redacts the whole host part when a ? or # comes before the @ in %s', (value, expected) => {
     expect(redactAttribute('url.full', value)).toBe(expected);
   });
 
-  // With no slash after the host, the authority ends at the first ? or #, so an @
-  // in the query or fragment is not userinfo.
+  // With the userinfo before any `?` or `#`, only the userinfo goes; with no `@`
+  // the query rule applies.
   it.each([
-    ['http://host:8080?email=a@b.com', 'http://host:8080?email=REDACTED'],
-    ['http://host?a=1#x@y', 'http://host?a=REDACTED#REDACTED'],
-    ['http://host:8080#x@h', 'http://host:8080#REDACTED'],
-    ['//host?email=a@b.com', '//host?email=REDACTED'],
+    ['//u:p@h/x', '//REDACTED:REDACTED@h/x'],
+    ['//tok@h/x?a=1', '//REDACTED@h/x?a=REDACTED'],
     ['https://u:p@h?x=1', 'https://REDACTED:REDACTED@h?x=REDACTED'],
     ['https://tok@h#f', 'https://REDACTED@h#REDACTED'],
-  ])('control: with no slash after the host, ends the userinfo at the first ? or # in %s', (value, expected) => {
+    ['http://host:8080?a=1', 'http://host:8080?a=REDACTED'],
+  ])('control: keeps the host when the userinfo comes first in %s', (value, expected) => {
     expect(redactAttribute('url.full', value)).toBe(expected);
   });
 
