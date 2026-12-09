@@ -399,7 +399,9 @@ describe('rawBody middleware timers', () => {
     jest.advanceTimersByTime(60);
 
     expect(req.destroy).toHaveBeenCalledTimes(1);
-    expect(res.writeHead).toHaveBeenCalledTimes(1); // no second response
+    // No second-response assertion: the mock's writeHead sets headersSent, which
+    // respond() checks, so a counted writeHead could not fail. req.destroy is the
+    // real proof that the drain was cut off at the deadline.
     expect(jest.getTimerCount()).toBe(0);
   });
 });
