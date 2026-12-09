@@ -1,4 +1,4 @@
-import { trace } from '@opentelemetry/api';
+import { context, propagation, trace } from '@opentelemetry/api';
 import { NodeSDK } from '@opentelemetry/sdk-node';
 import { startTracing } from '../tracing';
 import { injectTraceContext } from './trace-context';
@@ -48,6 +48,27 @@ describe('injectTraceContext', () => {
       expect(result.traceContext?.traceparent).toBe(
         `00-${ctx.traceId}-${ctx.spanId}-01`,
       );
+    });
+
+    it('never copies baggage into the job data', () => {
+      const baggage = propagation.createBaggage({
+        'user.email': { value: 'someone@example.com' },
+      });
+      const baggageContext = propagation.setBaggage(context.active(), baggage);
+
+      const result = trace.getTracer('test').startActiveSpan('p', {}, baggageContext, (active) => {
+        const out = injectTraceContext(data);
+        active.end();
+        return out;
+      });
+
+      // Guard against a vacuous pass: the propagator really does emit baggage.
+      const carrier: Record<string, string> = {};
+      propagation.inject(baggageContext, carrier);
+      expect(carrier.baggage).toContain('user.email');
+
+      expect(Object.keys(result.traceContext ?? {}).sort()).toEqual(['traceparent']);
+      expect(JSON.stringify(result)).not.toContain('someone@example.com');
     });
 
     it('keeps the original job fields intact', () => {
