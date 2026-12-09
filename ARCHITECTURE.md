@@ -33,13 +33,13 @@ A **7-service microservices architecture** showcasing:
 ┌─────────────────────────────────────────────────────────────────┐
 │                     API GATEWAY (NestJS)                         │
 │                Port 4000 - Routing, Circuit Breaker              │
-└──┬──────────┬──────────┬──────────┬──────────┬──────────────────┘
-   │          │          │          │          │
-   │ HTTP     │ HTTP     │ HTTP     │ HTTP     │ HTTP
-   ▼          ▼          ▼          ▼          ▼
+└──┬──────────┬──────────┬──────────┬─────────────────────────────┘
+   │          │          │          │
+   │ HTTP     │ HTTP     │ HTTP     │ HTTP
+   ▼          ▼          ▼          ▼
 ┌─────┐  ┌────────┐  ┌──────┐  ┌──────────────┐  ┌──────────────┐
 │AUTH │  │ USER   │  │TASK  │  │NOTIFICATION  │  │QUEUE WORKER  │
-│SVC  │  │SERVICE │  │SVC   │  │SERVICE       │  │(BullMQ)      │
+│SVC  │  │SERVICE │  │SVC   │  │SERVICE       │◄─│(BullMQ)      │
 │4001 │  │  4002  │  │4003  │  │    4004      │  │Background    │
 └─────┘  └────────┘  └──────┘  └──────────────┘  └──────────────┘
    │          │          │          │                    ▲
@@ -54,8 +54,14 @@ A **7-service microservices architecture** showcasing:
 ┌─────────────────────────────────────────────────────────┘
 │                    REDIS (Message Queue)
 │              BullMQ for async job processing
+│        Task Service enqueues jobs, Queue Worker consumes
 └────────────────────────────────────────────────────────────────┘
 ```
+
+The gateway proxies only auth, users, tasks and notifications. The Queue Worker is not
+behind the gateway: it consumes BullMQ jobs from Redis (queued by the Task Service) and calls the
+Notification Service directly over HTTP (the `◄─` arrow). Search Service (port 4005, not drawn)
+indexes tasks from Kafka events and is reached directly, not through the gateway.
 
 ---
 

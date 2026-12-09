@@ -14,17 +14,21 @@ Built by [Faiz Khairi](https://github.com/faizkhairi) to showcase scalable syste
 
 ```
 Client (browser or any HTTP client)
-       ↓
-API Gateway (NestJS): Routing, Circuit Breaker
-       ↓
-    ┌──┴──┬──────┬──────────┬──────────┬──────────┐
-    ↓     ↓      ↓          ↓          ↓          ↓
-  Auth  User   Task   Notification  Search   Queue Worker
-  :4001 :4002  :4003     :4004      :4005    (Background)
-    ↓     ↓      ↓    ↑ Kafka ↑       ↑
-  Auth  User   Task   ──────────────────
-   DB    DB     DB    Kafka Event Bus
-                    (task.created / updated / deleted)
+       │                                       │
+       ↓                                       ↓ direct, not via the gateway
+API Gateway (NestJS): Routing, Circuit Breaker    Search Service :4005
+       │ /api/auth, /api/users,                   (Kafka consumer, GET /search)
+       │ /api/tasks, /api/notifications
+    ┌──┴──┬──────┬──────────────┐
+    ↓     ↓      ↓              ↓
+  Auth  User   Task      Notification ◄── HTTP ── Queue Worker
+  :4001 :4002  :4003        :4004                 (Background)
+    ↓     ↓      ↓                                      ↑
+  Auth  User   Task ──── BullMQ jobs via Redis ─────────┘
+   DB    DB     DB
+
+Kafka event bus (task.created / updated / deleted): Task publishes;
+Notification and Search consume.
 ```
 
 ### Services
@@ -36,7 +40,7 @@ API Gateway (NestJS): Routing, Circuit Breaker
 | **User Service** | 4002 | User profiles with Redis cache-aside (60s TTL) |
 | **Task Service** | 4003 | Task CRUD + BullMQ queue + Kafka event publishing |
 | **Notification Service** | 4004 | Email + in-app notifications, Kafka consumer, **WebSocket push** (Socket.IO) |
-| **Search Service** | 4005 | Elasticsearch full-text search (Kafka consumer) |
+| **Search Service** | 4005 | Elasticsearch full-text search (Kafka consumer), reached directly, not via the gateway |
 | **Queue Worker** | n/a | BullMQ background job processor |
 
 ### Infrastructure
@@ -199,7 +203,7 @@ npm test
 - ✅ **Decoupled services**: Task Service publishes events; it never calls Notification or Search directly
 
 ### Search & Caching
-- ✅ **Elasticsearch full-text search**: Search Service indexes tasks via Kafka consumer, exposes `GET /search?q=`
+- ✅ **Elasticsearch full-text search**: Search Service indexes tasks via Kafka consumer, exposes `GET /search?q=` on port 4005 directly (not routed through the gateway)
 - ✅ **Redis cache-aside**: User profile reads (60s TTL) and task list reads (30s TTL), invalidated on write
 
 ### Resilience
@@ -265,7 +269,8 @@ helm lint helm/microservices-demo/ -f secrets.values.yaml
 helm install microservices-demo helm/microservices-demo/ -n microservices-demo --create-namespace \
   -f secrets.values.yaml
 
-# Each service runs as a separate Deployment + Service
+# Each service runs as a separate Deployment + Service (queue-worker has
+# a Deployment only: it listens on no HTTP port)
 # HPA autoscales api-gateway on CPU/memory (70%/80% thresholds)
 # RDS for PostgreSQL, ElastiCache for Redis in production
 ```
