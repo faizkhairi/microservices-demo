@@ -13,8 +13,8 @@ Two different kinds of message leave the task service when a task changes:
   services may react to, for example indexing the task for search or recording
   a notification.
 
-Jobs need retries with backoff, a single consumer and visibility into failed
-work. Events need fan-out to independent consumers, a durable log and the
+Jobs need a single consumer, visibility into failed work and, in a real
+deployment, retries with backoff. Events need fan-out to independent consumers, a durable log and the
 ability for a new consumer to catch up.
 
 ## Decision
@@ -27,9 +27,14 @@ services consume in their own consumer groups.
 
 ## Consequences
 
-- Each mechanism is used for what it does well: BullMQ gives per-job retries
-  and a deterministic `jobId` for deduplication; Kafka gives fan-out and
-  per-key ordering (events are keyed by task id).
+- Each mechanism is used for what it does well: BullMQ offers per-job
+  retries with backoff and a deterministic `jobId` for deduplication; Kafka
+  gives fan-out and per-key ordering (events are keyed by task id).
+- Retries are available but this demo does not use them: no job sets
+  `attempts` or `backoff`, so BullMQ runs each job once and marks it failed
+  if the processor throws. A production setup would set `attempts` and an
+  exponential `backoff` on the job options (or as queue defaults), and keep
+  failed jobs for inspection with `removeOnFail`.
 - The system runs two messaging technologies, and an engineer has to know
   both. A task change can produce both a job and an event, so the producer
   writes to two systems (see [005](./005-outbox-over-saga.md)).
