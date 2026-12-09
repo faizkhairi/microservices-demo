@@ -10,7 +10,7 @@
 ## Executive Summary
 
 A **7-service microservices architecture** showcasing:
-- **API Gateway pattern** — Single entry point with routing and circuit breaking
+- **API Gateway pattern**: Single entry point with routing and circuit breaking
 - **Service decomposition** — Domain-driven design with clear service boundaries
 - **Database per service** — Each service owns its data (PostgreSQL per service)
 - **Message-driven architecture** — Async processing with BullMQ + Redis

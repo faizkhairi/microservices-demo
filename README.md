@@ -15,7 +15,7 @@ Built by [Faiz Khairi](https://github.com/faizkhairi) to showcase scalable syste
 ```
 Frontend (Nuxt 4)
        ↓
-API Gateway (NestJS) — Routing, Circuit Breaker
+API Gateway (NestJS): Routing, Circuit Breaker
        ↓
     ┌──┴──┬──────┬──────────┬──────────┬──────────┐
     ↓     ↓      ↓          ↓          ↓          ↓
@@ -190,13 +190,13 @@ npm run test:e2e
 
 - [Architecture Design](./ARCHITECTURE.md) — Detailed system design
 - [Architecture Decision Records](./docs/adr/README.md): why the system is built this way
-- [API Gateway](./services/api-gateway) — Routing, circuit breaker
-- [Auth Service](./services/auth-service) — JWT authentication
-- [User Service](./services/user-service) — Profile management + Redis cache
-- [Task Service](./services/task-service) — Task CRUD + BullMQ + Kafka events
-- [Notification Service](./services/notification-service) — Email + in-app + Kafka consumer
-- [Search Service](./services/search-service) — Elasticsearch full-text search
-- [Queue Worker](./services/queue-worker) — Background jobs
+- [API Gateway](./services/api-gateway): Routing, circuit breaker
+- [Auth Service](./services/auth-service): JWT authentication
+- [User Service](./services/user-service): Profile management + Redis cache
+- [Task Service](./services/task-service): Task CRUD + BullMQ + Kafka events
+- [Notification Service](./services/notification-service): Email + in-app + Kafka consumer
+- [Search Service](./services/search-service): Elasticsearch full-text search
+- [Queue Worker](./services/queue-worker): Background jobs
 
 ---
 
@@ -204,7 +204,7 @@ npm run test:e2e
 
 ### Microservices Architecture
 - ✅ **Database per service** — Each service owns its data (no shared DB)
-- ✅ **API Gateway pattern** — Centralized routing and circuit breaking
+- ✅ **API Gateway pattern**: Centralized routing and circuit breaking
 - ✅ **Service decomposition** — Clear domain boundaries (auth, users, tasks, notifications, search)
 
 ### Message-Driven Architecture
@@ -228,7 +228,7 @@ npm run test:e2e
 - ✅ **Owner-only access** — Users can only access their own data
 
 ### Observability
-- ✅ **Prometheus metrics** — `/metrics` endpoint on API Gateway in Prometheus format; Prometheus scrapes only that service
+- ✅ **Prometheus metrics**: `/metrics` endpoint on API Gateway in Prometheus format; Prometheus scrapes only that service
 - ✅ **Grafana dashboards** — Auto-provisioned datasource + dashboard on container start
 - ✅ **Structured logging** — Correlation-friendly service-scoped loggers
 
@@ -359,7 +359,7 @@ Try it locally with `examples/websocket-client.html`.
 ✅ **Observability** — Prometheus metrics + Grafana dashboards
 ✅ **Modern stack mastery** — Nuxt 4, NestJS, Prisma, PostgreSQL, Redis, Kafka, Elasticsearch
 ✅ **DevOps capabilities** — Docker Compose, Kubernetes manifests, Helm chart
-✅ **Enterprise patterns** — JWT auth, circuit breaking, structured logging
+✅ **Enterprise patterns**: JWT auth, circuit breaking, structured logging
 ✅ **Scalability** — Each service can scale independently, HPA-driven autoscaling
 
 ---
