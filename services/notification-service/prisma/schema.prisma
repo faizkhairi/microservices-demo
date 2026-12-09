@@ -19,6 +19,9 @@ model Notification {
   subject   String?
   message   String
   read      Boolean             @default(false)
+  // Id of the task event this notification came from, so a redelivered event
+  // is not turned into a second notification. Null for other notifications.
+  sourceEventId String?         @unique
   createdAt DateTime            @default(now())
 
   @@index([userId])

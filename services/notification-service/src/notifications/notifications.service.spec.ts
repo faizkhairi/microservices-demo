@@ -152,5 +152,67 @@ describe('NotificationsService', () => {
       });
       expect(gateway.emitToUser).toHaveBeenCalledWith(ownerId, notification);
     });
+
+    it('stores the event id so a redelivered event can be recognised', async () => {
+      prisma.notification.create.mockResolvedValue({ id: 'n-3', userId: ownerId });
+
+      await service.createFromKafkaEvent({
+        userId: ownerId,
+        type: 'INFO',
+        title: 'Task done',
+        message: 'Your task finished',
+        eventId: 'evt-1',
+      });
+
+      expect(prisma.notification.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ sourceEventId: 'evt-1' }),
+      });
+    });
+
+    it('creates no second notification and pushes nothing when the event was already handled', async () => {
+      prisma.notification.create.mockRejectedValue(
+        Object.assign(new Error('Unique constraint failed'), { code: 'P2002' }),
+      );
+
+      const result = await service.createFromKafkaEvent({
+        userId: ownerId,
+        type: 'INFO',
+        title: 'Task done',
+        message: 'Your task finished',
+        eventId: 'evt-1',
+      });
+
+      expect(result).toBeNull();
+      expect(gateway.emitToUser).not.toHaveBeenCalled();
+    });
+
+    it('still surfaces other database errors so the event is retried', async () => {
+      prisma.notification.create.mockRejectedValue(new Error('connection lost'));
+
+      await expect(
+        service.createFromKafkaEvent({
+          userId: ownerId,
+          type: 'INFO',
+          title: 'Task done',
+          message: 'Your task finished',
+          eventId: 'evt-1',
+        }),
+      ).rejects.toThrow('connection lost');
+    });
+
+    it('does not swallow a unique violation for an event without an id', async () => {
+      prisma.notification.create.mockRejectedValue(
+        Object.assign(new Error('Unique constraint failed'), { code: 'P2002' }),
+      );
+
+      await expect(
+        service.createFromKafkaEvent({
+          userId: ownerId,
+          type: 'INFO',
+          title: 'Task done',
+          message: 'Your task finished',
+        }),
+      ).rejects.toThrow('Unique constraint failed');
+    });
   });
 });

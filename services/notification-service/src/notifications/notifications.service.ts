@@ -85,15 +85,27 @@ export class NotificationsService {
     title: string;
     message: string;
     metadata?: Record<string, unknown>;
+    /** Id of the source event. A redelivered event creates no second notification. */
+    eventId?: string;
   }) {
-    const notification = await this.prisma.notification.create({
-      data: {
-        userId: data.userId,
-        subject: data.title,
-        message: data.message,
-        channel: NotificationChannel.IN_APP,
-      },
-    });
+    let notification;
+    try {
+      notification = await this.prisma.notification.create({
+        data: {
+          userId: data.userId,
+          subject: data.title,
+          message: data.message,
+          channel: NotificationChannel.IN_APP,
+          sourceEventId: data.eventId,
+        },
+      });
+    } catch (err) {
+      // P2002: unique constraint on sourceEventId, so this event was already handled.
+      if (data.eventId && (err as { code?: string }).code === 'P2002') {
+        return null;
+      }
+      throw err;
+    }
 
     this.pushRealtime(notification.userId, notification);
 
