@@ -15,9 +15,14 @@ spec:
       labels:
         app: queue-worker
     spec:
+      terminationGracePeriodSeconds: 25
       containers:
         - name: queue-worker
           image: microservices-demo/queue-worker:latest
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sleep", "5"]
           env:
             - name: NOTIFICATION_SERVICE_URL
               value: "http://notification-service:4004"

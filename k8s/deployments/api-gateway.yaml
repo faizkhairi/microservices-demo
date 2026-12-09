@@ -15,9 +15,14 @@ spec:
       labels:
         app: api-gateway
     spec:
+      terminationGracePeriodSeconds: 25
       containers:
         - name: api-gateway
           image: microservices-demo/api-gateway:latest
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sleep", "5"]
           ports:
             - containerPort: 4000
           env:
