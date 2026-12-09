@@ -21,6 +21,8 @@ describe('SearchService', () => {
     };
     service = new SearchService(esService as any);
   });
+  // A failed assertion must not leave a spy installed for the next test.
+  afterEach(() => jest.restoreAllMocks());
 
   describe('search', () => {
     it('builds a multi_match query without a userId filter when none is provided', async () => {
@@ -101,7 +103,6 @@ describe('SearchService', () => {
       await expect(service.deleteTask('task-1', 4)).resolves.toBeUndefined();
 
       expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('some_other_conflict'));
-      errorSpy.mockRestore();
     });
   });
 
