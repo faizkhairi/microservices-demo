@@ -300,8 +300,9 @@ npm run test:e2e
   the task, which the CLI does not take.
   Known limit of the relay, not changed here: only rows that are still pending (not sent, not dead-lettered)
   hold back a task's later rows. A dead row that is re-queued and dies again no longer holds back the later
-  rows of its task that were already re-queued, so they can be published ahead of it. Re-queue a task's dead
-  rows together (`--all`), or replay again after the earlier row's cause is fixed.
+  rows of its task that were already re-queued, so they can be published ahead of it. `--all` does not help
+  here: it re-queues the later rows too. Fix the cause first, then replay the task's earliest dead row alone
+  and wait for it to be sent before replaying the next one.
 
 - **Producer ordering.** The Kafka producer is idempotent with one request in flight and 5 retries
   (acks=all is forced). That orders sends that are in flight or queued on one producer, and makes a retry

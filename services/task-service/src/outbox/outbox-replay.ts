@@ -203,9 +203,10 @@ export function parseReplayArgs(argv: string[]): ReplayArgs {
  * Returns the number of rows changed. 0 means the row was not re-queued: at
  * the time of the UPDATE a later row was sent (including one that committed
  * during the wait), or the row was no longer dead-lettered. The follow-up
- * reads in explainRefusal run after the UPDATE, so they can also find that the
- * later row was purged or deleted in between; that gap is the only way a count
- * of 0 ends with no later sent row and the row still dead-lettered.
+ * reads in explainRefusal run after the UPDATE, so they can find the row still
+ * dead-lettered with no later sent row: the later row was purged or deleted in
+ * between, or someone else re-queued the row and it was dead-lettered again
+ * before the read. Both block the task's later rows.
  *
  * It resets the same columns as the unconditional path: failedAt, attempts and
  * nextAttemptAt (null means due now).

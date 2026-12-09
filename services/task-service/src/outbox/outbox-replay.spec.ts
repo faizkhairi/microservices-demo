@@ -57,7 +57,7 @@ describe('parseReplayArgs', () => {
   });
 
   it('does not say in the help text that every refused row stays dead-lettered', () => {
-    expect(REPLAY_HELP).not.toMatch(/A row that is not re-queued stays dead-lettered and is reported as refused/i);
+    expect(REPLAY_HELP).not.toMatch(/stays\s+dead-lettered\s+and\s+is\s+reported\s+as\s+refused/i);
     expect(REPLAY_HELP).toMatch(/not re-queued is reported as\s+refused/i);
     expect(REPLAY_HELP).toMatch(/unless\s+someone\s+else\s+already\s+changed\s+it/i);
   });
@@ -243,9 +243,9 @@ describe('replayDeadLettered', () => {
 
   it('says a count of 0 with no later sent row and the row gone from the dead-letter set means it is no longer dead-lettered', async () => {
     // findMany saw the row dead-lettered. By the time of the UPDATE it was
-    // re-queued or deleted by someone else, or the later row that blocked it
-    // was purged by retention, so the statement matched nothing and the
-    // follow-up read finds no later sent row either.
+    // re-queued or deleted by someone else, so the statement matched nothing
+    // and the re-read of the row finds it no longer dead-lettered. (A row that
+    // is still dead with its blocker purged is the blocking case further down.)
     const { prisma, executeRaw, findFirst } = makePrisma([dead('evt-1', 'task-1', 5)], [], []);
     executeRaw.mockResolvedValueOnce(0);
 
