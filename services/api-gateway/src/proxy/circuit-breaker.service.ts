@@ -87,6 +87,9 @@ export class CircuitBreakerService {
         // deadline (AbortSignal, reported by axios as ERR_CANCELED) or axios
         // idle timeout. The downstream is slow, not refusing, so 504.
         if (TIMEOUT_CODES.has(err?.code)) {
+          // The timeout that trips the circuit hints at the backoff, like a
+          // tripping 503 does.
+          const retryAfter = retryAfterSeconds();
           return {
             status: 504,
             data: {
@@ -94,6 +97,7 @@ export class CircuitBreakerService {
               error: 'Gateway Timeout',
               message: `Service ${name} did not answer in time`,
             },
+            ...(retryAfter ? { retryAfter } : {}),
           };
         }
 

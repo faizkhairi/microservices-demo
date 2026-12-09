@@ -493,11 +493,13 @@ describe('ProxyController circuit breaking', () => {
       );
       expect(res.setHeader).not.toHaveBeenCalled();
     }
-    await call('proxyTasks');
+    const tripping = await call('proxyTasks');
 
     expect(breaker.getStates()[0].state).toBe('open');
     expect(breaker.getStates()[0].stats.failures).toBe(10);
-
+    // The 504 that trips the circuit hints at the backoff like a tripping 503.
+    expect(tripping.status).toHaveBeenCalledWith(504);
+    expect(tripping.setHeader).toHaveBeenCalledWith('Retry-After', '30');
   });
 
   it('answers 503, not 504, for an error that is not a timeout', async () => {
