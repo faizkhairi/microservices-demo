@@ -335,16 +335,6 @@ describe('ProxyController circuit breaking', () => {
         }
       });
 
-      it('reads the reset time from the breaker own options', async () => {
-        jest.useFakeTimers();
-        request.mockReturnValue(reply(200));
-        await call('proxyTasks'); // creates the task-service breaker
-        (breaker.getOrCreate('task-service', jest.fn()) as any).options.resetTimeout = 12_000;
-        await trip();
-
-        expect(await retryAfter()).toBe('12');
-      });
-
       it('says 1 while a half-open probe is in flight', async () => {
         jest.useFakeTimers();
         await trip();

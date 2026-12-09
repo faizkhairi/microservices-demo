@@ -65,6 +65,23 @@ describe('CircuitBreakerService', () => {
     expect(service.getStates()[0].state).toBe('closed');
   });
 
+  it('uses the resetTimeout a breaker was created with for Retry-After and for the half-open probe', async () => {
+    service.getOrCreate('slow-service', failingAction, { resetTimeout: 12_000 });
+
+    let lastResult: unknown;
+    for (let i = 0; i < 10; i++) {
+      lastResult = await service.fire('slow-service', failingAction);
+    }
+    expect(lastResult).toEqual(expect.objectContaining({ status: 503, retryAfter: '12' }));
+    await jest.advanceTimersByTimeAsync(5_000);
+    expect(await service.fire('slow-service', failingAction)).toEqual(
+      expect.objectContaining({ retryAfter: '7' }),
+    );
+
+    await jest.advanceTimersByTimeAsync(7_001);
+    expect(service.getStates()[0].state).toBe('halfOpen');
+  });
+
   it('reuses the same breaker instance for repeated calls with the same name', async () => {
     await service.fire('notification-service', succeedingAction);
     await service.fire('notification-service', succeedingAction);

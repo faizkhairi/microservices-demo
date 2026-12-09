@@ -41,14 +41,19 @@ export class CircuitBreakerService {
    * The breaker keeps the FIRST action it was created with. Later calls with
    * the same name reuse that action and ignore the one passed in, so the
    * action must be a stable function and everything that varies per request
-   * must travel through the `args` of `fire()`.
+   * must travel through the `args` of `fire()`. The same holds for
+   * `overrides`: they apply to the first creation only.
    */
-  getOrCreate(name: string, action: (...args: any[]) => Promise<any>): CircuitBreaker<any[], any> {
+  getOrCreate(
+    name: string,
+    action: (...args: any[]) => Promise<any>,
+    overrides: Partial<CircuitBreaker.Options> = {},
+  ): CircuitBreaker<any[], any> {
     if (!this.breakers.has(name)) {
-      const breaker = new CircuitBreaker(action, {
-        ...this.defaultOptions,
-        name,
-      });
+      // Built once: the breaker and the Retry-After countdown read the same value.
+      const options: CircuitBreaker.Options = { ...this.defaultOptions, ...overrides, name };
+      const resetTimeout = options.resetTimeout!;
+      const breaker = new CircuitBreaker(action, options);
 
       breaker.on('open', () => {
         this.openedAt.set(name, Date.now());
@@ -73,9 +78,7 @@ export class CircuitBreakerService {
         if (breaker.halfOpen) return '1';
         if (!breaker.opened) return undefined;
         const openedAt = this.openedAt.get(name) ?? Date.now();
-        // opossum keeps the effective options on the instance, untyped.
-        const { resetTimeout } = (breaker as unknown as { options: CircuitBreaker.Options }).options;
-        const leftMs = openedAt + resetTimeout! - Date.now();
+        const leftMs = openedAt + resetTimeout - Date.now();
         return String(Math.max(1, Math.ceil(leftMs / 1000)));
       };
 
