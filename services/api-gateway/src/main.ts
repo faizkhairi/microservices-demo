@@ -2,7 +2,9 @@ import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module';
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule);
+  // The proxy forwards request bodies byte for byte, so Nest's JSON and
+  // urlencoded parsers are off; ProxyModule reads the raw body itself.
+  const app = await NestFactory.create(AppModule, { bodyParser: false });
 
   // Enable CORS for the configured origin
   app.enableCors({
