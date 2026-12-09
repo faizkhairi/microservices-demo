@@ -2,7 +2,7 @@ import * as http from 'http';
 import { AddressInfo, Socket } from 'net';
 import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { BREAKER_TIMEOUT_MS } from './circuit-breaker.service';
+import { BREAKER_TIMEOUT_MS, CircuitBreakerService } from './circuit-breaker.service';
 import { ProxyModule } from './proxy.module';
 
 /** The gateway gives up on the downstream 500 ms before the breaker does. */
@@ -14,6 +14,8 @@ interface Harness {
   gatewayPort: number;
   /** Resolves when the first downstream connection closes, with the time since it was accepted. */
   socketClosed: Promise<number>;
+  /** Stats of the breaker that guards the downstream, to tell its timeout from the client abort. */
+  breakerStats(): { timeouts: number; failures: number; fires: number };
   /** Sends GET /api/tasks/slow through the gateway and resolves with its answer. */
   getSlow(): Promise<{ status: number; body: string }>;
   close(): Promise<void>;
@@ -52,6 +54,7 @@ async function startHarness(
   return {
     gatewayPort,
     socketClosed,
+    breakerStats: () => moduleRef.get(CircuitBreakerService).getStates()[0].stats,
     getSlow: () =>
       new Promise((resolve, reject) => {
         http
@@ -73,26 +76,25 @@ async function startHarness(
 }
 
 /**
- * The signal that ends the test is the downstream socket closing, not wall
- * time at the client. The race against a breaker-length timer fails fast and
- * readable instead of hanging, and the lower bound proves the 4500 ms deadline
- * did the closing rather than an instant failure.
+ * The deadline must be what ends the call, not the breaker. That is read from
+ * the breaker itself (it counts a timeout of its own separately from a failed
+ * action) and from the downstream socket closing, so the test uses no timer
+ * and no wall time upper bound that a loaded runner could stretch. Timers and
+ * sockets only ever run late, so the lower bound cannot flip under load: it
+ * proves the 4500 ms deadline did the closing and not an instant failure.
  */
 async function expectSocketClosedByUpstreamDeadline(harness: Harness) {
-  const breakerGaveUp = new Promise<'breaker'>((resolve) =>
-    setTimeout(() => resolve('breaker'), BREAKER_TIMEOUT_MS),
-  );
-  const answer = harness.getSlow();
+  // Resolves when the gateway answers. A hang fails on the jest timeout.
+  const res = await harness.getSlow();
 
-  const first = await Promise.race([harness.socketClosed.then(() => 'socket' as const), breakerGaveUp]);
-  expect(first).toBe('socket');
+  expect(harness.breakerStats()).toEqual(
+    expect.objectContaining({ fires: 1, failures: 1, timeouts: 0 }),
+  );
+  expect(res.status).toBe(503);
+  expect(JSON.parse(res.body)).toEqual(expect.objectContaining({ statusCode: 503 }));
 
   const closedAfterMs = await harness.socketClosed;
   expect(closedAfterMs).toBeGreaterThanOrEqual(UPSTREAM_DEADLINE_MS - LOWER_SLACK_MS);
-
-  const res = await answer;
-  expect(res.status).toBe(503);
-  expect(JSON.parse(res.body)).toEqual(expect.objectContaining({ statusCode: 503 }));
 }
 
 describe('ProxyController downstream timeout', () => {
