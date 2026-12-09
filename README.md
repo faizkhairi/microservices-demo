@@ -311,8 +311,8 @@ npm run test:e2e
   A failed write is therefore classified. It is rethrown (retried) when a retry can help: 429, 5xx, 408,
   401 and 403; a missing index (404 `index_not_found_exception`) on an index write, and a closed index (400
   `index_closed_exception`) on an index write or a delete, which are cluster-state faults that clear once the
-  index is created or opened (a delete that gets a 404, including a missing index, is a success); and an error with no status that is a real transport failure, matched by name
-  (`ConnectionError`, `TimeoutError`, `NoLivingConnectionsError`). Any other 4xx (400 mapping error, 413, a
+  index is created or opened (a delete that gets a 404, including a missing index, is a success); and a client error with no status that
+  describes the connection or the server, matched by name (table below). Any other 4xx (400 mapping error, 413, a
   409 that is not a version conflict, a 404 of another type) and any other error with no status (a
   `TypeError`, or a client `SerializationError` or `ConfigurationError`, which are raised on our side and
   fail the same way every time) is logged at error with the task id, seq, and the status and error type or
@@ -325,6 +325,19 @@ npm run test:e2e
   dropping every event meanwhile would lose data. The cost is that the partition stalls until the fault is
   fixed. An operator sees it as the same error repeating in the search-service log and the consumer group
   lag growing on `task.*` topics, with no new documents indexed. This has not been run against a live Kafka.
+
+  Client errors with no status, by class name (read from `@elastic/transport` 8.x, `lib/errors.js`,
+  `Transport.js` and `Serializer.js`):
+
+  | Class | Raised when | Handling |
+  |---|---|---|
+  | `ConnectionError`, `TimeoutError`, `NoLivingConnectionsError` | no answer from any node | retried |
+  | `RequestAbortedError` | a dropped socket, or a response over the client size limit (no abort signal is passed) | retried |
+  | `ProductNotSupportedError` | a 2xx without the `x-elastic-product` header: a proxy or the wrong server at the URL | retried |
+  | `DeserializationError` | the response body is not JSON (a proxy error page, a truncated reply) | retried |
+  | `SerializationError` | our request body cannot be serialised (the event itself) | dropped, logged at error |
+  | `ConfigurationError` | the client is used or configured wrongly, raised on our side | dropped, logged at error |
+  | any other error with no status (for example `TypeError`) | a bug on our side | dropped, logged at error |
 
 - **Rolling out `seq`.** Finish the rollout of task-service (every replica sending `seq`) before relying on
   the guarantee above. While an older replica still publishes events without `seq`, search-service writes
