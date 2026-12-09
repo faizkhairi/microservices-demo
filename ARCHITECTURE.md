@@ -849,7 +849,7 @@ The scrubber errs toward redacting too much: it takes the rest of an `Authorizat
 - a dollar-quote tag longer than 64 characters is not recognised
 - the userinfo of a URL ends at the first `/` after `scheme://`, so a password with a raw `/` is not found, and a `file:` URL has none
 - a URL with a `?` or `#` before the `@` in its host part (`https://h?e=a@b.c`, `https://user:pa?ss@host`) is ambiguous: the whole host part becomes `REDACTED`, host included
-- text over 32 KB is cut at a word edge and marked `[TRUNCATED]`: a cut inside a word that holds `://` goes back to the start of that URL (its scheme word); in any other word the text is kept up to its last `& , ; | ( ) [ ] { }` or quote, or the whole word is dropped when it has none, so the result can be shorter than 32 KB; text that is already cut is left as it is
+- text over 32 KB is cut at a word edge and marked `[TRUNCATED]`: a cut inside a URL (read from the first `://` of the word; it ends at the next quote, `<`, `>` or whitespace after the `/` that ends its authority) goes back to the start of that URL's scheme word; a cut elsewhere in a word keeps the text up to its last `& , ; | ( ) [ ] { }` or quote, or back to where the last URL ended (or the word started) when it has none, so the result can be shorter than 32 KB; text that is already cut is left as it is
 - a delimiter encoded twice in front of a scheme word (listed in an earlier review, not reproduced)
 
 Keep secrets out of those places at the source.

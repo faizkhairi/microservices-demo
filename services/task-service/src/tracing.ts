@@ -43,7 +43,7 @@ import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';
  *  - a dollar-quote tag longer than 64 characters is not recognised
  *  - the userinfo of a URL ends at the first `/` after `scheme://`, so a password with a raw `/` is not found, and a `file:` URL has none
  *  - a URL with a `?` or `#` before the `@` in its host part (`https://h?e=a@b.c`, `https://user:pa?ss@host`) is ambiguous: the whole host part becomes `REDACTED`, host included
- *  - text over 32 KB is cut at a word edge and marked `[TRUNCATED]`: a cut inside a word that holds `://` goes back to the start of that URL (its scheme word); in any other word the text is kept up to its last `& , ; | ( ) [ ] { }` or quote, or the whole word is dropped when it has none, so the result can be shorter than 32 KB; text that is already cut is left as it is
+ *  - text over 32 KB is cut at a word edge and marked `[TRUNCATED]`: a cut inside a URL (read from the first `://` of the word; it ends at the next quote, `<`, `>` or whitespace after the `/` that ends its authority) goes back to the start of that URL's scheme word; a cut elsewhere in a word keeps the text up to its last `& , ; | ( ) [ ] { }` or quote, or back to where the last URL ended (or the word started) when it has none, so the result can be shorter than 32 KB; text that is already cut is left as it is
  *  - a delimiter encoded twice in front of a scheme word (listed in an earlier review, not reproduced)
  * Keep secrets out of URL paths, span names and messages at the source.
  */
@@ -428,16 +428,18 @@ export const TRUNCATION_MARKER = '[TRUNCATED]';
 // match (`https://u:pass` with no `@`, two segments of a JWT, 12 characters of a
 // GitHub token). So a cut that falls inside a word is not made there. A word is
 // what stands between whitespace and angle brackets (WORD_BREAK). In a word that
-// holds `://` (a URL, with its quote or bracket characters, which a password may
-// hold: `https://user:pa'ss@host`) the text goes back to the start of that URL (its
-// scheme word, the last `://` before the cut), so a text with no whitespace at all
-// (minified JSON) keeps what stands before it. In any other word the text is kept up to the last `& , ; | ( ) [ ] { }`, quote included (BREAK_IN_WORD),
-// when there is one, because `k1=v1&k2=v2&k3` loses nothing by keeping its
-// complete parts; with none the whole word is dropped. A text that is one long
-// word is cut to nothing but the marker.
+// holds `://` the first one is a URL (its userinfo may hold quotes, brackets and
+// even `://`: `https://user:pa'ss@host`). A cut inside that URL goes back to the
+// start of its scheme word, so a text with no whitespace at all (minified JSON)
+// keeps what stands before it. A URL that ended before the cut (at a quote after
+// its authority) is kept. In the rest of the word the text is kept up to the last
+// `& , ; | ( ) [ ] { }` or quote (BREAK_IN_WORD), because `k1=v1&k2=v2&k3` loses
+// nothing by keeping its complete parts; with none it goes back to where the last
+// URL ended, or to the start of the word.
 const WORD_BREAK = /[\s<>]/;
 const BREAK_IN_WORD = /[()[\]{},;&|"']/;
 const SCHEME_CHAR = /[A-Za-z0-9+.-]/;
+const URL_END = /[\s"<>]/;
 
 /**
  * The text up to the cap, with a trailing partial word dropped, or null when the
@@ -458,19 +460,29 @@ function cutAtCap(text: string): string | null {
 
   let wordStart = cut;
   while (wordStart > 0 && !WORD_BREAK.test(body[wordStart - 1])) wordStart--;
-  const word = body.slice(wordStart, cut);
-  const scheme = word.lastIndexOf('://');
-  if (scheme !== -1) {
-    // Back to the start of the URL token the cut fell in: its scheme word.
-    let urlStart = wordStart + scheme;
-    while (urlStart > wordStart && SCHEME_CHAR.test(body[urlStart - 1])) urlStart--;
-    return body.slice(0, urlStart);
+  // Read the word from its start. A URL is read from its FIRST `://` (a `://` in
+  // the userinfo does not start another). The cut is inside it when no `/` ends
+  // its authority before the cut, or when its path part (to the next quote, `<` or
+  // `>`) runs past the cut: then the text goes back to the scheme word. A URL that
+  // ended before the cut is kept, and the search goes on after it.
+  let from = wordStart;
+  for (;;) {
+    const marker = body.indexOf('://', from);
+    if (marker === -1 || marker >= cut) break;
+    let schemeStart = marker;
+    while (schemeStart > from && SCHEME_CHAR.test(body[schemeStart - 1])) schemeStart--;
+    const authorityEnd = body.indexOf('/', marker + 3);
+    if (authorityEnd === -1 || authorityEnd >= cut) return body.slice(0, schemeStart);
+    let end = authorityEnd;
+    while (end < cut && !URL_END.test(body[end])) end++;
+    if (end >= cut) return body.slice(0, schemeStart);
+    from = end;
   }
   if (BREAK_IN_WORD.test(body[cut])) return body.slice(0, cut);
-  for (let end = cut; end > wordStart; end--) {
+  for (let end = cut; end > from; end--) {
     if (BREAK_IN_WORD.test(body[end - 1])) return body.slice(0, end);
   }
-  return body.slice(0, wordStart);
+  return body.slice(0, from);
 }
 
 function capText(text: string): string {

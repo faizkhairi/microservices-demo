@@ -591,6 +591,30 @@ describe('redactText input cap', () => {
       expect(out).not.toContain('user:pa');
     });
 
+    // The URL is read from its FIRST `://`: a `://` inside the userinfo is not the
+    // start of another one.
+    it.each([8, 12, 19, 20, 26])('goes back to the scheme of a URL whose userinfo holds :// (%i in)', (keep) => {
+      const token = 'https://user:ab://cd@host/x';
+      const pad = `${'x'.repeat(MAX_TEXT_LENGTH - keep - 1)},`;
+      const text = `${pad}${token}","z":1}`;
+      expect(text.slice(MAX_TEXT_LENGTH - keep, MAX_TEXT_LENGTH)).toBe(token.slice(0, keep));
+      expect(redactFull(text)).toBe(`${pad}${TRUNCATION_MARKER}`);
+    });
+
+    // When the cut falls in a later field, after the URL has ended, the URL stays.
+    it('keeps an earlier URL when the cut falls in a later non-URL field of the same word', () => {
+      const head = '{"u":"https://h/x",';
+      const field = '"k":"v",';
+      const text = `${head}${field.repeat(Math.ceil(MAX_TEXT_LENGTH / field.length))}"z":"tail"}`;
+      const cutText = text.slice(0, MAX_TEXT_LENGTH);
+      expect(cutText.endsWith(',')).toBe(false);
+      const lastBreak = Math.max(...[...`()[]{},;&|"'`].map((c) => cutText.lastIndexOf(c))) + 1;
+      const out = redactFull(text);
+      expect(out).toBe(`${cutText.slice(0, lastBreak)}${TRUNCATION_MARKER}`);
+      expect(out.startsWith(head)).toBe(true);
+      expect(out.length).toBeGreaterThan(MAX_TEXT_LENGTH - 20);
+    });
+
     it('keeps the complete parts of a word that is not a URL, up to its last break', () => {
       const text = straddling('k1=v1&k2=v2&k3=v3', 14);
       expect(text.slice(MAX_TEXT_LENGTH - 14, MAX_TEXT_LENGTH)).toBe('k1=v1&k2=v2&k3');
