@@ -4,7 +4,7 @@ import { NotificationsGateway } from './notifications.gateway';
 describe('NotificationsGateway', () => {
   let gateway: NotificationsGateway;
   let jwtService: JwtService;
-  const secret = 'test-secret-'.padEnd(40, 'x'); // the services require 32 characters or more
+  const secret = 'test-secret-value-for-jest'.padEnd(40, 'x'); // the services require 32 characters or more
   /** Signs like auth-service does: `iss` is auth-service unless a test overrides it. */
   const sign = (claims: object, opts: object = {}) =>
     jwtService.sign(claims, { issuer: 'auth-service', ...opts });

@@ -15,7 +15,7 @@ import { NotificationsService } from './notifications.service';
  * (supertest is not a dependency of this package, so node:http is used.)
  */
 describe('NotificationsController authentication', () => {
-  const secret = 'test-secret-'.padEnd(40, 'x'); // the services require 32 characters or more
+  const secret = 'test-secret-value-for-jest'.padEnd(40, 'x'); // the services require 32 characters or more
   const serviceSecret = 'test-service-secret-'.padEnd(48, 'y'); // SERVICE_JWT_SECRET: a different secret
   let app: INestApplication;
   let port: number;
