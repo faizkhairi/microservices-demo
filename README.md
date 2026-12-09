@@ -136,19 +136,19 @@ For **local development** (services run on host, databases in Docker):
 ```bash
 # Auth Service
 cd services/auth-service && npm install
-DATABASE_URL="postgresql://postgres:postgres@localhost:5432/auth_db" npx prisma migrate dev
+DATABASE_URL="postgresql://postgres:${POSTGRES_PASSWORD}@localhost:5432/auth_db" npx prisma migrate dev
 
 # User Service
 cd services/user-service && npm install
-DATABASE_URL="postgresql://postgres:postgres@localhost:5433/user_db" npx prisma migrate dev
+DATABASE_URL="postgresql://postgres:${POSTGRES_PASSWORD}@localhost:5433/user_db" npx prisma migrate dev
 
 # Task Service
 cd services/task-service && npm install
-DATABASE_URL="postgresql://postgres:postgres@localhost:5434/task_db" npx prisma migrate dev
+DATABASE_URL="postgresql://postgres:${POSTGRES_PASSWORD}@localhost:5434/task_db" npx prisma migrate dev
 
 # Notification Service
 cd services/notification-service && npm install
-DATABASE_URL="postgresql://postgres:postgres@localhost:5435/notification_db" npx prisma migrate dev
+DATABASE_URL="postgresql://postgres:${POSTGRES_PASSWORD}@localhost:5435/notification_db" npx prisma migrate dev
 ```
 
 ---
@@ -248,13 +248,17 @@ docker compose -f docker-compose.prod.yml up -d
 # Dry-run validation (no cluster required)
 kubectl apply --dry-run=client -f k8s/
 
-# Deploy to a real cluster
+# Deploy to a real cluster. JWT_SECRET (32 characters or more) is required:
+# auth, user, task and notification services refuse to start without it.
+# Copy k8s/secrets/app-secrets.yaml.example to k8s/secrets/app-secrets.yaml,
+# set JWT_SECRET and the database URLs, and apply it before the deployments.
 kubectl apply -f k8s/namespace.yaml
+kubectl apply -f k8s/secrets/app-secrets.yaml
 kubectl apply -f k8s/
 
-# Or via Helm
-helm lint helm/microservices-demo/
-helm install microservices-demo helm/microservices-demo/ -n microservices-demo --create-namespace
+# Or via Helm (secrets.jwtSecret has no default; render fails without it)
+helm lint helm/microservices-demo/ --set secrets.jwtSecret="$(openssl rand -hex 32)"
+helm install microservices-demo helm/microservices-demo/ -n microservices-demo --create-namespace   --set secrets.jwtSecret="$(openssl rand -hex 32)"
 
 # Each service runs as a separate Deployment + Service
 # HPA autoscales api-gateway on CPU/memory (70%/80% thresholds)

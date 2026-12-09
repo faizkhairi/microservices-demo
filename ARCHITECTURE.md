@@ -154,8 +154,8 @@ model RefreshToken {
 
 **Environment Variables:**
 ```env
-DATABASE_URL=postgresql://postgres:postgres@auth-db:5432/auth_db
-JWT_SECRET=your-secret-key
+DATABASE_URL=postgresql://postgres:<POSTGRES_PASSWORD>@auth-db:5432/auth_db
+JWT_SECRET=<random string, 32 or more characters>
 JWT_EXPIRES_IN=15m
 REFRESH_TOKEN_EXPIRES_IN=7d
 ```
@@ -196,8 +196,8 @@ model UserProfile {
 
 **Environment Variables:**
 ```env
-DATABASE_URL=postgresql://postgres:postgres@user-db:5432/user_db
-JWT_SECRET=your-secret-key
+DATABASE_URL=postgresql://postgres:<POSTGRES_PASSWORD>@user-db:5432/user_db
+JWT_SECRET=<random string, 32 or more characters>
 ```
 
 ---
@@ -253,8 +253,8 @@ enum Priority {
 
 **Environment Variables:**
 ```env
-DATABASE_URL=postgresql://postgres:postgres@task-db:5432/task_db
-JWT_SECRET=your-secret-key
+DATABASE_URL=postgresql://postgres:<POSTGRES_PASSWORD>@task-db:5432/task_db
+JWT_SECRET=<random string, 32 or more characters>
 REDIS_HOST=redis
 REDIS_PORT=6379
 ```
@@ -309,8 +309,8 @@ enum NotificationChannel {
 
 **Environment Variables:**
 ```env
-DATABASE_URL=postgresql://postgres:postgres@notification-db:5432/notification_db
-JWT_SECRET=your-secret-key
+DATABASE_URL=postgresql://postgres:<POSTGRES_PASSWORD>@notification-db:5432/notification_db
+JWT_SECRET=<random string, 32 or more characters>
 SMTP_HOST=mailpit
 SMTP_PORT=1025
 SMTP_USER=
@@ -357,7 +357,7 @@ export class TaskProcessor extends WorkerHost {
 REDIS_HOST=redis
 REDIS_PORT=6379
 NOTIFICATION_SERVICE_URL=http://notification-service:4004
-JWT_SECRET=your-secret-key
+JWT_SECRET=<random string, 32 or more characters>
 ```
 
 ---
@@ -383,7 +383,7 @@ services:
     build: ./services/auth-service
     ports: ["4001:4001"]
     environment:
-      - DATABASE_URL=postgresql://postgres:postgres@auth-db:5432/auth_db
+      - DATABASE_URL=postgresql://postgres:${POSTGRES_PASSWORD}@auth-db:5432/auth_db
       - JWT_SECRET=${JWT_SECRET}
     depends_on:
       - auth-db
@@ -393,7 +393,7 @@ services:
     build: ./services/user-service
     ports: ["4002:4002"]
     environment:
-      - DATABASE_URL=postgresql://postgres:postgres@user-db:5432/user_db
+      - DATABASE_URL=postgresql://postgres:${POSTGRES_PASSWORD}@user-db:5432/user_db
       - JWT_SECRET=${JWT_SECRET}
     depends_on:
       - user-db
@@ -403,7 +403,7 @@ services:
     build: ./services/task-service
     ports: ["4003:4003"]
     environment:
-      - DATABASE_URL=postgresql://postgres:postgres@task-db:5432/task_db
+      - DATABASE_URL=postgresql://postgres:${POSTGRES_PASSWORD}@task-db:5432/task_db
       - JWT_SECRET=${JWT_SECRET}
       - REDIS_HOST=redis
     depends_on:
@@ -415,7 +415,7 @@ services:
     build: ./services/notification-service
     ports: ["4004:4004"]
     environment:
-      - DATABASE_URL=postgresql://postgres:postgres@notification-db:5432/notification_db
+      - DATABASE_URL=postgresql://postgres:${POSTGRES_PASSWORD}@notification-db:5432/notification_db
       - JWT_SECRET=${JWT_SECRET}
       - SMTP_HOST=mailpit
       - SMTP_PORT=1025
@@ -438,7 +438,7 @@ services:
     environment:
       POSTGRES_DB: auth_db
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
     volumes:
       - auth-db-data:/var/lib/postgresql/data
 
@@ -447,7 +447,7 @@ services:
     environment:
       POSTGRES_DB: user_db
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
     volumes:
       - user-db-data:/var/lib/postgresql/data
 
@@ -456,7 +456,7 @@ services:
     environment:
       POSTGRES_DB: task_db
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
     volumes:
       - task-db-data:/var/lib/postgresql/data
 
@@ -465,7 +465,7 @@ services:
     environment:
       POSTGRES_DB: notification_db
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
     volumes:
       - notification-db-data:/var/lib/postgresql/data
 
