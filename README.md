@@ -283,6 +283,12 @@ npm run test:e2e
   Residuals: a late copy more than 60 s after a delete is not caught; events without a `seq` (published
   before this change) are written unversioned, with a one-time warning; and the tombstone and 409
   behaviour is as documented by Elasticsearch but has not been run against a live cluster.
+  Version conflicts are counted and reported in one warning at most every 60 s (the count since the previous
+  warning, plus the latest task, seq and stored version); every conflict is also logged at debug. The count is
+  reported with the next conflict after the interval, because there is no timer to flush it. The stored
+  version in that warning is read from the conflict's reason text ("current version [N] is higher or
+  equal ..."), which Elasticsearch does not expose as a field. It is best effort: when the text does not
+  match, the warning says "stored version unknown", and nothing else depends on the parse.
 
 - **Failed index and delete writes.** search-service has no skip or dead-letter handling, so a handler that
   throws makes kafkajs retry the same offset, and a message that can never succeed would stall its partition.
