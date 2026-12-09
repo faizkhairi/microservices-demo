@@ -96,6 +96,7 @@ export function rawBody({
 
     const settle = () => {
       settled = true;
+      chunks.length = 0;
       clearTimeout(idle);
       clearTimeout(deadline);
       req.off('data', onData);
@@ -128,9 +129,10 @@ export function rawBody({
     };
 
     const onEnd = () => {
+      const body = rejected ? undefined : Buffer.concat(chunks);
       settle();
-      if (rejected) return;
-      req.body = Buffer.concat(chunks);
+      if (!body) return;
+      req.body = body;
       next();
     };
 
