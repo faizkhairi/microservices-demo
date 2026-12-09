@@ -734,11 +734,27 @@ describe('redactText with known secret shapes', () => {
     'WHERE "password"::varchar IS NULL',
     'SELECT secret::text, api_key::bytea FROM t',
     'authorization::text',
-  ])('does not read a :: cast as a name: value pair in %s', (text) => {
-    expect(redactFull(text)).toBe(text);
-    const span = { name: 'n', attributes: { 'db.statement': `SELECT 1 FROM t WHERE ${text}` } };
+    'x = "api_key"::text AND y::text',
+  ])('does not read a :: cast in a SQL statement as a name: value pair in %s', (text) => {
+    for (const key of ['db.statement', 'db.query.text']) {
+      const span = { name: 'n', attributes: { [key]: `SELECT 1 FROM t WHERE ${text}` } };
+      redactSpan(span as never);
+      expect(span.attributes[key]).toBe(`SELECT ? FROM t WHERE ${text}`);
+    }
+  });
+
+  // Outside a statement the :: guard does not apply: `password::hunter2` is a
+  // value after a colon, as it was before the cast rule.
+  it.each([
+    ['password::hunter2', 'password:REDACTED'],
+    ['token::abc', 'token:REDACTED'],
+    ['"token"::abc', '"token":REDACTED'],
+    ['authorization::abc', 'authorization:REDACTED'],
+  ])('still redacts %s in free text', (text, expected) => {
+    expect(redactFull(text)).toBe(expected);
+    const span = { name: 'n', attributes: { 'app.note': text } };
     redactSpan(span as never);
-    expect(span.attributes['db.statement']).toBe(`SELECT ? FROM t WHERE ${text}`);
+    expect(span.attributes['app.note']).toBe(expected);
   });
 
   it.each([

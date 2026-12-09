@@ -161,9 +161,7 @@ const STRONG_PARAM_NAMES = `(${SUFFIX_NAME})`;
 // (`password://host`), not a value. An unquoted value that holds a space
 // (`password: my secret`) loses only its first word to the match; the rest of
 // it stays in the text, because a space also ends an ordinary value.
-// A second colon right after the first (`"token"::text`, a SQL cast) is not a
-// separator either.
-const COLON_VALUE = `(\\s*:(?!:)\\s*)(?!//)(${QUOTED_VALUE}|[^\\s,;}\\])"']+)`;
+const COLON_VALUE = `(\\s*:\\s*)(?!//)(${QUOTED_VALUE}|[^\\s,;}\\])"']+)`;
 const PARAM_COLON = new RegExp(`${PARAM_START}${STRONG_PARAM_NAMES}((?:${KEY_QUOTE})?)${COLON_VALUE}`, 'gi');
 
 // `"name": value` with the closing quote of the key present (JSON, a quoted
@@ -182,7 +180,7 @@ const AUTHORIZATION_EQUALS = new RegExp(
   'gi',
 );
 const AUTHORIZATION_COLON = new RegExp(
-  `${PARAM_START}(${AUTHORIZATION_NAME})((?:${KEY_QUOTE})?)([ \\t]*:(?!:)[ \\t]*)(?!//)(${QUOTED_VALUE}|[^\\s][^\\r\\n]*)`,
+  `${PARAM_START}(${AUTHORIZATION_NAME})((?:${KEY_QUOTE})?)([ \\t]*:[ \\t]*)(?!//)(${QUOTED_VALUE}|[^\\s][^\\r\\n]*)`,
   'gi',
 );
 
@@ -624,6 +622,10 @@ const redactWholeValue = (value: unknown): unknown =>
 // and "quoted" or `quoted` identifiers are kept. A literal that is not closed
 // runs to the end of the statement.
 const DB_STATEMENT_ATTRIBUTES = new Set(['db.statement', 'db.query.text']);
+// A private-use character that stands for `::` while a statement is scrubbed.
+// One already in the statement is dropped first, so it cannot turn into `::`.
+const CAST_MARK = '';
+const CAST_MARK_PATTERN = //g;
 // Letters, digits, `_`, `$` and any non-ASCII character, as Postgres reads them.
 const IDENTIFIER_CHAR = /[A-Za-z0-9_$\u0080-￿]/;
 // `$$` or `$tag$`: the tag is a Postgres identifier that cannot start with a
@@ -676,6 +678,9 @@ function sanitizeSql(sql: string): string {
       const close = sql.indexOf(tag, i + tag.length);
       out += '?';
       i = close === -1 ? sql.length : close + tag.length;
+    } else if (ch === ':' && sql[i + 1] === ':') {
+      out += CAST_MARK;
+      i += 2;
     } else if (ch >= '0' && ch <= '9' && !IDENTIFIER_CHAR.test(previous)) {
       let end = i + 1;
       while (end < sql.length && /[A-Za-z0-9_.]/.test(sql[end])) end++;
@@ -796,7 +801,13 @@ function redactAttributeString(key: string, input: string): string {
   const cut = cutAtCap(input);
   const value = cut ?? input;
   const marked = (text: string) => (cut === null ? text : `${text}${TRUNCATION_MARKER}`);
-  if (DB_STATEMENT_ATTRIBUTES.has(key)) return redactText(marked(sanitizeSql(value)));
+  if (DB_STATEMENT_ATTRIBUTES.has(key)) {
+    // In a statement `::` is a cast (`"token"::text`), not a name: value pair. The
+    // sanitiser swaps each one for CAST_MARK so the free-text rules do not read it
+    // as a colon; the marks go back to `::` afterwards.
+    const swapped = sanitizeSql(value.replace(CAST_MARK_PATTERN, ''));
+    return redactText(marked(swapped)).replace(CAST_MARK_PATTERN, '::');
+  }
   if (QUERY_ATTRIBUTES.has(key)) {
     const lead = value.startsWith('?') ? '?' : '';
     return redactText(marked(`${lead}${redactQueryString(value.slice(lead.length))}`));
