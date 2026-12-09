@@ -92,8 +92,8 @@ export interface ReplayResult {
   /** Rows whose re-queue threw (a timeout, a lost connection). They stay dead-lettered. */
   failed: FailedRow[];
   /**
-   * Rows not tried because an earlier KAFKA row of the same task failed
-   * in this run: replaying them first would send them ahead of it. They stay
+   * Rows not tried because an earlier KAFKA row of the same task failed or
+   * was refused in this run: replaying them first would send them ahead of it. They stay
    * dead-lettered.
    */
   skipped: SkippedRow[];
@@ -258,8 +258,8 @@ export async function replayDeadLettered(
   const refused: RefusedRow[] = [];
   const failed: FailedRow[] = [];
   const skipped: SkippedRow[] = [];
-  // Tasks that have a failed row: later KAFKA rows of the task wait.
-  const blocked = new Map<string, string>();
+  // Tasks that have a failed or refused row: later KAFKA rows of the task wait.
+  const blocked = new Map<string, { id: string; cause: 'failed' | 'refused' }>();
   const replayedIds: string[] = [];
   const unconditional: typeof dead = [];
   const fail = (row: { id: string; aggregateId: string; channel: string }, err: unknown) =>
@@ -277,6 +277,32 @@ export async function replayDeadLettered(
       unconditional.push(row);
       continue;
     }
+    // A row that failed (a transaction timeout, a lost connection) or was
+    // refused must not end the run: the rest are still replayed and the outcome
+    // is reported. But a later row of the same task is not replayed after it:
+    // it would be sent first, and the earlier row could then only be replayed
+    // out of order (it would be refused again, or need --force). Only KAFKA
+    // rows reach this point (BULLMQ rows and --force rows go to the
+    // unconditional batch above, which has no ordering), so the task id alone
+    // is the key.
+    const key = row.aggregateId;
+    const blockedBy = blocked.get(key);
+    if (blockedBy !== undefined) {
+      skipped.push({
+        id: row.id,
+        aggregateId: row.aggregateId,
+        channel: row.channel,
+        reason:
+          `an earlier ${row.channel} event of task ${row.aggregateId} (row ${blockedBy.id}) ` +
+          `${blockedBy.cause === 'failed' ? 'failed' : 'was refused'} in this run, so replaying this one first ` +
+          `would deliver it out of order. ${
+            blockedBy.cause === 'failed'
+              ? 'Fix the cause and re-run.'
+              : 'Re-run with --force once you have checked that its consumers can take them out of order.'
+          }`,
+      });
+      continue;
+    }
     if (cutoff !== undefined && row.createdAt < cutoff) {
       refused.push({
         id: row.id,
@@ -288,26 +314,7 @@ export async function replayDeadLettered(
           'the ordering check cannot be trusted. Re-run with --force once you have checked that its consumers can ' +
           'take it out of order.',
       });
-      continue;
-    }
-    // One row failing (a transaction timeout, a lost connection) must not end
-    // the run: the rest are still replayed and the failure is reported. But a
-    // later row of the same task is not replayed after it: it would be sent
-    // first, and the failed row would then be refused as out of order. Only
-    // KAFKA rows reach this point (BULLMQ rows and --force rows go to the
-    // unconditional batch above, which has no ordering), so the task id alone
-    // is the key.
-    const key = row.aggregateId;
-    const blockedBy = blocked.get(key);
-    if (blockedBy !== undefined) {
-      skipped.push({
-        id: row.id,
-        aggregateId: row.aggregateId,
-        channel: row.channel,
-        reason:
-          `an earlier ${row.channel} event of task ${row.aggregateId} (row ${blockedBy}) failed in this run, so ` +
-          'replaying this one first would deliver it out of order. Fix the cause and re-run.',
-      });
+      blocked.set(key, { id: row.id, cause: 'refused' });
       continue;
     }
     try {
@@ -316,10 +323,11 @@ export async function replayDeadLettered(
         replayedIds.push(row.id);
       } else {
         refused.push(await explainRefusal(prisma, row));
+        blocked.set(key, { id: row.id, cause: 'refused' });
       }
     } catch (err) {
       fail(row, err);
-      blocked.set(key, row.id);
+      blocked.set(key, { id: row.id, cause: 'failed' });
     }
   }
 

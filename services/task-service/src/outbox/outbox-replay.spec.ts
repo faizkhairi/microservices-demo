@@ -367,6 +367,21 @@ describe('replayDeadLettered', () => {
       expect(executeRaw.mock.calls.map((c) => c[1])).toEqual(['evt-new']);
     });
 
+    it('skips a later row of the same task after a row refused for age, so it is not sent ahead of it', async () => {
+      // A (seq 5) is refused for age. If B (seq 6, same task) were replayed and
+      // sent, A could then only be replayed out of order.
+      const { prisma, executeRaw } = makePrisma([aged('evt-A', 200), { ...aged('evt-B', 1), seq: 6n }]);
+
+      const result = await replayDeadLettered(prisma, { all: true }, opts({ retentionHours: 168, now: NOW }));
+
+      expect(result.refused.map((r) => r.id)).toEqual(['evt-A']);
+      expect(result.skipped).toEqual([
+        expect.objectContaining({ id: 'evt-B', reason: expect.stringMatching(/evt-A.*refused/) }),
+      ]);
+      expect(result.replayedIds).toEqual([]);
+      expect(executeRaw).not.toHaveBeenCalled();
+    });
+
     it('selects createdAt so the age can be checked', async () => {
       const { prisma, findMany } = makePrisma([aged('evt-1', 1)]);
 
@@ -479,6 +494,19 @@ describe('replayDeadLettered', () => {
       expect(result.skipped).toEqual([]);
       expect(updateMany).toHaveBeenCalledTimes(1);
       expect(result.replayedIds).toEqual(['job-B']);
+    });
+
+    it('skips a later row of the same task after a row refused by the ordering guard', async () => {
+      const same = [dead('evt-A', 'task-1', 1), dead('evt-B', 'task-1', 2), dead('evt-C', 'task-2', 3)];
+      const { prisma, executeRaw } = makePrisma(same, ['evt-A']);
+
+      const result = await replayDeadLettered(prisma, { all: true }, opts());
+
+      expect(result.refused.map((r) => r.id)).toEqual(['evt-A']);
+      expect(result.skipped.map((r) => r.id)).toEqual(['evt-B']);
+      expect(result.skipped[0].reason).toMatch(/evt-A.*refused/);
+      expect(result.replayedIds).toEqual(['evt-C']);
+      expect(executeRaw.mock.calls.map((c) => c[1])).toEqual(['evt-A', 'evt-C']);
     });
 
     it('makes runReplay report the skipped rows and exit 1', async () => {
