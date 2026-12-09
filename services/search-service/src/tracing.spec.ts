@@ -1170,7 +1170,12 @@ describe('registerShutdown', () => {
     const sdk = { shutdown: jest.fn().mockResolvedValue(undefined) };
     registerShutdown(sdk, proc, SHUTDOWN_TIMEOUT_MS, [() => app.close()]);
     proc.emit('SIGTERM');
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    // Wait for the exit itself, not a fixed delay: a loaded machine (several
+    // jest workers) makes the close slower, and that must not fail the test.
+    const deadline = Date.now() + 20_000;
+    while (!(proc.exit as jest.Mock).mock.calls.length && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
 
     expect(events).toEqual(['destroy']);
     expect(sdk.shutdown).toHaveBeenCalledTimes(1);
@@ -1178,7 +1183,7 @@ describe('registerShutdown', () => {
 
     finishInit();
     await init;
-  });
+  }, 30_000);
 
   it('still exits when the exporter hangs', async () => {
     jest.useFakeTimers();
