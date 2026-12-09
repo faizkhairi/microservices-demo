@@ -31,8 +31,9 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
 
   private readonly batchSize = parseInt(process.env.OUTBOX_BATCH_SIZE || '50', 10);
   private readonly intervalMs = parseInt(process.env.OUTBOX_POLL_INTERVAL_MS || '1000', 10);
-  // Rows that failed this many times stay in the table for inspection and are
-  // no longer retried, so one poison event cannot block the queue forever.
+  // Dead letter: a row that has failed this many times is marked failed and is
+  // no longer retried. It stays in the table for inspection and manual replay,
+  // and the rows behind it are published instead of waiting on it forever.
   private readonly maxAttempts = parseInt(process.env.OUTBOX_MAX_ATTEMPTS || '10', 10);
 
   constructor(
@@ -73,7 +74,9 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
   /**
    * Claims up to `batchSize` pending rows and publishes them in order.
    * Returns how many were published. A failed publish is recorded on the row
-   * and ends the batch, so later events are not sent ahead of it.
+   * and ends the batch, so later events are not sent ahead of it, until the
+   * row has used up its attempts: then it is dead-lettered (`failedAt` set)
+   * and the batch carries on with the rows behind it.
    */
   async processBatch(): Promise<number> {
     return this.prisma.$transaction(
@@ -81,7 +84,7 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
         const rows = await tx.$queryRaw<OutboxRow[]>`
           SELECT "id", "channel", "eventType", "aggregateId", "payload", "attempts"
           FROM "outbox_events"
-          WHERE "sentAt" IS NULL AND "attempts" < ${this.maxAttempts}
+          WHERE "sentAt" IS NULL AND "failedAt" IS NULL
           ORDER BY "createdAt", "id"
           LIMIT ${this.batchSize}
           FOR UPDATE SKIP LOCKED`;
@@ -95,10 +98,21 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
             this.logger.warn(
               `Outbox publish failed for ${row.eventType} ${row.id} (attempt ${row.attempts + 1}): ${message}`,
             );
+            const deadLetter = row.attempts + 1 >= this.maxAttempts;
             await tx.outboxEvent.update({
               where: { id: row.id },
-              data: { attempts: { increment: 1 }, lastError: message.slice(0, 500) },
+              data: {
+                attempts: { increment: 1 },
+                lastError: message.slice(0, 500),
+                ...(deadLetter ? { failedAt: new Date() } : {}),
+              },
             });
+            if (deadLetter) {
+              this.logger.error(
+                `Outbox row ${row.id} (${row.eventType}) dead-lettered after ${row.attempts + 1} attempts: ${message}`,
+              );
+              continue;
+            }
             break;
           }
           await tx.outboxEvent.update({

@@ -39,6 +39,7 @@ describe('OutboxRelayService', () => {
     const sql = (tx.$queryRaw.mock.calls[0][0] as TemplateStringsArray).join('?');
     expect(sql).toContain('FOR UPDATE SKIP LOCKED');
     expect(sql).toContain('"sentAt" IS NULL');
+    expect(sql).toContain('"failedAt" IS NULL');
     expect(sql).toContain('ORDER BY "createdAt"');
   });
 
@@ -121,6 +122,59 @@ describe('OutboxRelayService', () => {
       expect(kafka.publish).toHaveBeenCalledTimes(2); // evt-3 never attempted
       const updatedIds = tx.outboxEvent.update.mock.calls.map((c) => c[0].where.id);
       expect(updatedIds).toEqual(['evt-1', 'evt-2']);
+    });
+
+    describe('dead letter after max attempts', () => {
+      it('marks the row failed on its last attempt', async () => {
+        tx.$queryRaw.mockResolvedValue([row({ attempts: 9 })]);
+        kafka.publish.mockRejectedValue(new Error('poison'));
+
+        const published = await relay.processBatch();
+
+        expect(published).toBe(0);
+        expect(tx.outboxEvent.update).toHaveBeenCalledWith({
+          where: { id: 'evt-1' },
+          data: {
+            attempts: { increment: 1 },
+            lastError: 'poison',
+            failedAt: expect.any(Date),
+          },
+        });
+      });
+
+      it('does not mark the row failed before its last attempt', async () => {
+        tx.$queryRaw.mockResolvedValue([row({ attempts: 8 })]);
+        kafka.publish.mockRejectedValue(new Error('poison'));
+
+        await relay.processBatch();
+
+        expect(tx.outboxEvent.update.mock.calls[0][0].data).not.toHaveProperty('failedAt');
+      });
+
+      it('keeps publishing the rows behind a dead-lettered row', async () => {
+        tx.$queryRaw.mockResolvedValue([
+          row({ id: 'evt-poison', attempts: 9 }),
+          row({ id: 'evt-2', eventType: 'task.updated' }),
+          row({ id: 'evt-3', eventType: 'task.deleted' }),
+        ]);
+        kafka.publish
+          .mockRejectedValueOnce(new Error('poison'))
+          .mockResolvedValue(undefined);
+
+        const published = await relay.processBatch();
+
+        expect(published).toBe(2);
+        expect(kafka.publish).toHaveBeenCalledTimes(3);
+        const updates = tx.outboxEvent.update.mock.calls.map((c) => [
+          c[0].where.id,
+          'failedAt' in c[0].data ? 'failed' : 'sent',
+        ]);
+        expect(updates).toEqual([
+          ['evt-poison', 'failed'],
+          ['evt-2', 'sent'],
+          ['evt-3', 'sent'],
+        ]);
+      });
     });
 
     it('truncates a very long error message before storing it', async () => {
