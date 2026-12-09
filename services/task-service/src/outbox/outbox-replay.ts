@@ -28,8 +28,8 @@ later rows of the task, which waits for a relay that is publishing one of them
 right now (in flight) to commit, and then re-queues the row only if no later
 row was sent. A row that is not re-queued is reported as refused; it stays
 dead-lettered unless someone else already changed it. Sent rows are purged
-after OUTBOX_RETENTION_HOURS (168 by default), so a row created before that
-window is refused too, because its later events
+after OUTBOX_RETENTION_HOURS (168 by default), so a row
+created before that window is refused too, because its later events
 may be gone and the check could not see them. --all replays the safe rows and
 lists the refused ones. Pass --force to
 replay a refused row anyway, when you have checked that its consumers can
