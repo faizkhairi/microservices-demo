@@ -45,8 +45,8 @@ const MAX_PURGE_BATCHES = 100;
  * Delivery is at-least-once: if the process dies after a publish but before
  * the row is marked sent, the row is published again. Every event carries the
  * event id (the outbox row id) so consumers can drop redeliveries:
- * notification-service does; search-service writes are idempotent per task but
- * not order-safe (see dispatchWithTimeout).
+ * notification-service does; search-service rejects stale or repeated writes
+ * by the event seq (see dispatchWithTimeout).
  *
  * Each row is handled in its own short transaction: claim one row with
  * `FOR UPDATE SKIP LOCKED`, publish it with a timeout, mark it sent or failed,
@@ -255,20 +255,30 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
    * by notification-service (unique sourceEventId) and, for BullMQ, by the
    * jobId.
    *
-   * What it does not cover. Idempotence dedupes a retry of the SAME batch (same
-   * sequence number). When an attempt fails, kafkajs rolls the sequence back and
-   * the retry takes whatever sequence is next. So if the abandoned send is
-   * waiting out a retry backoff while the relay's own retry and the next event
-   * of the task go through, the abandoned send wakes up, takes a later sequence
-   * and is written as a new batch, after those events. The window is the
-   * producer's 5 retries (roughly ten seconds). A different replica's producer
-   * has its own producer id and is not ordered against this one at all, and a
-   * restart ends the abandoned send with the process. In those cases a late
-   * copy of an event can land after a later event of the same task. A consumer
-   * that dedupes by event id drops it (notification-service); search-service
-   * does not, so it could re-index a task after a task.deleted that overtook
-   * the late task.created. That stays open: it needs event-id dedupe or a
-   * per-task version check in search-service, which is not done here.
+   * What the producer does not cover. Idempotence dedupes a retry of the SAME
+   * batch (same sequence number). When an attempt fails, kafkajs rolls the
+   * sequence back and the retry takes whatever sequence is next. So if the
+   * abandoned send is waiting out a retry backoff while the relay's own retry
+   * and the next event of the task go through, the abandoned send wakes up,
+   * takes a later sequence and is written as a new batch, after those events.
+   * The window is the producer's 5 retries (roughly ten seconds). A different
+   * replica's producer has its own producer id and is not ordered against this
+   * one at all. In those cases a late copy of an event can land after a later
+   * event of the same task.
+   *
+   * Closed on the consumer side. Every event carries the outbox row seq (see
+   * dispatch), which grows per task in publish order. search-service writes
+   * with Elasticsearch external versioning, version = seq, so a late copy with
+   * a lower seq is rejected with a 409 that the consumer treats as success. A
+   * delete leaves a tombstone for index.gc_deletes (60 s default, unchanged),
+   * which covers the retry window, so a late task.created cannot resurrect a
+   * deleted task. notification-service drops repeats by event id.
+   *
+   * Residuals. A late copy that arrives more than 60 s after a delete is not
+   * caught (tombstone gone). Events without a seq (published before this
+   * change) are written unversioned. A seq beyond 2^53-1 fails the publish
+   * instead of being rounded. The delete tombstone and 409 behaviour are as
+   * documented by Elasticsearch but were not run against a live cluster.
    */
   private async dispatchWithTimeout(row: OutboxRow): Promise<void> {
     // The relay runs from a timer with no active span, so restore the trace

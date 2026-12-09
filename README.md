@@ -259,12 +259,20 @@ npm run test:e2e
   `--force` to replay a refused row anyway.
 
 - **Producer ordering.** The Kafka producer is idempotent with one request in flight and 5 retries
-  (acks=all is forced). That orders sends that are in flight or queued on one producer, and makes a retry of one batch safe. It does
-  not order a send the relay gave up on against later events once that send has failed and is waiting to
-  retry: its retry takes a later sequence number and can land after later events of the task, within about
-  ten seconds. A producer on another replica is not ordered against it at all. notification-service drops
-  such a repeat by event id; search-service does not yet, so a late `task.created` could re-index a task
-  that a `task.deleted` overtook.
+  (acks=all is forced). That orders sends that are in flight or queued on one producer, and makes a retry
+  of one batch safe. It does not order a send the relay gave up on against later events once that send has
+  failed and is waiting to retry: its retry takes a later sequence number and can land after later events
+  of the task, within about ten seconds. A producer on another replica is not ordered against it at all.
+  This gap is closed on the consumer side. Every task event carries the outbox row `seq` (a JSON number,
+  exact up to 2^53-1; a larger value fails the publish rather than being rounded), and search-service
+  indexes and deletes with Elasticsearch external versioning (`version = seq`). A late copy with a lower
+  `seq` gets a 409 `version_conflict`, which the consumer logs at debug and treats as success. A delete
+  leaves a tombstone for `index.gc_deletes` (60 s by default, left unchanged), which covers the retry
+  window, so a late `task.created` cannot resurrect a deleted task. notification-service drops repeats by
+  event id.
+  Residuals: a late copy more than 60 s after a delete is not caught; events without a `seq` (published
+  before this change) are written unversioned, with a one-time warning; and the tombstone and 409
+  behaviour is as documented by Elasticsearch but has not been run against a live cluster.
 
 ### DevOps
 - ✅ **Docker Compose** — One-command local environment (17 containers)
