@@ -1,4 +1,26 @@
-import { OutboxRelayService, OutboxRow } from './outbox-relay.service';
+import { OutboxRelayService, OutboxRow, seqToNumber } from './outbox-relay.service';
+
+describe('seqToNumber', () => {
+  it('converts a bigint and a number inside the safe range to the same number', () => {
+    expect(seqToNumber(41n, 'r')).toBe(41);
+    expect(seqToNumber(41, 'r')).toBe(41);
+    expect(seqToNumber(BigInt(Number.MAX_SAFE_INTEGER), 'r')).toBe(Number.MAX_SAFE_INTEGER);
+  });
+
+  it('rejects the first bigint above the safe range, naming the row', () => {
+    expect(() => seqToNumber(BigInt(Number.MAX_SAFE_INTEGER) + 1n, 'row-9')).toThrow(
+      /row-9 seq 9007199254740992 is outside the safe integer range/,
+    );
+  });
+
+  it.each([[1.5], [Number.NaN], [Number.POSITIVE_INFINITY]])('rejects the non-integer number %p with its own message', (bad) => {
+    expect(() => seqToNumber(bad, 'row-9')).toThrow(/row-9 seq .* is not an integer/);
+  });
+
+  it('rejects an unsafe integer number as outside the safe range', () => {
+    expect(() => seqToNumber(2 ** 53, 'row-9')).toThrow(/outside the safe integer range/);
+  });
+});
 
 describe('OutboxRelayService', () => {
   let relay: OutboxRelayService;

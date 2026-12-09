@@ -25,8 +25,13 @@ export interface OutboxRow {
  * sending a rounded version that would order events wrongly.
  */
 export function seqToNumber(seq: bigint | number, rowId: string): number {
+  if (typeof seq === 'number' && !Number.isInteger(seq)) {
+    throw new Error(`Outbox row ${rowId} seq ${String(seq)} is not an integer`);
+  }
+  // A bigint whose Number() is a safe integer converts exactly, so this one
+  // check also catches a bigint that would be rounded.
   const value = Number(seq);
-  if (!Number.isSafeInteger(value) || BigInt(value) !== BigInt(seq)) {
+  if (!Number.isSafeInteger(value)) {
     throw new Error(`Outbox row ${rowId} seq ${String(seq)} is outside the safe integer range`);
   }
   return value;
