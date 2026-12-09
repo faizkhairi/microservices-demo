@@ -1,20 +1,31 @@
-import {
-  All,
-  Controller,
-  Param,
-  Req,
-  Res,
-  HttpException,
-  HttpStatus,
-} from '@nestjs/common';
+import { All, Controller, Param, Req, Res } from '@nestjs/common';
 import { HttpService } from '@nestjs/axios';
 import { Request, Response } from 'express';
 import { firstValueFrom } from 'rxjs';
-import { AxiosError } from 'axios';
+import { CircuitBreakerService } from './circuit-breaker.service';
+import { ProxyResult, UpstreamResponseError } from './upstream-response.error';
+
+/** Everything that varies per request travels here, never in a closure. */
+interface ForwardRequest {
+  method: string;
+  url: string;
+  headers: Record<string, string>;
+  body: unknown;
+}
+
+interface Target {
+  /** Circuit breaker name, one breaker per downstream service. */
+  name: string;
+  url: string;
+  prefix: string;
+}
 
 @Controller()
 export class ProxyController {
-  constructor(private readonly httpService: HttpService) {}
+  constructor(
+    private readonly httpService: HttpService,
+    private readonly circuitBreaker: CircuitBreakerService,
+  ) {}
 
   @All('api/auth/*path')
   async proxyAuth(
@@ -23,8 +34,11 @@ export class ProxyController {
     @Res() res: Response,
   ) {
     return this.forward(
-      process.env.AUTH_SERVICE_URL || 'http://auth-service:4001',
-      'auth',
+      {
+        name: 'auth-service',
+        url: process.env.AUTH_SERVICE_URL || 'http://auth-service:4001',
+        prefix: 'auth',
+      },
       path,
       req,
       res,
@@ -38,8 +52,11 @@ export class ProxyController {
     @Res() res: Response,
   ) {
     return this.forward(
-      process.env.USER_SERVICE_URL || 'http://user-service:4002',
-      'users',
+      {
+        name: 'user-service',
+        url: process.env.USER_SERVICE_URL || 'http://user-service:4002',
+        prefix: 'users',
+      },
       path,
       req,
       res,
@@ -53,8 +70,11 @@ export class ProxyController {
     @Res() res: Response,
   ) {
     return this.forward(
-      process.env.TASK_SERVICE_URL || 'http://task-service:4003',
-      'tasks',
+      {
+        name: 'task-service',
+        url: process.env.TASK_SERVICE_URL || 'http://task-service:4003',
+        prefix: 'tasks',
+      },
       path,
       req,
       res,
@@ -68,49 +88,72 @@ export class ProxyController {
     @Res() res: Response,
   ) {
     return this.forward(
-      process.env.NOTIFICATION_SERVICE_URL ||
-        'http://notification-service:4004',
-      'notifications',
+      {
+        name: 'notification-service',
+        url:
+          process.env.NOTIFICATION_SERVICE_URL ||
+          'http://notification-service:4004',
+        prefix: 'notifications',
+      },
       path,
       req,
       res,
     );
   }
 
+  /**
+   * The single circuit breaker action, shared by every service. The breaker
+   * caches the first action it sees per name, so this must be one stable
+   * function that reads its inputs from `request`.
+   *
+   * A 5xx answer is thrown as an UpstreamResponseError so the breaker counts
+   * it as a failure; the breaker fallback relays the original response.
+   * 4xx answers are the client's problem and count as successes.
+   */
+  private readonly send = async (
+    request: ForwardRequest,
+  ): Promise<ProxyResult> => {
+    const response = await firstValueFrom(
+      this.httpService.request({
+        method: request.method,
+        url: request.url,
+        headers: request.headers,
+        data: request.body,
+        validateStatus: () => true, // pass all status codes through
+      }),
+    );
+
+    const result: ProxyResult = { status: response.status, data: response.data };
+    if (response.status >= 500) {
+      throw new UpstreamResponseError(result);
+    }
+    return result;
+  };
+
   private async forward(
-    serviceUrl: string,
-    prefix: string,
+    target: Target,
     path: string,
     req: Request,
     res: Response,
   ) {
-    const targetUrl = `${serviceUrl}/api/${prefix}/${path}${req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : ''}`;
+    const url = `${target.url}/api/${target.prefix}/${path}${req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : ''}`;
 
     // Strip hop-by-hop headers before forwarding
     const { host, connection, 'transfer-encoding': te, ...forwardHeaders } = req.headers as Record<string, string>;
 
-    try {
-      const response = await firstValueFrom(
-        this.httpService.request({
-          method: req.method,
-          url: targetUrl,
-          headers: forwardHeaders,
-          data: req.body,
-          validateStatus: () => true, // pass all status codes through
-        }),
-      );
+    // Resolves with the downstream response, or with a 503 fallback when the
+    // circuit is open or the call failed without any response.
+    const result: ProxyResult = await this.circuitBreaker.fire(
+      target.name,
+      this.send,
+      {
+        method: req.method,
+        url,
+        headers: forwardHeaders,
+        body: req.body,
+      } satisfies ForwardRequest,
+    );
 
-      res.status(response.status).json(response.data);
-    } catch (err) {
-      const axiosErr = err as AxiosError;
-      if (axiosErr.response) {
-        res.status(axiosErr.response.status).json(axiosErr.response.data);
-      } else {
-        throw new HttpException(
-          'Service unavailable',
-          HttpStatus.SERVICE_UNAVAILABLE,
-        );
-      }
-    }
+    res.status(result.status).json(result.data);
   }
 }

@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import * as CircuitBreaker from 'opossum';
+import { ProxyResult, UpstreamResponseError } from './upstream-response.error';
 
 export interface CircuitState {
   name: string;
@@ -21,11 +22,19 @@ export class CircuitBreakerService {
 
   private readonly defaultOptions: CircuitBreaker.Options = {
     timeout: 5000,                  // 5s timeout per request
-    errorThresholdPercentage: 50,   // open when 50% of requests fail
+    errorThresholdPercentage: 50,   // open when more than 50% of requests fail
     resetTimeout: 30000,            // try again after 30s
     volumeThreshold: 3,             // minimum 3 requests before evaluating
   };
 
+  /**
+   * Returns the breaker registered under `name`, creating it on first use.
+   *
+   * The breaker keeps the FIRST action it was created with. Later calls with
+   * the same name reuse that action and ignore the one passed in, so the
+   * action must be a stable function and everything that varies per request
+   * must travel through the `args` of `fire()`.
+   */
   getOrCreate(name: string, action: (...args: any[]) => Promise<any>): CircuitBreaker<any[], any> {
     if (!this.breakers.has(name)) {
       const breaker = new CircuitBreaker(action, {
@@ -36,10 +45,29 @@ export class CircuitBreakerService {
       breaker.on('open', () => this.logger.warn(`Circuit OPENED for: ${name}`));
       breaker.on('close', () => this.logger.log(`Circuit CLOSED for: ${name}`));
       breaker.on('halfOpen', () => this.logger.log(`Circuit HALF-OPEN for: ${name}`));
-      breaker.fallback(() => ({
-        error: `Service ${name} is currently unavailable (circuit open)`,
-        circuit: 'open',
-      }));
+
+      // opossum calls the fallback with the fire() args followed by the error.
+      // It runs for every failed call as well as for calls rejected while the
+      // circuit is open.
+      breaker.fallback((...fallbackArgs: any[]): ProxyResult => {
+        const err = fallbackArgs[fallbackArgs.length - 1];
+
+        // The downstream answered with a 5xx. The breaker has already counted
+        // it as a failure; relay the real response to the client.
+        if (err instanceof UpstreamResponseError) {
+          return err.result;
+        }
+
+        return {
+          status: 503,
+          data: {
+            statusCode: 503,
+            error: 'Service Unavailable',
+            message: `Service ${name} is currently unavailable`,
+            circuit: breaker.opened ? 'open' : breaker.halfOpen ? 'halfOpen' : 'closed',
+          },
+        };
+      });
 
       this.breakers.set(name, breaker);
     }

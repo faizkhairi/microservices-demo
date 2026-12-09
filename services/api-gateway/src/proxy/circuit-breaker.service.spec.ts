@@ -35,20 +35,23 @@ describe('CircuitBreakerService', () => {
     expect(state.name).toBe('task-service');
     expect(state.state).toBe('open');
 
-    // Once open, fire() resolves with the fallback shape instead of throwing.
-    expect(thirdResult).toEqual(
-      expect.objectContaining({
+    // Once open, fire() resolves with a 503 fallback instead of throwing.
+    expect(thirdResult).toEqual({
+      status: 503,
+      data: expect.objectContaining({
+        statusCode: 503,
         circuit: 'open',
-        error: expect.stringContaining('task-service'),
+        message: expect.stringContaining('task-service'),
       }),
-    );
+    });
 
     // While open, fire() short-circuits to the fallback without invoking the
     // action at all, regardless of what action is passed for this name.
     const fourthResult = await service.fire('task-service', succeedingAction);
     expect(fourthResult).toEqual(
-      expect.objectContaining({ circuit: 'open' }),
+      expect.objectContaining({ status: 503 }),
     );
+    expect(service.getStates()[0].stats.rejects).toBe(1);
   });
 
   it('reuses the same breaker instance for repeated calls with the same name', async () => {
