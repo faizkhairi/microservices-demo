@@ -276,9 +276,14 @@ npm run test:e2e
   raised publish timeout is covered). Only those two variables are read; another bad `OUTBOX_*` value does not
   stop it. `--skip-retention` turns off the retention refusal alone and keeps the ordering check, for a shell
   that cannot carry the relay's retention value when you know the later events were not purged; `--force`
-  skips both checks. A row that fails (a timeout, a lost connection) does not end an `--all` run: the other
-  rows are still replayed, the BULLMQ and `--force` update still runs, and the output lists the rows
-  re-queued and the rows that failed. The exit code is 1 when any row was refused or failed.
+  skips both checks, and also does not read `OUTBOX_RETENTION_HOURS`. A row that fails (a timeout, a lost
+  connection) does not end an `--all` run: the other tasks' rows are still replayed and the BULLMQ and
+  `--force` update still runs, but later rows of the same task and channel are skipped and listed, because
+  sending them first would put the failed row out of order. The output lists the rows re-queued, failed and
+  skipped; a failed row may be unchanged (a connection lost at commit leaves its state unknown), so check it
+  before re-running. If the BULLMQ and `--force` update changes fewer rows than it was given, a warning gives
+  the count and the ids tried. The exit code is 1 when any row was refused, failed or skipped, or the batch
+  fell short.
   Residual: a later row inserted after the lock read, and claimed by the relay before the `UPDATE` runs, is
   invisible to both statements, so the dead row can still be re-queued and delivered after it. The window is
   the gap between the two statements; closing it would need a lock that also blocks the relay's claim for
