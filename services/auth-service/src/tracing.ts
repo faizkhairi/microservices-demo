@@ -9,7 +9,7 @@ import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';
  *
  * EXACT, by structure (no name list):
  *  - URL attributes: every query value, matrix parameter values, query parts
- *    with no value (`?abc`, `?abc==`), the userinfo and the fragment. Path
+ *    with no `=` or only `=` padding (`?abc`, `?abc==`), the userinfo and the fragment. Path
  *    segments are NOT touched. The paging names keep a plain value;
  *  - header attributes: an allowlist of safe names, everything else is replaced;
  *  - any attribute whose key ends in a credential word (`login.password`);
@@ -739,8 +739,8 @@ const URL_WITH_QUERY = /^(?:[a-z][a-z0-9+.-]*:\/\/|\/)[^\s?]*\?[^\s]*$/i;
 const URL_AUTHORITY_START = /^(?:([a-z][a-z0-9+.-]*):)?\/\//i;
 
 // Query names whose value is paging or sorting, not data. The value is kept only
-// when it has the expected shape (digits, or a short plain word), so a secret
-// sent under one of these names is still replaced.
+// when it has the expected shape (digits, or a short list of plain words), so a
+// secret sent under one of these names is still replaced.
 const NUMERIC_QUERY_NAMES = new Set([
   'page',
   'limit',
@@ -761,25 +761,38 @@ const TEMPLATE_ATTRIBUTES = new Set(['http.route', 'url.template']);
 function keepsQueryValue(name: string, value: string): boolean {
   const lower = name.toLowerCase();
   if (NUMERIC_QUERY_NAMES.has(lower)) return /^\d{1,9}$/.test(value);
-  // Letters and `_ . , : + -` only, no digits: a hex or base64 token has digits.
-  if (WORD_QUERY_NAMES.has(lower)) return /^[A-Za-z_.,:+-]{1,32}$/.test(value);
+  if (WORD_QUERY_NAMES.has(lower)) return value === '' || isSortValue(value);
   return false;
+}
+
+// A sort or order value: up to 32 characters, words (letters and `_`, with at most
+// two digits after the letters: `name2`) joined by `, . : + -`, `%20` or `%2C`.
+// Another `%` is not allowed, and neither is a run of 8 hex digits, which is what
+// a hash looks like.
+function isSortValue(value: string): boolean {
+  if (value.length > 32 || /[0-9a-f]{8}/i.test(value)) return false;
+  const words = value.split(/%20|%2C|[,.:+-]/i).filter((word) => word !== '');
+  return words.length > 0 && words.every((word) => /^[A-Za-z_]+[0-9]{0,2}$/.test(word) && /[A-Za-z]/.test(word));
 }
 
 // Every `name=value` part loses its value (names stay), except the paging names
 // above. A part with no `=` is a token on its own (`/verify?9f86d0...`), so it is
-// replaced whole. So is a part with nothing after its first `=`, or only more `=`
-// (`dGVzdA==`): that is a base64 token and its padding, not a name and a value.
-// `&` and `;` both separate parts.
+// replaced whole. So is a part with only `=` after its first one (`dGVzdA==`):
+// that is a base64 token and its padding, not a name and a value. A part with
+// nothing after its `=` keeps its name (`flag=`), unless the name looks like
+// base64 (`dXNlcjoxMjM=`). `&` and `;` both separate parts.
 function redactQueryString(query: string): string {
   return query
     .split(/([&;])/)
     .map((part, index) => {
       if (index % 2 === 1 || part === '') return part;
       const equals = part.indexOf('=');
-      if (equals === -1 || /^=*$/.test(part.slice(equals + 1))) return REDACTED;
+      if (equals === -1) return REDACTED;
       const name = part.slice(0, equals);
-      return keepsQueryValue(name, part.slice(equals + 1)) ? part : `${name}=${REDACTED}`;
+      const value = part.slice(equals + 1);
+      if (/^=+$/.test(value)) return REDACTED;
+      if (value === '') return BASE64_LOOKING.test(name) ? REDACTED : part;
+      return keepsQueryValue(name, value) ? part : `${name}=${REDACTED}`;
     })
     .join('');
 }

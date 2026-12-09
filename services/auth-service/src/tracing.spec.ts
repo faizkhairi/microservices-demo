@@ -1411,7 +1411,7 @@ describe('redactSpan URL attributes', () => {
     ['http.target', '/x?accessToken=abc&n=2', '/x?accessToken=REDACTED&n=REDACTED'],
     ['url.original', '/x?csrf_token=abc&q=a%20b', '/x?csrf_token=REDACTED&q=REDACTED'],
     ['url.full', 'https://h/x?a=1;b=2', 'https://h/x?a=REDACTED;b=REDACTED'],
-    ['url.full', 'https://h/x?flag&a=1&empty=', 'https://h/x?REDACTED&a=REDACTED&REDACTED'],
+    ['url.full', 'https://h/x?flag&a=1&empty=', 'https://h/x?REDACTED&a=REDACTED&empty='],
     ['url.full', 'https://h/x?next=%2Fy%3Ftoken%3Dabc', 'https://h/x?next=REDACTED'],
     ['url.full', 'https://h/x?a=b=c', 'https://h/x?a=REDACTED'],
   ])('redacts every query value of %s (%s)', (key, value, expected) => {
@@ -1510,8 +1510,24 @@ describe('redactSpan URL attributes', () => {
     ['url.query', 'dXNlcjoxMjM=', 'REDACTED'],
     ['url.query', '?dXNlcjoxMjM=', '?REDACTED'],
     ['url.query', 'a=1&dGVzdA==;page=2', 'a=REDACTED&REDACTED;page=2'],
-    ['url.query', 'page=&limit==', 'REDACTED&REDACTED'],
-  ])('redacts a query part whose value is empty or only padding in %s (%s)', (key, value, expected) => {
+    ['url.query', 'page=&limit==', 'page=&REDACTED'],
+    ['url.query', 'a===&b=1', 'REDACTED&b=REDACTED'],
+  ])('redacts a query part whose value is only padding in %s (%s)', (key, value, expected) => {
+    expect(redactAttribute(key, value)).toBe(expected);
+  });
+
+  // An empty value is no secret: `name=` stays, unless the name itself looks like a
+  // base64 token (`dXNlcjoxMjM=`: eight or more characters with a digit, a capital
+  // inside, or one of `+ / =`).
+  it.each([
+    ['url.query', 'flag=&x=1', 'flag=&x=REDACTED'],
+    ['url.full', 'https://h/x?flag=&q=', 'https://h/x?flag=&q='],
+    ['url.query', 'empty=', 'empty='],
+    ['url.query', 'dXNlcjoxMjM=', 'REDACTED'],
+    ['url.query', 'abcdEFGH=&a=1', 'REDACTED&a=REDACTED'],
+    ['url.query', 'abcdefg1=', 'REDACTED'],
+    ['url.query', 'abcdefgh=', 'abcdefgh='],
+  ])('keeps the name of a part with an empty value in %s (%s)', (key, value, expected) => {
     expect(redactAttribute(key, value)).toBe(expected);
   });
 
@@ -1552,7 +1568,7 @@ describe('redactSpan URL attributes', () => {
       '/x?page=REDACTED&limit=REDACTED&offset=REDACTED',
     );
     expect(redactAttribute('http.target', '/x?sort=a%20b&order=' + 'a'.repeat(65))).toBe(
-      '/x?sort=REDACTED&order=REDACTED',
+      '/x?sort=a%20b&order=REDACTED',
     );
   });
 
@@ -1564,8 +1580,22 @@ describe('redactSpan URL attributes', () => {
     ['sort=createdAt', 'sort=createdAt'],
     ['sort=-created_at,+name', 'sort=-created_at,+name'],
     ['order=user.name:asc', 'order=user.name:asc'],
-    ['sort=' + 'a'.repeat(32), 'sort=' + 'a'.repeat(32)],
-  ])('keeps a sort or order value only when it is a short word list without digits (%s)', (query, expected) => {
+    ['sort=' + 'g'.repeat(32), 'sort=' + 'g'.repeat(32)],
+    ['sort=name%20desc', 'sort=name%20desc'],
+    ['sort=name%2Casc,age%2cdesc', 'sort=name%2Casc,age%2cdesc'],
+    ['orderBy=created_at%20DESC', 'orderBy=created_at%20DESC'],
+    ['sort=name2,-age', 'sort=name2,-age'],
+    ['sort=name%41', 'sort=REDACTED'],
+    ['sort=name%2', 'sort=REDACTED'],
+    ['sort=name%252Casc', 'sort=REDACTED'],
+    ['sort=deadbeef', 'sort=REDACTED'],
+    ['sort=' + 'a'.repeat(32), 'sort=REDACTED'],
+    ['sort=name123', 'sort=REDACTED'],
+    ['sort=1', 'sort=REDACTED'],
+    ['sort=_', 'sort=REDACTED'],
+    ['sort=-', 'sort=REDACTED'],
+    ['sort=', 'sort='],
+  ])('keeps a sort or order value only when it is a short word list with at most two digits per word (%s)', (query, expected) => {
     expect(redactAttribute('url.query', query)).toBe(expected);
   });
 
