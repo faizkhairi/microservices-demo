@@ -207,10 +207,10 @@ const URL_USERINFO = /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/)[^\s/?#"'<>@:]*:[^
 
 // The same credential with its space written as `%20`, `%2520` or `+`, as it
 // appears inside a URL. It is redacted in place. A `Basic` value is only taken
-// for a credential when it looks like base64 (8 or more characters with a digit,
-// a capital or one of `+/=`), so `/docs/Basic%20auth` and `?q=basic%20income`
-// stay readable. A real `Basic` value shorter than that (3 bytes or fewer of
-// user:password) is the one case this leaves; `Bearer` is always redacted.
+// for a credential when it looks like base64 (BASE64_LOOKING below), so
+// `/docs/Basic%20auth` and `?q=basic%20income` stay readable. A real `Basic`
+// value shorter than that (a few bytes of user:password) is the one case
+// this leaves; `Bearer` is always redacted.
 // The token may hold `/`, `+` and `=` written as `%2F`, `%2B` and `%3D` (also
 // encoded twice, `%252F`); each alternative starts with a different character,
 // so the scan stays linear.
@@ -218,7 +218,11 @@ const ENCODED_AUTH_SCHEME = new RegExp(
   `${SCHEME_START}(Bearer|Basic)((?:%(?:25)*20|\\+)+)((?:[A-Za-z0-9\\-._~+/]|%(?:25)*(?:2[BF]|3D))+=*)`,
   'gi',
 );
-const BASE64_LOOKING = /^(?=.{8})(?=.*[A-Z0-9+/=])/;
+
+// At least 8 characters, with a digit, `+`, `/` or `=`, or a capital after the
+// first character. A lone leading capital is an ordinary word (`Information`);
+// base64 of text has capitals inside it (`dXNlcjpwYXNz`).
+const BASE64_LOOKING = /^(?=.{8})(?:.*[0-9+/=]|.+[A-Z])/;
 
 function redactEncodedAuthScheme(
   match: string,

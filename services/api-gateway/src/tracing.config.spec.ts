@@ -306,6 +306,22 @@ describe('redactText with percent-encoded input', () => {
       expect(redactText('notBearer abc123')).toBe('notBearer abc123');
     });
 
+    it.each(['Information', 'Documentation', 'Authentication', 'Settings', 'Usage'])(
+      'keeps a capitalised word after Basic (%s)',
+      (word) => {
+        expect(redactText(`/docs/Basic%20${word}`)).toBe(`/docs/Basic%20${word}`);
+        expect(redactText(`/x?q=Basic%20${word}&p=1`)).toBe(`/x?q=Basic%20${word}&p=1`);
+      },
+    );
+
+    it.each(['dXNlcjpwYXNz', 'dXNlcjpw', 'dXNlcjpwYXNzd29yZA', 'QWxhZGRpbjpvcGVuIHNlc2FtZQ=='])(
+      'redacts a base64 value after Basic (%s)',
+      (token) => {
+        const out = redactText(`/x?h=Basic%20${token}&keep=1`);
+        expect(out).toBe('/x?h=Basic%20REDACTED&keep=1');
+      },
+    );
+
     it('does not blank a route that merely contains the word Basic', () => {
       expect(redactText('/docs/Basic%20auth')).toBe('/docs/Basic%20auth');
       expect(redactText('GET /docs/Basic%20auth')).toBe('GET /docs/Basic%20auth');
