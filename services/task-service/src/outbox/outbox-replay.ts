@@ -19,15 +19,16 @@ touched: a row that is pending or already sent is left alone.
 Ordering. Later events of the same task are published once a row is
 dead-lettered, so a replayed row would reach consumers after them, out of
 order. Consumers are idempotent but not order-safe (the search index would
-re-index a task that was already deleted). By default a row is therefore
+re-index a task that was already deleted). By default a KAFKA row is therefore
 REFUSED when a later row for the same task and channel has already been sent,
 and the reason is printed. The check and the re-queue are one SQL statement,
 so a later row sent while the command runs cannot slip past it; if that
 happens the row is reported as refused (raced) and left dead-lettered.
 --all replays the safe rows and lists the refused ones. Pass --force to
 replay a refused row anyway, when you have checked that its consumers can
-take it out of order. The exit code is 1 when any row was refused or the
-arguments are wrong.
+take it out of order. BULLMQ rows skip the check: order does not matter
+there, because jobs are deduplicated by their job id. The exit code is 1 when
+any row was refused or the arguments are wrong.
 `;
 
 export type ReplayTarget = { id: string } | { all: true };
@@ -69,7 +70,7 @@ export function parseReplayArgs(argv: string[]): ReplayArgs {
 }
 
 /**
- * Re-queues one dead-lettered row (KAFKA or BULLMQ), unless a later row of the same task and
+ * Re-queues one dead-lettered row, unless a later row of the same task and
  * channel has been sent. The check and the update are one statement, so the
  * answer cannot go stale between them: a relay publishing a later row of the
  * task at that moment either commits first (this updates nothing) or after
@@ -135,7 +136,9 @@ export async function replayDeadLettered(
   let replayed = 0;
 
   for (const row of dead) {
-    if (options.force) {
+    // --force replays regardless. BULLMQ rows are not order-sensitive (jobs are
+    // deduplicated by jobId), so the guard does not apply to them.
+    if (options.force || row.channel === 'BULLMQ') {
       unconditional.push(row.id);
       continue;
     }

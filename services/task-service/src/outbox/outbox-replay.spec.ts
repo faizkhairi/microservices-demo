@@ -27,6 +27,11 @@ describe('parseReplayArgs', () => {
     expect(REPLAY_HELP).toMatch(/order/i);
   });
 
+  it('says in the help text that BULLMQ rows skip the ordering check', () => {
+    expect(REPLAY_HELP).toMatch(/BULLMQ rows skip the check/);
+    expect(REPLAY_HELP).toMatch(/job id/i);
+  });
+
   it('says that the check and the re-queue are one statement', () => {
     expect(REPLAY_HELP).toMatch(/one SQL statement/i);
     expect(REPLAY_HELP).toMatch(/raced/i);
@@ -151,6 +156,37 @@ describe('replayDeadLettered', () => {
       where: { id: { in: ['evt-1'] }, failedAt: { not: null } },
       data: { failedAt: null, attempts: 0, nextAttemptAt: null },
     });
+  });
+
+  it('skips the ordering guard for a BULLMQ row, even when a later row was sent (jobs dedupe by jobId)', async () => {
+    const { prisma, executeRaw, findFirst, updateMany } = makePrisma(
+      [dead('job-1', 'task-1', 5, 'BULLMQ')],
+      ['job-1'],
+    );
+
+    const result = await replayDeadLettered(prisma, { id: 'job-1' }, { force: false });
+
+    expect(result).toEqual({ replayed: 1, refused: [] });
+    expect(executeRaw).not.toHaveBeenCalled();
+    expect(findFirst).not.toHaveBeenCalled();
+    expect(updateMany).toHaveBeenCalledWith({
+      where: { id: { in: ['job-1'] }, failedAt: { not: null } },
+      data: { failedAt: null, attempts: 0, nextAttemptAt: null },
+    });
+  });
+
+  it('with --all, guards the KAFKA rows and replays the BULLMQ rows without the check', async () => {
+    const { prisma, executeRaw, updateMany } = makePrisma(
+      [dead('evt-1', 'task-1', 5), dead('job-1', 'task-1', 6, 'BULLMQ'), dead('evt-2', 'task-2', 7)],
+      ['evt-1', 'job-1'],
+    );
+
+    const result = await replayDeadLettered(prisma, { all: true }, { force: false });
+
+    expect(result.replayed).toBe(2);
+    expect(result.refused.map((r) => r.id)).toEqual(['evt-1']);
+    expect(executeRaw.mock.calls.map((c) => c[1])).toEqual(['evt-1', 'evt-2']);
+    expect(updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: { id: { in: ['job-1'] }, failedAt: { not: null } } }));
   });
 
   it('does nothing when no matching row is dead-lettered', async () => {
