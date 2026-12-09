@@ -7,15 +7,26 @@ export const MIN_JWT_SECRET_DISTINCT_CHARS = 10;
 type SecretName = 'JWT_SECRET' | 'SERVICE_JWT_SECRET';
 
 /** A value containing one of these (compared in lower case) is a copied example, not a secret. */
-const PLACEHOLDER_FRAGMENTS = ['replace-me', 'change-me', 'changeme', 'your-secret-key'];
+const PLACEHOLDER_FRAGMENTS = [
+  'replace-me',
+  'replace_me',
+  'replaceme',
+  'change-me',
+  'changeme',
+  'changeit',
+  'your-secret-key',
+  'your-secret-here',
+  'your_secret',
+];
 
-/** Values that are a placeholder only when they are the whole secret. */
+/** Values that are a placeholder only when they are the whole secret. A value wrapped in <...> is one too. */
 const PLACEHOLDER_VALUES = ['secret'];
 
 function isPlaceholder(secret: string): boolean {
   const value = secret.toLowerCase();
   return (
     PLACEHOLDER_VALUES.includes(value) ||
+    (value.startsWith('<') && value.endsWith('>')) ||
     PLACEHOLDER_FRAGMENTS.some((fragment) => value.includes(fragment))
   );
 }

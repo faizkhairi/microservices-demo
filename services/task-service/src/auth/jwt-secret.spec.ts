@@ -86,6 +86,19 @@ describe('secret hygiene', () => {
     'your-secret-key',
     'Your-Secret-Key',
     'abcdefghij'.repeat(3) + '-Replace-Me',
+    'replace_me',
+    'REPLACE_ME',
+    'replaceme',
+    'ReplaceMe',
+    'changeit',
+    'ChangeIt',
+    'your-secret-here',
+    'Your-Secret-Here',
+    'your_secret',
+    'Your_Secret',
+    '<your secret>',
+    '<generate-with-openssl-rand-base64-48>',
+    'prefix-' + 'abcdefghij'.repeat(2) + '-CHANGEIT',
   ];
 
   const padded: Array<[string, string]> = [
