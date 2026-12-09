@@ -77,3 +77,31 @@ describe('shutdown budget', () => {
     });
   });
 });
+
+// SIGTERM goes to PID 1. A `sh -c "migrate && node dist/main"` CMD keeps sh as
+// PID 1 and node as its child, so the signal never reaches the shutdown handler
+// and the grace period above is spent for nothing. Node must be PID 1: exec
+// form, or `exec node` as the last command of a shell command.
+describe('container start command', () => {
+  it.each(APP_SERVICES)('%s starts node as PID 1', (name) => {
+    const dockerfile = read('services', name, 'Dockerfile');
+    const cmd = dockerfile.split(/\r?\n/).filter((line) => line.startsWith('CMD '));
+    expect(cmd).toHaveLength(1);
+
+    const execForm = /^CMD \["node", /.test(cmd[0]);
+    const shellWithExec = /^CMD \["sh", "-c", ".*&& exec node dist\/main"\]$/.test(cmd[0]);
+    expect(execForm || shellWithExec).toBe(true);
+  });
+
+  it('adds no command or args override to the helm chart or k8s manifests', () => {
+    const files = [
+      path.join(REPO_ROOT, 'helm', 'microservices-demo', 'templates', 'deployment.yaml'),
+      ...fs
+        .readdirSync(path.join(REPO_ROOT, 'k8s', 'deployments'))
+        .map((file) => path.join(REPO_ROOT, 'k8s', 'deployments', file)),
+    ];
+    for (const file of files) {
+      expect(fs.readFileSync(file, 'utf8')).not.toMatch(/^\s*(command|args):/m);
+    }
+  });
+});
