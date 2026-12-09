@@ -132,16 +132,24 @@ describe('SearchService external versioning (seq)', () => {
       expect(live('task-2')?.deleted).toBe(true);
     });
 
-    it('rethrows a 409 that is not a version conflict, so the event is retried', async () => {
+    it('does not treat a 409 that is not a version conflict as stale: it is logged at error, not at debug', async () => {
+      const errorSpy = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
       es.index.mockRejectedValueOnce(otherConflict());
 
-      await expect(service.indexTask('task-1', 'user-1', 't', 'PENDING', 5)).rejects.toThrow('document_already_exists');
+      await expect(service.indexTask('task-1', 'user-1', 't', 'PENDING', 5)).resolves.toBeUndefined();
+
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('document_already_exists_exception'));
+      expect(debugSpy).not.toHaveBeenCalledWith(expect.stringContaining('stale'));
     });
 
-    it('rethrows a 409 on the unversioned (legacy) path, where no version was sent', async () => {
+    it('does not treat a version conflict on the unversioned (legacy) path as stale: no version was sent', async () => {
+      const errorSpy = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
       es.index.mockRejectedValueOnce(conflict(9));
 
-      await expect(service.indexTask('task-1', 'user-1', 't', 'PENDING')).rejects.toThrow('version_conflict');
+      await expect(service.indexTask('task-1', 'user-1', 't', 'PENDING')).resolves.toBeUndefined();
+
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('no seq'));
+      expect(debugSpy).not.toHaveBeenCalledWith(expect.stringContaining('stale'));
     });
 
     it('logs a stale write at debug when the stored version is close to the incoming seq', async () => {

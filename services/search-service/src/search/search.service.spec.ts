@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { SearchService } from './search.service';
 
 describe('SearchService', () => {
@@ -89,14 +90,18 @@ describe('SearchService', () => {
       await expect(service.deleteTask('task-1')).rejects.toThrow('ECONNREFUSED');
     });
 
-    it('rethrows a 409 that is not a version conflict', async () => {
+    it('does not treat a 409 that is not a version conflict as a stale write: it is logged at error and skipped', async () => {
+      const errorSpy = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
       esService.delete.mockRejectedValue(
         Object.assign(new Error('conflict'), {
           meta: { statusCode: 409, body: { error: { type: 'some_other_conflict', reason: 'x' } } },
         }),
       );
 
-      await expect(service.deleteTask('task-1', 4)).rejects.toThrow('conflict');
+      await expect(service.deleteTask('task-1', 4)).resolves.toBeUndefined();
+
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('some_other_conflict'));
+      errorSpy.mockRestore();
     });
   });
 

@@ -40,9 +40,27 @@ const storedVersionOf = (err: unknown): number | undefined => {
   return match ? Number(match[1]) : undefined;
 };
 
-const isNotFound = (err: unknown): boolean => {
-  const e = err as { meta?: { statusCode?: number }; statusCode?: number };
-  return e?.meta?.statusCode === 404 || e?.statusCode === 404;
+const statusOf = (err: unknown): number | undefined => {
+  const e = err as EsError;
+  return e?.meta?.statusCode ?? e?.statusCode;
+};
+
+const isNotFound = (err: unknown): boolean => statusOf(err) === 404;
+
+/** 4xx statuses that describe the cluster or the moment, not the event, so a retry can succeed. */
+const RETRYABLE_CLIENT_STATUSES = new Set([401, 403, 408, 429]);
+
+/**
+ * True when Elasticsearch rejected the request itself and retrying the same
+ * event cannot change that (400 mapping error, 413 too large, a 409 that is not
+ * a version conflict, and so on). Everything else is worth a retry: no status
+ * (network, timeout), 5xx, 429 (busy), 408, and 401 or 403 (a credentials or
+ * configuration fault that a restart or a fix clears, where dropping every
+ * event would be worse than stalling).
+ */
+const isPermanentClientError = (err: unknown): boolean => {
+  const status = statusOf(err);
+  return status !== undefined && status >= 400 && status < 500 && !RETRYABLE_CLIENT_STATUSES.has(status);
 };
 
 @Injectable()
@@ -118,6 +136,27 @@ export class SearchService implements OnModuleInit {
     this.logger.debug(`Ignored stale ${op} of task ${taskId} (seq ${seq}): newer version already stored`);
   }
 
+  /**
+   * Decides what a failed write means for the Kafka consumer. This service has
+   * no skip or dead-letter handling: a handler that throws makes kafkajs retry
+   * the same offset, and a message that can never succeed would then stall its
+   * partition for good. So a retryable failure is rethrown (the offset is not
+   * committed and the event comes back), and a permanent client error is logged
+   * at error, with the task id and seq, and dropped so the partition moves on.
+   * A dropped event is not recovered by this service: it stays in the log only.
+   */
+  private skipOrRethrow(op: 'index' | 'delete', taskId: string, seq: number | undefined, err: unknown): void {
+    if (!isPermanentClientError(err)) {
+      throw err;
+    }
+    const e = err as EsError;
+    this.logger.error(
+      `Skipping ${op} of task ${taskId} (${seq === undefined ? 'no seq' : `seq ${seq}`}): Elasticsearch rejected it ` +
+        `with ${statusOf(err)} (${e?.meta?.body?.error?.type ?? 'unknown error type'}); retrying cannot succeed, ` +
+        'so the event is dropped.',
+    );
+  }
+
   async indexTask(
     taskId: string,
     userId: string,
@@ -141,7 +180,8 @@ export class SearchService implements OnModuleInit {
         this.logStale('index', taskId, versioning.version, err);
         return;
       }
-      throw err;
+      this.skipOrRethrow('index', taskId, seq, err);
+      return;
     }
     this.logger.log(`Indexed task: ${taskId}`);
   }
@@ -156,13 +196,11 @@ export class SearchService implements OnModuleInit {
         return;
       }
       // A 404 is expected: the task may never have been indexed, or the event
-      // is a replay. Anything else is a real failure, so rethrow it: the Kafka
-      // offset is then not committed and the event is redelivered (as for
-      // indexTask), instead of the task staying in the index forever.
+      // is a replay.
       if (isNotFound(err)) {
         return;
       }
-      throw err;
+      this.skipOrRethrow('delete', taskId, seq, err);
     }
   }
 

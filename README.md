@@ -280,6 +280,14 @@ npm run test:e2e
   before this change) are written unversioned, with a one-time warning; and the tombstone and 409
   behaviour is as documented by Elasticsearch but has not been run against a live cluster.
 
+- **Failed index and delete writes.** search-service has no skip or dead-letter handling, so a handler that
+  throws makes kafkajs retry the same offset, and a message that can never succeed would stall its partition.
+  A failed write is therefore classified. It is rethrown (retried) for 429, 5xx, 408, 401, 403 and errors with
+  no status (network, timeout), because a retry can help. For any other 4xx (400 mapping error, 413, a 409
+  that is not a version conflict) it is logged at error with the task id, seq, status and error type, and
+  dropped so the partition moves on. A dropped event is not recovered by this service: it stays in the Kafka
+  log only. A 404 on delete and a version conflict are success. This has not been run against a live Kafka.
+
 - **Rolling out `seq`.** Finish the rollout of task-service (every replica sending `seq`) before relying on
   the guarantee above. While an older replica still publishes events without `seq`, search-service writes
   them unversioned, and Elasticsearch then bumps the stored version of an externally versioned document by
