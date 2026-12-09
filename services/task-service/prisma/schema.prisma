@@ -65,7 +65,11 @@ model OutboxEvent {
   @@index([sentAt, createdAt])
   // Serves the relay claim query (pending rows that are due, oldest first).
   @@index([sentAt, failedAt, nextAttemptAt, seq])
-  // Serves the same-task NOT EXISTS guard in the claim query.
+  // Serves the same-task NOT EXISTS guard in the claim query and the replay
+  // guard (aggregateId, channel, seq > ..., sentAt not null). The index narrows
+  // both to one task's rows after its seq; channel and sentAt are then checked on
+  // the handful of rows one task has (retention purges sent rows), so a
+  // three-column (aggregateId, channel, seq) index was not added.
   @@index([aggregateId, seq])
   @@map("outbox_events")
 }
