@@ -763,6 +763,31 @@ describe('redactText with URLs inside free text', () => {
     });
   });
 
+  describe('a path with a query after a colon, a comma or a pipe, or with commas and parentheses', () => {
+    it.each([
+      ['GET:/x?a=1 failed', 'GET:/x?a=REDACTED failed'],
+      ['url:/x?a=1&b=2', 'url:/x?a=REDACTED&b=REDACTED'],
+      ['paths a,/x?a=1 end', 'paths a,/x?a=REDACTED end'],
+      ['x|/x?a=1 end', 'x|/x?a=REDACTED end'],
+      ['see /files/a,b(1)/x?a=1 now', 'see /files/a,b(1)/x?a=REDACTED now'],
+      ['(/files/(v2)/x?a=1)', '(/files/(v2)/x?a=REDACTED)'],
+      ['GET /list?page=2&q=abc,def', 'GET /list?page=2&q=REDACTED'],
+    ])('redacts the query in %s', (text, expected) => {
+      const out = redactFull(text);
+      expect(out).toBe(expected);
+      expect(redactFull(out)).toBe(out);
+    });
+
+    it.each([
+      'ratio a:/b? ok',
+      'note:/x ok',
+      'a,/b is a path',
+      `see /${'a'.repeat(600)}?a=1`,
+    ])('leaves %s alone', (text) => {
+      expect(redactFull(text)).toBe(text);
+    });
+  });
+
   it('keeps the allowlisted paging values inside a URL in free text', () => {
     expect(redactFull('GET /list?page=2&limit=10&q=abc failed')).toBe(
       'GET /list?page=2&limit=10&q=REDACTED failed',

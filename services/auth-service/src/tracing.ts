@@ -335,7 +335,9 @@ function redactDirect(text: string, withSchemes = true): string {
 // (lookbehind), and the path part stops at the next delimiter, which is where the
 // next candidate can start.
 const TEXT_ABSOLUTE_URL = /(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s"'<>\\]+/g;
-const TEXT_PATH_URL = /(?<![^\s"'(\[{<=])\/[^\s?"'<>\\=(){}[\],]{0,512}\?[^\s"'<>\\]+/g;
+// The path may follow whitespace, a quote, a bracket or `=` `:` `,` `|`, and may
+// hold `,` `(` `)`; at most 512 characters of it are read.
+const TEXT_PATH_URL = /(?<![^\s"'(\[{<=:,|])\/[^\s?"'<>\\={}[\]]{0,512}\?[^\s"'<>\\]+/g;
 const TRAILING_PUNCTUATION = '.,;:!)]}';
 
 function redactUrlToken(token: string): string {
