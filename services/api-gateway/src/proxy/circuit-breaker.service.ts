@@ -49,12 +49,17 @@ export class CircuitBreakerService {
     action: (...args: any[]) => Promise<any>,
     overrides: Partial<CircuitBreaker.Options> = {},
   ): CircuitBreaker<any[], any> {
+    // An override that is explicitly undefined must not wipe a default.
+    const defined = Object.fromEntries(
+      Object.entries(overrides).filter(([, value]) => value !== undefined),
+    );
+    if (this.breakers.has(name) && Object.keys(defined).length > 0) {
+      this.logger.warn(
+        `Ignoring options (${Object.keys(defined).join(', ')}) for existing breaker ${name}: they apply when it is first created`,
+      );
+    }
     if (!this.breakers.has(name)) {
       // Built once: the breaker and the Retry-After countdown read the same value.
-      // An override that is explicitly undefined must not wipe a default.
-      const defined = Object.fromEntries(
-        Object.entries(overrides).filter(([, value]) => value !== undefined),
-      );
       const options: CircuitBreaker.Options = { ...this.defaultOptions, ...defined, name };
       const resetTimeout = options.resetTimeout ?? this.defaultOptions.resetTimeout!;
       const breaker = new CircuitBreaker(action, options);

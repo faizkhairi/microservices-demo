@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { CircuitBreakerService } from './circuit-breaker.service';
 
 describe('CircuitBreakerService', () => {
@@ -91,6 +92,25 @@ describe('CircuitBreakerService', () => {
     }
 
     expect(lastResult).toEqual(expect.objectContaining({ status: 503, retryAfter: '30' }));
+  });
+
+  it('warns when overrides are passed for a breaker that already exists, and ignores them', () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    try {
+      service.getOrCreate('shared-service', succeedingAction);
+      service.getOrCreate('shared-service', succeedingAction, { resetTimeout: 5_000 });
+
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('shared-service'));
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('resetTimeout'));
+
+      // No overrides, or only undefined ones, change nothing and say nothing.
+      service.getOrCreate('shared-service', succeedingAction);
+      service.getOrCreate('shared-service', succeedingAction, { resetTimeout: undefined });
+      expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('reuses the same breaker instance for repeated calls with the same name', async () => {
