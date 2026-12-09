@@ -43,17 +43,30 @@ describe('OutboxRelayService', () => {
     await relay.processBatch();
 
     const sql = claimSql();
-    expect(sql).toContain('FOR UPDATE SKIP LOCKED');
+    expect(sql).toContain('FOR UPDATE OF o SKIP LOCKED');
     expect(sql).toContain('LIMIT 1');
-    expect(sql).toContain('"sentAt" IS NULL');
-    expect(sql).toContain('"failedAt" IS NULL');
-    expect(sql).toContain('ORDER BY "createdAt"');
+    expect(sql).toContain('o."sentAt" IS NULL');
+    expect(sql).toContain('o."failedAt" IS NULL');
+    expect(sql).toContain('ORDER BY o."createdAt", o."id"');
+  });
+
+  // These assert the query text only. SKIP LOCKED and the NOT EXISTS ordering
+  // have not been run against a live Postgres.
+  it('does not claim a row while an earlier row of the same task and channel is pending', async () => {
+    await relay.processBatch();
+
+    const normalised = claimSql().replace(/\s+/g, ' ');
+    expect(normalised).toContain(
+      'NOT EXISTS ( SELECT 1 FROM "outbox_events" o2 WHERE o2."aggregateId" = o."aggregateId" ' +
+        'AND o2."channel" = o."channel" AND o2."sentAt" IS NULL AND o2."failedAt" IS NULL ' +
+        'AND (o2."createdAt", o2."id") < (o."createdAt", o."id") )',
+    );
   });
 
   it('claims only rows that are due', async () => {
     await relay.processBatch();
 
-    expect(claimSql()).toContain('("nextAttemptAt" IS NULL OR "nextAttemptAt" <= now())');
+    expect(claimSql()).toContain('(o."nextAttemptAt" IS NULL OR o."nextAttemptAt" <= now())');
   });
 
   it('publishes a Kafka row keyed by the aggregate and carrying the outbox id, then marks it sent', async () => {
@@ -186,20 +199,30 @@ describe('OutboxRelayService', () => {
       });
     });
 
-    it('stops the batch so later events are not sent ahead of the failed one', async () => {
+    it('carries on with the next claim; the claim query keeps same-task rows behind the failed one', async () => {
       feed(
         row({ id: 'evt-1' }),
-        row({ id: 'evt-2', eventType: 'task.updated' }),
-        row({ id: 'evt-3', eventType: 'task.deleted' }),
+        row({ id: 'evt-2', aggregateId: 'task-2', eventType: 'task.updated' }),
+        row({ id: 'evt-3', aggregateId: 'task-3', eventType: 'task.deleted' }),
       );
-      kafka.publish.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('boom'));
+      kafka.publish
+        .mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce(new Error('boom'))
+        .mockResolvedValueOnce(undefined);
 
       const handled = await relay.processBatch();
 
-      expect(handled).toBe(2);
-      expect(kafka.publish).toHaveBeenCalledTimes(2); // evt-3 never attempted
-      const updatedIds = tx.outboxEvent.update.mock.calls.map((c) => c[0].where.id);
-      expect(updatedIds).toEqual(['evt-1', 'evt-2']);
+      expect(handled).toBe(3);
+      expect(kafka.publish).toHaveBeenCalledTimes(3);
+      const updates = tx.outboxEvent.update.mock.calls.map((c) => [
+        c[0].where.id,
+        'sentAt' in c[0].data ? 'sent' : 'failed',
+      ]);
+      expect(updates).toEqual([
+        ['evt-1', 'sent'],
+        ['evt-2', 'failed'],
+        ['evt-3', 'sent'],
+      ]);
     });
 
     describe('retry schedule', () => {

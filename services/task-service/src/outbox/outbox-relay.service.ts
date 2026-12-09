@@ -86,9 +86,10 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
    * Handles up to `batchSize` pending rows, one transaction each, and returns
    * how many rows were handled (sent, failed or dead-lettered).
    *
-   * A failed publish is recorded on the row and ends the batch, so later events
-   * are not sent ahead of it. A row that has used up its attempts is
-   * dead-lettered (`failedAt` set) and the batch carries on behind it.
+   * A failed publish is recorded on the row (with its next attempt time) and
+   * the batch carries on: the claim query keeps later events of the same task
+   * behind it. A row that has used up its attempts is dead-lettered
+   * (`failedAt` set).
    */
   async processBatch(): Promise<number> {
     let handled = 0;
@@ -96,7 +97,6 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
       const outcome = await this.processOne();
       if (outcome === 'none') break;
       handled++;
-      if (outcome === 'failed') break;
     }
     return handled;
   }
@@ -105,14 +105,34 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
   private async processOne(): Promise<Outcome> {
     return this.prisma.$transaction(
       async (tx): Promise<Outcome> => {
+        // Per-task ordering. The NOT EXISTS guard skips a row while an earlier
+        // row of the same task and channel is still pending, whether it is
+        // locked by another relay, backing off after a failure, or simply not
+        // published yet. A dead-lettered row (failedAt set) no longer blocks.
+        // So a failure does not need to stop the batch: later rows of other
+        // tasks may go ahead, later rows of the same task wait their turn.
+        //
+        // "createdAt" comes from the column default (CURRENT_TIMESTAMP in the
+        // migration), which Postgres evaluates at transaction start if Prisma
+        // does not supply the value itself. A writer that started earlier but
+        // waited on the task row lock could then sort before the writer that
+        // committed first. Not verified against a live database.
         const [row] = await tx.$queryRaw<OutboxRow[]>`
-          SELECT "id", "channel", "eventType", "aggregateId", "payload", "attempts", "traceContext"
-          FROM "outbox_events"
-          WHERE "sentAt" IS NULL AND "failedAt" IS NULL
-            AND ("nextAttemptAt" IS NULL OR "nextAttemptAt" <= now())
-          ORDER BY "createdAt", "id"
+          SELECT o."id", o."channel", o."eventType", o."aggregateId", o."payload", o."attempts", o."traceContext"
+          FROM "outbox_events" o
+          WHERE o."sentAt" IS NULL AND o."failedAt" IS NULL
+            AND (o."nextAttemptAt" IS NULL OR o."nextAttemptAt" <= now())
+            AND NOT EXISTS (
+              SELECT 1 FROM "outbox_events" o2
+              WHERE o2."aggregateId" = o."aggregateId"
+                AND o2."channel" = o."channel"
+                AND o2."sentAt" IS NULL
+                AND o2."failedAt" IS NULL
+                AND (o2."createdAt", o2."id") < (o."createdAt", o."id")
+            )
+          ORDER BY o."createdAt", o."id"
           LIMIT 1
-          FOR UPDATE SKIP LOCKED`;
+          FOR UPDATE OF o SKIP LOCKED`;
         if (!row) return 'none';
 
         try {
