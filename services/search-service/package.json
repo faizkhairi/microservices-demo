@@ -1,7 +1,7 @@
 {
   "name": "@microservices-demo/search-service",
   "version": "1.0.0",
-  "description": "Elasticsearch search service — indexes tasks via Kafka events",
+  "description": "Elasticsearch search service that indexes tasks via Kafka events",
   "author": "Faiz Khairi",
   "private": true,
   "license": "MIT",
