@@ -1627,11 +1627,18 @@ describe('redactSpan URL attributes', () => {
     ['sort=deadbeef', 'sort=REDACTED'],
     ['sort=' + 'a'.repeat(32), 'sort=REDACTED'],
     ['sort=name123', 'sort=REDACTED'],
+    ['sort=name12', 'sort=name12'],
+    ['sort=name%3Aasc', 'sort=name%3Aasc'],
+    ['order=score_v2_desc', 'order=score_v2_desc'],
+    ['sort=a%2Bb%2bc', 'sort=a%2Bb%2bc'],
+    ['sort=a1b2c3d4', 'sort=REDACTED'],
+    ['sort=1name', 'sort=REDACTED'],
+    ['sort=name%3', 'sort=REDACTED'],
     ['sort=1', 'sort=REDACTED'],
     ['sort=_', 'sort=REDACTED'],
     ['sort=-', 'sort=REDACTED'],
     ['sort=', 'sort='],
-  ])('keeps a sort or order value only when it is a short word list with at most two digits per word (%s)', (query, expected) => {
+  ])('keeps a sort or order value only when it is a short word list with at most two digits in all (%s)', (query, expected) => {
     expect(redactAttribute('url.query', query)).toBe(expected);
   });
 

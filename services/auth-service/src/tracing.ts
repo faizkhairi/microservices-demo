@@ -758,14 +758,16 @@ function keepsQueryValue(name: string, value: string): boolean {
   return false;
 }
 
-// A sort or order value: up to 32 characters, words (letters and `_`, with at most
-// two digits after the letters: `name2`) joined by `, . : + -`, `%20` or `%2C`.
-// Another `%` is not allowed, and neither is a run of 8 hex digits, which is what
-// a hash looks like.
+// A sort or order value: up to 32 characters, words that start with a letter (then
+// letters, digits and `_`: `score_v2_desc`) joined by `, . : + -`, `%20`, `%2C`,
+// `%3A` or `%2B`. Another `%` is not allowed, a run of 8 hex digits is not (a hash),
+// and neither are more than 2 digits in all (a token has more).
 function isSortValue(value: string): boolean {
-  if (value.length > 32 || /[0-9a-f]{8}/i.test(value)) return false;
-  const words = value.split(/%20|%2C|[,.:+-]/i).filter((word) => word !== '');
-  return words.length > 0 && words.every((word) => /^[A-Za-z_]+[0-9]{0,2}$/.test(word) && /[A-Za-z]/.test(word));
+  if (value.length > 32 || /[0-9a-f]{8}/i.test(value) || (value.match(/[0-9]/g) ?? []).length > 2) {
+    return false;
+  }
+  const words = value.split(/%20|%2C|%3A|%2B|[,.:+-]/i).filter((word) => word !== '');
+  return words.length > 0 && words.every((word) => /^[A-Za-z][A-Za-z0-9_]*$/.test(word));
 }
 
 // An empty value keeps its name only when the name is a short plain word
