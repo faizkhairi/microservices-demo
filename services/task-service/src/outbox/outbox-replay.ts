@@ -387,8 +387,12 @@ export async function replayDeadLettered(
       // row of the same task is outside it and would be left behind: this row
       // would be sent, and the earlier one could then only be replayed out of
       // order. The row itself needs no exclusion: seq < its own seq never
-      // matches it. With --all the run holds every dead row, so there is
-      // nothing to look up.
+      // matches it. With --all the run holds every row that was dead-lettered
+      // when the snapshot was read, so there is nothing to look up for those. A
+      // row dead-lettered after the snapshot, while the run is going, is not in
+      // the run: it is left for the next run. It is not re-checked per row,
+      // because that would cost a query per Kafka row and still leave a window
+      // between the check and the update.
       if ('id' in target) {
         const earlier = await prisma.outboxEvent.findFirst({
           where: {
