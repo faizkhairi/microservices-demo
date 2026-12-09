@@ -1653,7 +1653,14 @@ describe('redactSpan URL attributes', () => {
   it.each(['http.route', 'url.template'])('does not read a route parameter as a scheme in %s', (key) => {
     expect(redactAttribute(key, '/:proto://:host/x?/y')).toBe('/:proto://:host/x?/y');
     expect(redactAttribute(key, '/r/:scheme://h/x?a=1')).toBe('/r/:scheme://h/x?a=1');
-    expect(redactAttribute(key, '/r/x:https://h/x?a=1')).toBe('/r/x:https://h/x?a=1');
+  });
+
+  // Only a `:` that starts a segment makes a parameter name; `x:https://` is a
+  // label and a real URL.
+  it.each(['http.route', 'url.template'])('still redacts a URL after a label in %s', (key) => {
+    expect(redactAttribute(key, '/r/x:https://h/p?next=abc')).toBe('/r/x:https://h/p?next=REDACTED');
+    expect(redactAttribute(key, '/go?u=a:https://h/p?next=abc')).toBe('/go?u=a:https://h/p?next=REDACTED');
+    expect(redactAttribute(key, ':proto://:host/x?/y')).toBe(':proto://:host/x?/y');
   });
 
   it('control: still runs the credential rules on a route template', () => {

@@ -361,9 +361,10 @@ const QUERY_CHAR = /[^\s"'<>\\]/;
 const MAX_PATH_LENGTH = 512;
 const TRAILING_PUNCTUATION = '.,;:!)]}';
 
-// In a route template a `:` before a scheme word makes it a parameter name
-// (`/:proto://:host`), not a scheme, so no scheme may follow a `:` there.
-const TEMPLATE_ABSOLUTE_URL = /(?<![A-Za-z0-9+.:-])[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s"'<>\\]+/g;
+// In a route template a `:` that starts a segment makes a parameter name
+// (`/:proto://:host`), not a scheme, so no scheme may follow `/:` or start the
+// text after a `:`. A `:` after a label (`x:https://h/p`) leaves a real scheme.
+const TEMPLATE_ABSOLUTE_URL = /(?<![A-Za-z0-9+.-])(?<!\/:)(?<!^:)[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s"'<>\\]+/g;
 
 function redactUrlToken(token: string): string {
   let end = token.length;
