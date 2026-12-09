@@ -225,6 +225,13 @@ npm run test:e2e
 
 ### Observability
 - ✅ **Prometheus metrics** — `/metrics` endpoint on API Gateway (request rate, latency histograms)
+  - `/metrics` is open by default so the bundled Prometheus can scrape it. Set `METRICS_TOKEN` to require
+    `Authorization: Bearer <token>` (401 otherwise), and give Prometheus the same value:
+    ```yaml
+    # prometheus/prometheus.yml, under the api-gateway job
+    authorization:
+      credentials_file: /etc/prometheus/metrics_token
+    ```
 - ✅ **Grafana dashboards** — Auto-provisioned datasource + dashboard on container start
 - ✅ **Structured logging** — Correlation-friendly service-scoped loggers
 

@@ -184,6 +184,7 @@ services:
       NOTIFICATION_SERVICE_URL: http://notification-service:4004
       SEARCH_SERVICE_URL: http://search-service:4005
       CORS_ORIGIN: http://localhost:3000
+      METRICS_TOKEN: ${METRICS_TOKEN:-}
     ports:
       - "4000:4000"
     depends_on:
