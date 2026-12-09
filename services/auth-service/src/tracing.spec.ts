@@ -30,9 +30,55 @@ const { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor } = traci
 // that rescans from every position.
 const TIMING_BUDGET_MS = 250;
 
+// The absolute budget alone passes a quadratic scan whose constant is small (a
+// few tens of milliseconds at 32 KB), so the specs also compare the time of an
+// input with the time of the same input cut to a quarter of its length. Linear
+// work takes about four times as long; quadratic work takes about sixteen times.
+// Best of several runs, and a few milliseconds of slack, keep a garbage
+// collection pause from failing a linear scan.
+const GROWTH_LIMIT = 8;
+const GROWTH_SLACK_MS = 3;
+const TIMING_RUNS = 5;
+
+const timeOnce = (run: (text: string) => unknown, text: string) => {
+  const start = process.hrtime.bigint();
+  run(text);
+  return Number(process.hrtime.bigint() - start) / 1e6;
+};
+const bestOf = (run: (text: string) => unknown, text: string) =>
+  Math.min(...Array.from({ length: TIMING_RUNS }, () => timeOnce(run, text)));
+
+const expectLinear = (run: (text: string) => unknown, text: string) => {
+  const quarter = text.slice(0, Math.floor(text.length / 4));
+  run(quarter);
+  const small = bestOf(run, quarter);
+  const large = bestOf(run, text);
+  expect(large).toBeLessThan(TIMING_BUDGET_MS);
+  expect(large).toBeLessThan(GROWTH_LIMIT * small + GROWTH_SLACK_MS);
+};
+
 // The pattern layer: the older describes below test its rules on URL-shaped
 // input, which redactText would first redact structurally.
 const redactText = redactPatterns;
+
+describe('the timing check', () => {
+  const text = 'a b '.repeat(MAX_TEXT_LENGTH / 4);
+
+  it('passes work that grows with the length of the text', () => {
+    expect(() => expectLinear((input) => input.split(' ').length, text)).not.toThrow();
+  });
+
+  // About 70 ms at 32 KB: well inside TIMING_BUDGET_MS, so only the growth
+  // comparison can tell it from linear work.
+  it('fails a quadratic scan with a small constant', () => {
+    const quadratic = (input: string) => {
+      let sum = 0;
+      for (let i = 0; i < input.length; i++) for (let j = 0; j < i; j += 8) sum += j & 1;
+      return sum;
+    };
+    expect(() => expectLinear(quadratic, text)).toThrow();
+  });
+});
 
 describe('startTracing', () => {
   it('is a no-op when OTEL_EXPORTER_OTLP_ENDPOINT is unset', () => {
@@ -513,8 +559,11 @@ describe('redactText over-redaction', () => {
 });
 
 describe('redactText input cap', () => {
-  it('pins the cap at 32 KB', () => {
-    expect(MAX_TEXT_LENGTH).toBe(32 * 1024);
+  it('keeps 32 KB of text whole and marks text one character longer', () => {
+    const exact = 'a '.repeat(16 * 1024);
+    expect(exact).toHaveLength(32 * 1024);
+    expect(redactFull(exact)).toBe(exact);
+    expect(redactFull(`${exact}a`)).toBe(`${exact}${TRUNCATION_MARKER}`);
   });
 
   it('keeps text up to the cap as it is', () => {
@@ -717,13 +766,7 @@ describe('redactText with known secret shapes', () => {
     ['PEM headers with ends missing', '-----BEGIN PRIVATE KEY-----\n'.repeat(600)],
     ['dashes', '-'.repeat(16 * 1024)],
   ])('finishes in linear time on %s', (_name, text) => {
-    let best = Infinity;
-    for (let i = 0; i < 3; i++) {
-      const start = process.hrtime.bigint();
-      redactFull(text);
-      best = Math.min(best, Number(process.hrtime.bigint() - start) / 1e6);
-    }
-    expect(best).toBeLessThan(TIMING_BUDGET_MS);
+    expectLinear(redactFull, text);
   });
 });
 
@@ -837,13 +880,7 @@ describe('redactText with URLs inside free text', () => {
     ['one very long query', 'http://h/x?' + 'a=1&'.repeat(4000)],
     ['paths with a question mark repeated', '/a?'.repeat(5500)],
   ])('finishes in linear time on %s', (_name, text) => {
-    let best = Infinity;
-    for (let i = 0; i < 3; i++) {
-      const start = process.hrtime.bigint();
-      redactFull(text);
-      best = Math.min(best, Number(process.hrtime.bigint() - start) / 1e6);
-    }
-    expect(best).toBeLessThan(TIMING_BUDGET_MS);
+    expectLinear(redactFull, text);
   });
 });
 
@@ -1188,7 +1225,6 @@ describe('redactText on adversarial input', () => {
   // About 16 KB each. A pattern that rescans from every start position takes
   // 200 ms or more on these; a linear one takes about a millisecond.
   const SIZE = MAX_TEXT_LENGTH;
-  const BUDGET_MS = TIMING_BUDGET_MS;
 
   const inputs: Record<string, string> = {
     'JWT header repeated': '/' + 'eyJ'.repeat(Math.ceil(SIZE / 3)),
@@ -1230,20 +1266,9 @@ describe('redactText on adversarial input', () => {
     'prefixed Authorization repeated': '&x-authorizatio'.repeat(Math.ceil(SIZE / 15)),
   };
 
-  // Best of three, so one garbage collection pause cannot fail the test.
-  const bestOfThree = (text: string) => {
-    let best = Infinity;
-    for (let i = 0; i < 3; i++) {
-      const start = process.hrtime.bigint();
-      redactFull(text);
-      best = Math.min(best, Number(process.hrtime.bigint() - start) / 1e6);
-    }
-    return best;
-  };
-
   it.each(Object.keys(inputs))('finishes in linear time on %s', (name) => {
     expect(inputs[name].length).toBeGreaterThanOrEqual(SIZE);
-    expect(bestOfThree(inputs[name])).toBeLessThan(BUDGET_MS);
+    expectLinear(redactFull, inputs[name]);
   });
 });
 
@@ -2068,14 +2093,13 @@ describe('redactSpan database statements', () => {
     ['dollar tags', '$a$'.repeat(6000)],
     ['digits and dots', '1.'.repeat(8 * 1024)],
     ['double quotes', '"'.repeat(16 * 1024)],
+    ['unicode dollar tags', '$é$'.repeat(6000)],
+    ['named dollar tags', '$q1$x'.repeat(6000)],
+    ['line comments', `${DD} a 'b\n`.repeat(3000)],
+    ['block comment openers', '/*'.repeat(8 * 1024)],
+    ['hyphens', '-'.repeat(16 * 1024)],
   ])('finishes in linear time on %s', (_name, text) => {
-    let best = Infinity;
-    for (let i = 0; i < 3; i++) {
-      const start = process.hrtime.bigint();
-      sql(text);
-      best = Math.min(best, Number(process.hrtime.bigint() - start) / 1e6);
-    }
-    expect(best).toBeLessThan(TIMING_BUDGET_MS);
+    expectLinear(sql, text);
   });
 });
 
@@ -2179,7 +2203,9 @@ describe('RedactingSpanExporter with the real SDK', () => {
     const linked = tracer.startSpan('linked');
     const span = tracer.startSpan(`GET /x?token=${SECRET}`, {
       attributes: {
-        'url.full': `https://u:${SECRET}@h/x?token=${SECRET}&page=2`,
+        // `email` and `x` are in no list of credential names: only the URL rule
+        // (every query value) can redact them.
+        'url.full': `https://u:${SECRET}@h/x?email=a@b.c&x=${SECRET}&page=2`,
         'db.statement': `SET reset_token = '${SECRET}' WHERE id = 1`,
         'http.request.header.authorization': `Bearer ${SECRET}`,
         'http.request.header.content-type': 'application/json',
@@ -2202,12 +2228,15 @@ describe('RedactingSpanExporter with the real SDK', () => {
     const spans = await run();
 
     expect(spans).toHaveLength(2);
-    for (const span of spans) expect(dump(span as never)).not.toContain(SECRET);
+    for (const span of spans) {
+      expect(dump(span as never)).not.toContain(SECRET);
+      expect(dump(span as never)).not.toContain('a@b.c');
+    }
 
     const main = spans.find((span) => span.name.startsWith('GET'))!;
     expect(main.name).toBe('GET /x?token=REDACTED');
     expect(main.attributes).toMatchObject({
-      'url.full': 'https://REDACTED:REDACTED@h/x?token=REDACTED&page=2',
+      'url.full': 'https://REDACTED:REDACTED@h/x?email=REDACTED&x=REDACTED&page=2',
       'db.statement': 'SET reset_token = ? WHERE id = ?',
       'http.request.header.authorization': 'REDACTED',
       'http.request.header.content-type': 'application/json',
