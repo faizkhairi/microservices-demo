@@ -5,22 +5,26 @@ const { loadOutboxConfig } = outboxConfig;
 
 describe('validateOutboxConfig with non-finite numbers', () => {
   const base = loadOutboxConfig({});
+  // [field, variable name, smallest allowed value]
   const settings = [
-    ['batchSize', 'OUTBOX_BATCH_SIZE'],
-    ['intervalMs', 'OUTBOX_POLL_INTERVAL_MS'],
-    ['maxAttempts', 'OUTBOX_MAX_ATTEMPTS'],
-    ['backoffBaseMs', 'OUTBOX_BACKOFF_BASE_MS'],
-    ['backoffCapMs', 'OUTBOX_BACKOFF_CAP_MS'],
-    ['publishTimeoutMs', 'OUTBOX_PUBLISH_TIMEOUT_MS'],
-    ['retentionHours', 'OUTBOX_RETENTION_HOURS'],
+    ['batchSize', 'OUTBOX_BATCH_SIZE', 1],
+    ['intervalMs', 'OUTBOX_POLL_INTERVAL_MS', 100],
+    ['maxAttempts', 'OUTBOX_MAX_ATTEMPTS', 1],
+    ['backoffBaseMs', 'OUTBOX_BACKOFF_BASE_MS', 1],
+    ['backoffCapMs', 'OUTBOX_BACKOFF_CAP_MS', 1],
+    ['publishTimeoutMs', 'OUTBOX_PUBLISH_TIMEOUT_MS', 1],
+    ['retentionHours', 'OUTBOX_RETENTION_HOURS', 1],
   ] as const;
-  const cases = settings.flatMap(([field, env]) =>
-    [Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.NaN].map((value) => [field, env, value] as const),
+  const cases = settings.flatMap(([field, env, min]) =>
+    [Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.NaN].map((value) => [field, env, min, value] as const),
   );
 
-  it.each(cases)('rejects %s (%s) = %p and names the variable', (field, env, value) => {
+  // Some of these also trip another rule (a cap below the base, a timer bound).
+  // The exact message pins the per-setting rule itself, so the case would turn
+  // red if that rule were removed and only the other one remained.
+  it.each(cases)('rejects %s (%s, minimum %i) = %p with the per-setting message', (field, env, min, value) => {
     expect(() => outboxConfig.validateOutboxConfig({ ...base, [field]: value })).toThrow(
-      new RegExp(`Invalid outbox configuration: .*${env}`),
+      `${env} must be an integer >= ${min} (got ${value})`,
     );
   });
 });
