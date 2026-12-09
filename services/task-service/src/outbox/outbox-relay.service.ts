@@ -28,8 +28,10 @@ const MAX_PURGE_BATCHES = 100;
  * Publishes committed outbox rows and marks them sent.
  *
  * Delivery is at-least-once: if the process dies after a publish but before
- * the row is marked sent, the row is published again. Consumers therefore
- * dedupe on the event id (the outbox row id), which every event carries.
+ * the row is marked sent, the row is published again. Every event carries the
+ * event id (the outbox row id) so consumers can drop redeliveries:
+ * notification-service does; search-service writes are idempotent per task but
+ * not order-safe (see dispatchWithTimeout).
  *
  * Each row is handled in its own short transaction: claim one row with
  * `FOR UPDATE SKIP LOCKED`, publish it with a timeout, mark it sent or failed,
@@ -224,8 +226,24 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
 
   /**
    * Runs the dispatch under the trace stored on the row and gives up after
-   * `publishTimeoutMs`. A timed-out publish may still complete later; that is
-   * safe because delivery is at-least-once and consumers dedupe by event id.
+   * `publishTimeoutMs`. Giving up does not cancel the send: kafkajs keeps it,
+   * and its own retries, running, so an abandoned publish may still reach the
+   * broker later.
+   *
+   * What limits the damage: the row is retried after a backoff with the same
+   * event id, and later rows of the same task wait behind it (see the claim
+   * query) until it is acknowledged. A second copy of an event is dropped by
+   * notification-service (unique sourceEventId) and, for BullMQ, by the jobId.
+   *
+   * What does not: nothing in the producer orders an abandoned send against
+   * later ones. It runs on kafkajs 2.x defaults (idempotent off, unlimited
+   * in-flight requests, 5 retries), and the key only puts one task on one
+   * partition, where order is the broker's arrival order. So a late copy of an
+   * event can land after a later event of the same task. The remaining risk is
+   * a consumer that does not dedupe by event id: search-service would re-index
+   * a task after a task.deleted that overtook the late task.created. Closing it
+   * needs an idempotent producer with a fenced retry, or event-id dedupe in
+   * search-service, neither done here.
    */
   private async dispatchWithTimeout(row: OutboxRow): Promise<void> {
     // The relay runs from a timer with no active span, so restore the trace
