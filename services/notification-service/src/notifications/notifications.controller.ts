@@ -22,9 +22,11 @@ export class NotificationsController {
 
   /**
    * POST /notifications/send
-   * Create notification (internal service-to-service call)
+   * Create notification. Requires a valid JWT, like the other routes in this
+   * controller; no service calls it today (task events arrive over Kafka).
    */
   @Post('send')
+  @UseGuards(AuthGuard('jwt'))
   @HttpCode(HttpStatus.CREATED)
   async create(@Body() createNotificationDto: CreateNotificationDto) {
     return this.notificationsService.create(createNotificationDto);
