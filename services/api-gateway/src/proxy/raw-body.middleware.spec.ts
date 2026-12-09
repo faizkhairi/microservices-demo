@@ -174,6 +174,26 @@ describe('rawBody middleware', () => {
       expect(nextCalls[0].body?.toString()).toBe('abababab');
     }, 4000);
 
+    it('answers 408 at the absolute deadline for a client that trickles bytes inside the idle window', async () => {
+      // A byte every 100 ms never idles for 400 ms, so only the total
+      // deadline of 700 ms can stop it.
+      options = { idleTimeoutMs: 400, deadlineMs: 700 };
+      const started = Date.now();
+      let timer: NodeJS.Timeout | undefined;
+      const res = (await send({ 'content-length': 100000 }, (req) => {
+        timer = setInterval(() => req.write('x'), 100);
+        req.on('error', () => clearInterval(timer));
+        req.on('close', () => clearInterval(timer));
+      })) as { status: number; headers: http.IncomingHttpHeaders };
+      clearInterval(timer);
+
+      expect(res.status).toBe(408);
+      expect(res.headers.connection).toBe('close');
+      expect(Date.now() - started).toBeGreaterThanOrEqual(600);
+      expect(nextCalls).toHaveLength(0);
+      expect(uncaught).toEqual([]);
+    }, 4000);
+
     it('closes the socket of an oversized upload that stalls while being drained', async () => {
       options = { limit: 1000, idleTimeoutMs: 150 };
       const result = await send({ 'content-length': 5000, connection: 'keep-alive' }, (req) =>

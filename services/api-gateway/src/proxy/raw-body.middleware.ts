@@ -6,11 +6,16 @@ export const MAX_BODY_BYTES = 1024 * 1024;
 /** How long a body upload may go without a byte before it is abandoned. */
 export const BODY_IDLE_TIMEOUT_MS = 10_000;
 
+/** How long a whole body upload may take, however steadily the bytes arrive. */
+export const BODY_DEADLINE_MS = 30_000;
+
 export interface RawBodyOptions {
   /** Largest body in bytes. */
   limit?: number;
   /** Longest wait for the next byte of the body, in milliseconds. */
   idleTimeoutMs?: number;
+  /** Longest time for the whole body to arrive, in milliseconds. */
+  deadlineMs?: number;
 }
 
 /**
@@ -30,7 +35,11 @@ export interface RawBodyOptions {
  *
  * A body that goes `idleTimeoutMs` without a byte (a content-length larger
  * than what is sent, or a client that stalls) is answered with 408 and the
- * connection is closed, so a slow or lying client cannot hold a socket open.
+ * connection is closed. The idle timer restarts on every byte, so a client
+ * that trickles one byte per period would never trip it; `deadlineMs` bounds
+ * the whole upload and answers 408 the same way. Together they limit how long
+ * a slow or lying client can hold the socket during the body, to at most
+ * `deadlineMs`.
  *
  * The exchange settles exactly once: either `next` is called (body complete),
  * or an error response is sent, or the client is gone. After that no listener
@@ -40,6 +49,7 @@ export interface RawBodyOptions {
 export function rawBody({
   limit = MAX_BODY_BYTES,
   idleTimeoutMs = BODY_IDLE_TIMEOUT_MS,
+  deadlineMs = BODY_DEADLINE_MS,
 }: RawBodyOptions = {}) {
   return (req: Request, res: Response, next: NextFunction): void => {
     const announced = Number(req.headers['content-length']);
@@ -67,12 +77,14 @@ export function rawBody({
     };
 
     let idle: NodeJS.Timeout | undefined;
+    let deadline: NodeJS.Timeout | undefined;
     const armIdleTimer = () => {
       clearTimeout(idle);
-      idle = setTimeout(onIdle, idleTimeoutMs);
+      idle = setTimeout(onTimeout, idleTimeoutMs);
       idle.unref(); // a pending timer alone must not keep the process alive
     };
-    const onIdle = () => {
+    /** Ends an upload that stalled or ran past its deadline. */
+    const onTimeout = () => {
       if (settled) return;
       if (rejected) {
         abandon(); // an oversized upload that stalled while being drained
@@ -85,6 +97,7 @@ export function rawBody({
     const settle = () => {
       settled = true;
       clearTimeout(idle);
+      clearTimeout(deadline);
       req.off('data', onData);
       req.off('end', onEnd);
       req.off('close', onClose);
@@ -141,6 +154,8 @@ export function rawBody({
       respond(413, 'Payload Too Large', 'Request body too large', false);
     }
 
+    deadline = setTimeout(onTimeout, deadlineMs);
+    deadline.unref();
     armIdleTimer();
     req.on('data', onData);
     req.on('end', onEnd);
