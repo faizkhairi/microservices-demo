@@ -271,6 +271,14 @@ npm run test:e2e
   real PostgreSQL, because there is no Docker in this environment. Its unit tests use a mocked `$transaction`,
   `$queryRaw` and `$executeRaw`, and check the statement text by substring and the call order. They prove the
   shape (lock first, then update, in one READ COMMITTED transaction), not the locking behaviour itself.
+  Run the replay with the relay's environment: the retention refusal reads `OUTBOX_RETENTION_HOURS` and the
+  transaction timeout is derived from `OUTBOX_PUBLISH_TIMEOUT_MS` (the relay's lock hold plus a margin, so a
+  raised publish timeout is covered). Only those two variables are read; another bad `OUTBOX_*` value does not
+  stop it. `--skip-retention` turns off the retention refusal alone and keeps the ordering check, for a shell
+  that cannot carry the relay's retention value when you know the later events were not purged; `--force`
+  skips both checks. A row that fails (a timeout, a lost connection) does not end an `--all` run: the other
+  rows are still replayed, the BULLMQ and `--force` update still runs, and the output lists the rows
+  re-queued and the rows that failed. The exit code is 1 when any row was refused or failed.
   Residual: a later row inserted after the lock read, and claimed by the relay before the `UPDATE` runs, is
   invisible to both statements, so the dead row can still be re-queued and delivered after it. The window is
   the gap between the two statements; closing it would need a lock that also blocks the relay's claim for
