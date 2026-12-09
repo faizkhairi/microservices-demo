@@ -309,9 +309,9 @@ npm run test:e2e
 - **Failed index and delete writes.** search-service has no skip or dead-letter handling, so a handler that
   throws makes kafkajs retry the same offset, and a message that can never succeed would stall its partition.
   A failed write is therefore classified. It is rethrown (retried) when a retry can help: 429, 5xx, 408,
-  401 and 403; a missing index (404 `index_not_found_exception`) or closed index (400
-  `index_closed_exception`) on an index write, which are cluster-state faults that clear once the index is
-  created or opened; and an error with no status that is a real transport failure, matched by name
+  401 and 403; a missing index (404 `index_not_found_exception`) on an index write, and a closed index (400
+  `index_closed_exception`) on an index write or a delete, which are cluster-state faults that clear once the
+  index is created or opened (a delete that gets a 404, including a missing index, is a success); and an error with no status that is a real transport failure, matched by name
   (`ConnectionError`, `TimeoutError`, `NoLivingConnectionsError`). Any other 4xx (400 mapping error, 413, a
   409 that is not a version conflict, a 404 of another type) and any other error with no status (a
   `TypeError`, or a client `SerializationError` or `ConfigurationError`, which are raised on our side and
