@@ -1,16 +1,38 @@
 import { EventEmitter } from 'events';
 import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { SpanStatusCode } from '@opentelemetry/api';
+import { resourceFromAttributes } from '@opentelemetry/resources';
+import {
+  BasicTracerProvider,
+  InMemorySpanExporter,
+  SimpleSpanProcessor,
+} from '@opentelemetry/sdk-trace-base';
 import { Test } from '@nestjs/testing';
 import {
   APP_CLOSE_TIMEOUT_MS,
+  MAX_TEXT_LENGTH,
   REDACTED_QUERY_PARAMS,
   RedactingSpanExporter,
   SHUTDOWN_TIMEOUT_MS,
+  TRUNCATION_MARKER,
   createInstrumentations,
+  redactPatterns,
   redactSpan,
-  redactText,
+  redactText as redactFull,
   registerShutdown,
 } from './tracing';
+
+// Timing budget for the linear-time specs. The input to redactText is capped at
+// MAX_TEXT_LENGTH (32 KB), and the adversarial inputs are that size. A linear
+// scrub of one takes a few milliseconds; the quadratic patterns this guards
+// against took 200 ms at half that size and seconds at 32 KB. 250 ms leaves a
+// slow CI machine about fifty times the normal time, and still fails a pattern
+// that rescans from every position.
+const TIMING_BUDGET_MS = 250;
+
+// The pattern layer: the older describes below test its rules on URL-shaped
+// input, which redactText would first redact structurally.
+const redactText = redactPatterns;
 
 describe('http instrumentation query redaction', () => {
   const httpInstrumentation = () => {
@@ -29,17 +51,65 @@ describe('http instrumentation query redaction', () => {
     expect(config.redactedQueryParams).toContain('token');
     expect(config.redactedQueryParamsServer).toContain('token');
   });
+
+  // The whole list is pinned: a name added or dropped by accident fails here, and
+  // the instrumentation must be given exactly this list for both directions.
+  const EXPECTED_QUERY_PARAMS = [
+    'token',
+    'sig',
+    'Signature',
+    'AWSAccessKeyId',
+    'X-Goog-Signature',
+    'X-Amz-Signature',
+    'X-Amz-Credential',
+    'X-Amz-Security-Token',
+    'password',
+    'passwd',
+    'pwd',
+    'secret',
+    'access_token',
+    'refresh_token',
+    'id_token',
+    'api_key',
+    'apikey',
+    'key',
+    'code',
+    'client_secret',
+    'authorization',
+    'auth',
+    'api-key',
+    'x-api-key',
+    'access-token',
+    'refresh-token',
+    'id-token',
+    'client-secret',
+    'private_key',
+    'private-key',
+    'jwt',
+    'session',
+    'sid',
+  ];
+
+  it('pins the full list of redacted query parameters', () => {
+    expect(REDACTED_QUERY_PARAMS).toEqual(EXPECTED_QUERY_PARAMS);
+  });
+
+  it('gives the instrumentation exactly that list, for client and server spans', () => {
+    const config = httpInstrumentation();
+    expect(config.redactedQueryParams).toEqual(EXPECTED_QUERY_PARAMS);
+    expect(config.redactedQueryParamsServer).toEqual(EXPECTED_QUERY_PARAMS);
+  });
 });
 
 describe('redactText', () => {
-  it.each(REDACTED_QUERY_PARAMS)('redacts the value of %s', (name) => {
-    expect(redactText(`/path?keep=1&${name}=abc123&other=2`)).toBe(
-      `/path?keep=1&${name}=REDACTED&other=2`,
+  it.each(REDACTED_QUERY_PARAMS.filter((name) => name !== 'code'))('redacts the value of %s', (name) => {
+    expect(redactText(`/path?page=1&${name}=abc123&limit=2`)).toBe(
+      `/path?page=1&${name}=REDACTED&limit=2`,
     );
   });
 
   it('redacts a parameter at the start of a bare query string', () => {
-    expect(redactText('token=abc&keep=1')).toBe('token=REDACTED&keep=1');
+    expect(redactText('token=abc&page=1')).toBe('token=REDACTED&page=1');
     expect(redactText('?token=abc')).toBe('?token=REDACTED');
   });
 
@@ -54,7 +124,7 @@ describe('redactText', () => {
   });
 
   it('leaves other parameters and look-alike names alone', () => {
-    const text = '/x?keep=1&tokens=2&design=3&tokenizer=4';
+    const text = '/x?page=1&tokens=2&design=3&tokenizer=4';
     expect(redactText(text)).toBe(text);
   });
 
@@ -81,8 +151,8 @@ describe('redactText', () => {
     ];
 
     it.each(NAMES)('redacts the value of %s in name=value form', (name) => {
-      expect(redactText(`/x?keep=1&${name}=abc123&other=2`)).toBe(
-        `/x?keep=1&${name}=REDACTED&other=2`,
+      expect(redactText(`/x?page=1&${name}=abc123&limit=2`)).toBe(
+        `/x?page=1&${name}=REDACTED&limit=2`,
       );
       expect(redactText(`${name}=abc123 done`)).toBe(`${name}=REDACTED done`);
     });
@@ -146,14 +216,14 @@ describe('redactText', () => {
     });
 
     it('redacts an unquoted value up to & or # in the name=value form', () => {
-      expect(redactText('/x?authorization=Negotiate abc123 def&keep=1')).toBe(
-        '/x?authorization=REDACTED&keep=1',
+      expect(redactText('/x?authorization=Negotiate abc123 def&page=1')).toBe(
+        '/x?authorization=REDACTED&page=1',
       );
       expect(redactText('/x?authorization=Bearer abc123#frag')).toBe(
         '/x?authorization=REDACTED#frag',
       );
-      expect(redactText('/x?Authorization=token ghp_abc123&keep=1')).toBe(
-        '/x?Authorization=REDACTED&keep=1',
+      expect(redactText('/x?Authorization=token ghp_abc123&page=1')).toBe(
+        '/x?Authorization=REDACTED&page=1',
       );
     });
 
@@ -184,7 +254,6 @@ describe('redactText', () => {
       'api_key',
       'apikey',
       'key',
-      'code',
       'client_secret',
       'authorization',
       'auth',
@@ -199,13 +268,22 @@ describe('redactText', () => {
       'sid',
     ];
 
+    it('keeps code for the http instrumentation, but not in free text', () => {
+      // An OAuth `?code=` is redacted by the URL rule and by the instrumentation.
+      // In free text `code=P2002` is a Prisma error code, not a secret.
+      expect(REDACTED_QUERY_PARAMS).toContain('code');
+      const text = 'failed with code=P2002 and code: P2002 and {"code":"P2002"}';
+      expect(redactText(text)).toBe(text);
+      expect(redactFull('/cb?code=abc123&state=1')).toBe('/cb?code=REDACTED&state=REDACTED');
+    });
+
     it('lists every credential name for the http instrumentation too', () => {
       expect(REDACTED_QUERY_PARAMS).toEqual(expect.arrayContaining(CREDENTIAL_NAMES));
     });
 
     it.each(CREDENTIAL_NAMES)('redacts the value of %s', (name) => {
-      expect(redactText(`/x?keep=1&${name}=abc123&other=2`)).toBe(
-        `/x?keep=1&${name}=REDACTED&other=2`,
+      expect(redactText(`/x?page=1&${name}=abc123&limit=2`)).toBe(
+        `/x?page=1&${name}=REDACTED&limit=2`,
       );
       expect(redactText(`/x?${name.toUpperCase()}=abc123`)).toBe(
         `/x?${name.toUpperCase()}=REDACTED`,
@@ -258,7 +336,7 @@ describe('redactText', () => {
     });
 
     it('redacts a JWT under any name or none', () => {
-      expect(redactText(`/x?jwt=${JWT}&keep=1`)).toBe('/x?jwt=REDACTED&keep=1');
+      expect(redactText(`/x?jwt=${JWT}&page=1`)).toBe('/x?jwt=REDACTED&page=1');
       expect(redactText(`session ${JWT} expired`)).toBe('session REDACTED expired');
       expect(redactText(`Bearer ${JWT}`)).toBe('Bearer REDACTED');
     });
@@ -266,7 +344,7 @@ describe('redactText', () => {
     it.each([
       ['key sk_JWT here', 'key REDACTED here'],
       ['key v1-JWT here', 'key REDACTED here'],
-      ['/x?a=sk_JWT&keep=1', '/x?a=REDACTED&keep=1'],
+      ['/x?a=sk_JWT&page=1', '/x?a=REDACTED&page=1'],
       ['x_y-z_JWT', 'REDACTED'],
       ['path.JWT', 'path.REDACTED'],
     ])('redacts a JWT that follows a prefix in %s', (template, expected) => {
@@ -291,9 +369,9 @@ describe('redactText', () => {
     });
 
     it('redacts the whole value of authorization=Bearer <x>', () => {
-      const out = redactText('/x?authorization=Bearer abc123&keep=1');
+      const out = redactText('/x?authorization=Bearer abc123&page=1');
       expect(out).not.toContain('abc123');
-      expect(out).toBe('/x?authorization=REDACTED&keep=1');
+      expect(out).toBe('/x?authorization=REDACTED&page=1');
     });
 
     it('does not mistake ordinary dotted text for a JWT', () => {
@@ -303,9 +381,271 @@ describe('redactText', () => {
   });
 });
 
+describe('redactText over-redaction', () => {
+  it.each([
+    'Basic authentication failed',
+    'Basic Auth required',
+    'basic settings page',
+    'Basic info',
+    'Basic realm',
+  ])('keeps a word after Basic in %s', (text) => {
+    expect(redactFull(text)).toBe(text);
+  });
+
+  it.each([
+    ['Basic dXNlcjpwYXNz', 'Basic REDACTED'],
+    ['Authorization header was Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ== end', 'Authorization header was Basic REDACTED end'],
+    ['basic user1234 end', 'basic REDACTED end'],
+  ])('still redacts a credential-like token after Basic in %s', (text, expected) => {
+    expect(redactFull(text)).toBe(expected);
+  });
+
+  it('always redacts the word after Bearer', () => {
+    expect(redactFull('Bearer token missing')).toBe('Bearer REDACTED missing');
+  });
+
+  describe('a name hidden by percent-encoding, with no ? in the text', () => {
+    it.each([
+      ['retry %74oken=abc123 now', 'retry token=REDACTED now'],
+      ['a=1&%74oken=abc123', 'a=1&token=REDACTED'],
+      ['%2574oken=abc123 x', 'token=REDACTED x'],
+      ['msg %70assword%3Dhunter2 end', 'msg password=REDACTED end'],
+    ])('redacts only the matched part of %s', (text, expected) => {
+      const out = redactFull(text);
+      expect(out).toBe(expected);
+      expect(out).not.toMatch(/abc123|hunter2/);
+    });
+
+    // Pinned: the rest of the text is shown decoded, because the match is found
+    // in the decoded view and the original positions are not tracked.
+    it('pins that the rest of the text comes out decoded', () => {
+      expect(redactFull('x%20y %74oken=abc123')).toBe('x y token=REDACTED');
+    });
+
+    // Pinned: with a ? in the text, everything after the first ? is replaced.
+    it('pins the behaviour with a ? in the text', () => {
+      expect(redactPatterns('/x?%74oken=abc123&a=1')).toBe('/x?REDACTED');
+    });
+  });
+});
+
+describe('redactText input cap', () => {
+  it('pins the cap at 32 KB', () => {
+    expect(MAX_TEXT_LENGTH).toBe(32 * 1024);
+  });
+
+  it('keeps text up to the cap as it is', () => {
+    const text = 'a'.repeat(MAX_TEXT_LENGTH);
+    expect(redactFull(text)).toBe(text);
+  });
+
+  it('truncates longer text with a visible marker, and scrubs what it keeps', () => {
+    const out = redactFull(`token=abc123 ${'x'.repeat(MAX_TEXT_LENGTH * 3)}`);
+    expect(out.startsWith('token=REDACTED x')).toBe(true);
+    expect(out.endsWith(TRUNCATION_MARKER)).toBe(true);
+    // The cap comes first: `abc123` (6 characters) became REDACTED (8) after it.
+    expect(out.length).toBe(MAX_TEXT_LENGTH + TRUNCATION_MARKER.length + 2);
+    expect(out).not.toContain('abc123');
+  });
+
+  it('caps statements, URL attributes and the pattern layer too', () => {
+    const big = `'a'`.repeat(MAX_TEXT_LENGTH);
+    for (const [key, value] of [
+      ['db.statement', `SELECT ${big}`],
+      ['url.full', `https://h/x?${'a=1&'.repeat(MAX_TEXT_LENGTH)}`],
+      ['app.note', 'y'.repeat(MAX_TEXT_LENGTH * 2)],
+    ]) {
+      const span = { name: 'n', attributes: { [key]: value } as Record<string, unknown> };
+      redactSpan(span as never);
+      const out = String(span.attributes[key]);
+      expect(out.length).toBeLessThanOrEqual(MAX_TEXT_LENGTH + TRUNCATION_MARKER.length);
+      expect(out.endsWith(TRUNCATION_MARKER)).toBe(true);
+    }
+    expect(redactPatterns('z'.repeat(MAX_TEXT_LENGTH * 2)).length).toBe(
+      MAX_TEXT_LENGTH + TRUNCATION_MARKER.length,
+    );
+  });
+
+  it('finishes quickly on a statement and a text of a megabyte', () => {
+    const start = process.hrtime.bigint();
+    redactFull('a b '.repeat(256 * 1024));
+    const span = { name: 'n', attributes: { 'db.statement': "x = '1' ".repeat(128 * 1024) } };
+    redactSpan(span as never);
+    expect(Number(process.hrtime.bigint() - start) / 1e6).toBeLessThan(TIMING_BUDGET_MS * 2);
+  });
+});
+
+describe('redactText with known secret shapes', () => {
+  const GH = 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8';
+
+  it.each([
+    ['key AKIAIOSFODNN7EXAMPLE used', 'key REDACTED used'],
+    ['key ASIAIOSFODNN7EXAMPLE used', 'key REDACTED used'],
+    [`token ghp_${GH} used`, 'token REDACTED used'],
+    [`token gho_${GH} used`, 'token REDACTED used'],
+    [`token ghs_${GH} used`, 'token REDACTED used'],
+    [`token ghu_${GH} used`, 'token REDACTED used'],
+    [`token github_pat_11ABCDEFG0${GH}_xyz used`, 'token REDACTED used'],
+    ['pay sk_live_' + '4eC39HqLyjWDarjtT1zdp7dc ok', 'pay REDACTED ok'],
+    ['pay sk_test_' + '4eC39HqLyjWDarjtT1zdp7dc ok', 'pay REDACTED ok'],
+    ['pay rk_live_' + '4eC39HqLyjWDarjtT1zdp7dc ok', 'pay REDACTED ok'],
+    ['slack xoxb-1234567890-abcdefABCDEF end', 'slack REDACTED end'],
+    ['slack xoxa-1234567890-abcdefABCDEF end', 'slack REDACTED end'],
+    ['slack xoxp-1234567890-abcdefABCDEF end', 'slack REDACTED end'],
+    ['slack xoxr-1234567890-abcdefABCDEF end', 'slack REDACTED end'],
+    ['slack xoxs-1234567890-abcdefABCDEF end', 'slack REDACTED end'],
+    [`("AKIAIOSFODNN7EXAMPLE")`, '("REDACTED")'],
+  ])('redacts the shape in %s', (text, expected) => {
+    expect(redactFull(text)).toBe(expected);
+  });
+
+  it.each([
+    '-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBg\nabc\n-----END PRIVATE KEY-----',
+    '-----BEGIN RSA PRIVATE KEY-----\nMIIEvQIBADANBg\n-----END RSA PRIVATE KEY-----',
+    '-----BEGIN EC PRIVATE KEY-----\\nMIIEvQ\\n-----END EC PRIVATE KEY-----',
+    '-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXk\n-----END OPENSSH PRIVATE KEY-----',
+  ])('redacts the PEM block %#', (pem) => {
+    expect(redactFull(`failed to load ${pem} (bad)`)).toBe('failed to load REDACTED (bad)');
+  });
+
+  it('redacts a PEM block that is never closed through the end of the text', () => {
+    expect(redactFull('x -----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBg and more')).toBe('x REDACTED');
+  });
+
+  it('keeps a public key and a certificate', () => {
+    const text = '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----';
+    expect(redactFull(text)).toBe(text);
+  });
+
+  it.each([
+    'AKIAIOSFODNN7EXAMPL',
+    'AKIAIOSFODNN7EXAMPLEX',
+    'xAKIAIOSFODNN7EXAMPLE',
+    'ghp_short',
+    'sk_live_short',
+    'xoxb-short',
+    'xoxz-1234567890-abcdef',
+    'task_ghp_ok',
+  ])('keeps near misses: %s', (text) => {
+    expect(redactFull(text)).toBe(text);
+  });
+
+  it.each([
+    ['AKIA repeated', 'AKIA'.repeat(4096)],
+    ['ghp_ repeated', 'ghp_'.repeat(4096)],
+    ['xoxb- repeated', 'xoxb-'.repeat(3300)],
+    ['PEM headers repeated', '-----BEGIN PRIVATE KEY-----'.repeat(620)],
+    ['PEM headers with ends missing', '-----BEGIN PRIVATE KEY-----\n'.repeat(600)],
+    ['dashes', '-'.repeat(16 * 1024)],
+  ])('finishes in linear time on %s', (_name, text) => {
+    let best = Infinity;
+    for (let i = 0; i < 3; i++) {
+      const start = process.hrtime.bigint();
+      redactFull(text);
+      best = Math.min(best, Number(process.hrtime.bigint() - start) / 1e6);
+    }
+    expect(best).toBeLessThan(TIMING_BUDGET_MS);
+  });
+});
+
+describe('redactText with URLs inside free text', () => {
+  it.each([
+    [
+      'upstream GET https://api/y?sess=abc123 returned 502',
+      'upstream GET https://api/y?sess=REDACTED returned 502',
+    ],
+    ['failed /search?q=hello&page=2 (404)', 'failed /search?q=REDACTED&page=2 (404)'],
+    ['(https://h/x?a=1)', '(https://h/x?a=REDACTED)'],
+    ['GET http://h/x?9f86d0 failed.', 'GET http://h/x?REDACTED failed.'],
+    ['{"url":"https://h/x?a=1&b=2","n":1}', '{"url":"https://h/x?a=REDACTED&b=REDACTED","n":1}'],
+    ['\\"https://h/x?a=1\\"', '\\"https://h/x?a=REDACTED\\"'],
+    ['see https://h/cb#access_token=abc now', 'see https://h/cb#REDACTED now'],
+    ['at https://h/x;jsessionid=A1/y done', 'at https://h/x;jsessionid=REDACTED/y done'],
+    ['url=/x?k=v&z=1', 'url=/x?k=REDACTED&z=REDACTED'],
+    ['a http://h/x?a=1 and https://h/y?b=2 end', 'a http://h/x?a=REDACTED and https://h/y?b=REDACTED end'],
+    ['connect redis://:hunter2@cache:6379/0 refused', 'connect redis://REDACTED:REDACTED@cache:6379/0 refused'],
+  ])('redacts the URL in %s', (text, expected) => {
+    const out = redactFull(text);
+    expect(out).toBe(expected);
+    expect(redactFull(out)).toBe(out);
+  });
+
+  describe('userinfo', () => {
+    it.each([
+      [
+        'clone https://ghp_AbC123@github.com/org/repo.git failed',
+        'clone https://REDACTED@github.com/org/repo.git failed',
+      ],
+      ['at ssh://git@host/repo ok', 'at ssh://REDACTED@host/repo ok'],
+      ['https://user:p/a?s#ss@host/x', 'https://REDACTED:REDACTED@host/x'],
+      ['https://user:pa/ss@h/x?a=1', 'https://REDACTED:REDACTED@h/x?a=REDACTED'],
+      ['https://u:p%40ss@h/x', 'https://REDACTED:REDACTED@h/x'],
+      ['(https://tok@h/x)', '(https://REDACTED@h/x)'],
+    ])('redacts the userinfo in %s', (text, expected) => {
+      const out = redactFull(text);
+      expect(out).toBe(expected);
+      expect(redactFull(out)).toBe(out);
+    });
+
+    it('stops at whitespace, so an address after a URL is not taken', () => {
+      expect(redactFull('see https://h/x and mail me@example.com')).toBe(
+        'see https://h/x and mail me@example.com',
+      );
+      expect(redactFull('mail me@example.com')).toBe('mail me@example.com');
+    });
+
+    // Pinned: the userinfo ends at the LAST `@` before whitespace, because a
+    // password may hold `/`, `?` and `#`. An `@` later in the same URL therefore
+    // swallows what stands before it.
+    it('pins the over-redaction when an @ follows in the path or query', () => {
+      expect(redactFull('GET https://h/x?email=a@b.com failed')).toBe(
+        'GET https://REDACTED@b.com failed',
+      );
+      expect(redactFull('GET ftp://host/file@2x.png')).toBe('GET ftp://REDACTED@2x.png');
+    });
+  });
+
+  it('keeps the allowlisted paging values inside a URL in free text', () => {
+    expect(redactFull('GET /list?page=2&limit=10&q=abc failed')).toBe(
+      'GET /list?page=2&limit=10&q=REDACTED failed',
+    );
+  });
+
+  it.each([
+    'see /docs/intro for help',
+    'ratio 1/2? maybe',
+    'a/b?c is not a URL',
+    'GET https://h:8080/a/b failed',
+    'the path /a/b is fine',
+    'what? /x',
+    'host://only',
+  ])('leaves text that holds no URL query alone: %s', (text) => {
+    expect(redactFull(text)).toBe(text);
+  });
+
+  it.each([
+    ['slash and equals repeated', '/a='.repeat(6000)],
+    ['slash and comma repeated', '/a,'.repeat(6000)],
+    ['slash and space repeated', '/a '.repeat(6000)],
+    ['URLs repeated', 'http://a?x=1 '.repeat(1200)],
+    ['scheme separators repeated', '://'.repeat(5500)],
+    ['scheme characters then a lone slash', 'a.'.repeat(8000) + '//'],
+    ['one very long query', 'http://h/x?' + 'a=1&'.repeat(4000)],
+    ['paths with a question mark repeated', '/a?'.repeat(5500)],
+  ])('finishes in linear time on %s', (_name, text) => {
+    let best = Infinity;
+    for (let i = 0; i < 3; i++) {
+      const start = process.hrtime.bigint();
+      redactFull(text);
+      best = Math.min(best, Number(process.hrtime.bigint() - start) / 1e6);
+    }
+    expect(best).toBeLessThan(TIMING_BUDGET_MS);
+  });
+});
+
 describe('redactText with URL userinfo', () => {
   it.each([
-    ['https://user:pass@host/x?keep=1', 'https://REDACTED:REDACTED@host/x?keep=1'],
+    ['https://user:pass@host/x?page=1', 'https://REDACTED:REDACTED@host/x?page=1'],
     ['redis://default:s3cret@cache:6379', 'redis://REDACTED:REDACTED@cache:6379'],
     [
       'postgresql://app:pw@db:5432/app?sslmode=require',
@@ -349,13 +689,13 @@ describe('redactText with URL userinfo', () => {
 
 describe('redactText with percent-encoded input', () => {
   it('redacts the query of a percent-encoded key', () => {
-    const out = redactText('/x?%74oken=abc123&keep=1');
+    const out = redactText('/x?%74oken=abc123&page=1');
     expect(out).toBe('/x?REDACTED');
     expect(out).not.toContain('abc123');
   });
 
   it('redacts a sensitive parameter nested in an encoded next= URL', () => {
-    const out = redactText('/login?next=%2Fx%3Ftoken%3Dabc123&keep=1');
+    const out = redactText('/login?next=%2Fx%3Ftoken%3Dabc123&page=1');
     expect(out).toBe('/login?REDACTED');
     expect(out).not.toContain('abc123');
   });
@@ -371,27 +711,27 @@ describe('redactText with percent-encoded input', () => {
 
   describe('auth scheme words', () => {
     it('redacts an encoded Bearer credential in place', () => {
-      const out = redactText('/x?h=Bearer%20abc123&keep=1');
-      expect(out).toBe('/x?h=Bearer%20REDACTED&keep=1');
+      const out = redactText('/x?h=Bearer%20abc123&page=1');
+      expect(out).toBe('/x?h=Bearer%20REDACTED&page=1');
       expect(out).not.toContain('abc123');
     });
 
     it('redacts a Bearer credential joined with + or a twice-encoded space', () => {
-      expect(redactText('/x?h=Bearer+abc123&keep=1')).toBe('/x?h=Bearer+REDACTED&keep=1');
-      expect(redactText('/x?h=Bearer%2520abc123&keep=1')).toBe('/x?h=Bearer%2520REDACTED&keep=1');
+      expect(redactText('/x?h=Bearer+abc123&page=1')).toBe('/x?h=Bearer+REDACTED&page=1');
+      expect(redactText('/x?h=Bearer%2520abc123&page=1')).toBe('/x?h=Bearer%2520REDACTED&page=1');
     });
 
     it('redacts an encoded Basic credential that looks like base64', () => {
-      const out = redactText('/x?h=Basic%20dXNlcjpwYXNz&keep=1');
-      expect(out).toBe('/x?h=Basic%20REDACTED&keep=1');
+      const out = redactText('/x?h=Basic%20dXNlcjpwYXNz&page=1');
+      expect(out).toBe('/x?h=Basic%20REDACTED&page=1');
       expect(out).not.toContain('dXNlcjpwYXNz');
     });
 
     it.each([
-      ['/x?h=Bearer%20abc%2Fdef&keep=1', '/x?h=Bearer%20REDACTED&keep=1'],
-      ['/x?h=Bearer%20abc%2fdef%2Bghi%3D%3D&keep=1', '/x?h=Bearer%20REDACTED&keep=1'],
-      ['/x?h=Bearer%20abc%252Fdef&keep=1', '/x?h=Bearer%20REDACTED&keep=1'],
-      ['/x?h=Basic%20dXNl%2FcjpwYXNz&keep=1', '/x?h=Basic%20REDACTED&keep=1'],
+      ['/x?h=Bearer%20abc%2Fdef&page=1', '/x?h=Bearer%20REDACTED&page=1'],
+      ['/x?h=Bearer%20abc%2fdef%2Bghi%3D%3D&page=1', '/x?h=Bearer%20REDACTED&page=1'],
+      ['/x?h=Bearer%20abc%252Fdef&page=1', '/x?h=Bearer%20REDACTED&page=1'],
+      ['/x?h=Basic%20dXNl%2FcjpwYXNz&page=1', '/x?h=Basic%20REDACTED&page=1'],
     ])('redacts a credential that holds an encoded / + or = (%s)', (text, expected) => {
       const out = redactText(text);
       expect(out).toBe(expected);
@@ -399,7 +739,7 @@ describe('redactText with percent-encoded input', () => {
     });
 
     it.each([
-      ['/x?h=%20Bearer%20abc123&keep=1', '/x?h=%20Bearer%20REDACTED&keep=1'],
+      ['/x?h=%20Bearer%20abc123&page=1', '/x?h=%20Bearer%20REDACTED&page=1'],
       ['/x?h=%22Bearer%20abc123%22', '/x?h=%22Bearer%20REDACTED%22'],
       ['/x?h=%7BBearer%20abc123%7D', '/x?h=%7BBearer%20REDACTED%7D'],
       [
@@ -431,8 +771,8 @@ describe('redactText with percent-encoded input', () => {
     it.each(['dXNlcjpwYXNz', 'dXNlcjpw', 'dXNlcjpwYXNzd29yZA', 'QWxhZGRpbjpvcGVuIHNlc2FtZQ=='])(
       'redacts a base64 value after Basic (%s)',
       (token) => {
-        const out = redactText(`/x?h=Basic%20${token}&keep=1`);
-        expect(out).toBe('/x?h=Basic%20REDACTED&keep=1');
+        const out = redactText(`/x?h=Basic%20${token}&page=1`);
+        expect(out).toBe('/x?h=Basic%20REDACTED&page=1');
       },
     );
 
@@ -456,8 +796,10 @@ describe('redactText with percent-encoded input', () => {
     });
   });
 
-  it('redacts the whole text when there is no query string', () => {
-    expect(redactText('%74oken=abc123')).toBe('REDACTED');
+  // Deliberate change (round 9): with no `?` to cut at, only the match is
+  // redacted. The text then comes out decoded.
+  it('redacts only the matched part when there is no query string', () => {
+    expect(redactText('%74oken=abc123')).toBe('token=REDACTED');
   });
 
   it('redacts the whole text when the encoded match is before the query string', () => {
@@ -475,7 +817,7 @@ describe('redactText with percent-encoded input', () => {
   });
 
   it('leaves harmless encoded text alone', () => {
-    const text = '/x?q=hello%20world&path=%2Fa%2Fb&keep=1';
+    const text = '/x?q=hello%20world&path=%2Fa%2Fb&page=1';
     expect(redactText(text)).toBe(text);
   });
 
@@ -485,7 +827,7 @@ describe('redactText with percent-encoded input', () => {
 
   it('is idempotent', () => {
     for (const text of [
-      '/x?token=abc&keep=1',
+      '/x?token=abc&page=1',
       '/x?%74oken=abc',
       '/login?next=%2Fx%3Ftoken%3Dabc',
       'Bearer abc.def',
@@ -501,10 +843,10 @@ describe('redactText with quoted, JSON and colon forms', () => {
   it.each([
     ["password='hunter2'", "password='REDACTED'"],
     ['password="hunter2"', 'password="REDACTED"'],
-    ["/x?pwd='a b c'&keep=1", "/x?pwd='REDACTED'&keep=1"],
-    ['/x?secret="a&b"&keep=1', '/x?secret="REDACTED"&keep=1'],
+    ["/x?pwd='a b c'&page=1", "/x?pwd='REDACTED'&page=1"],
+    ['/x?secret="a&b"&page=1', '/x?secret="REDACTED"&page=1'],
     ['"token"="abc123"', '"token"="REDACTED"'],
-    ['/x?token=&keep=1', '/x?token=REDACTED&keep=1'],
+    ['/x?token=&page=1', '/x?token=REDACTED&page=1'],
   ])('redacts the quoted value in %s', (text, expected) => {
     expect(redactText(text)).toBe(expected);
   });
@@ -521,7 +863,7 @@ describe('redactText with quoted, JSON and colon forms', () => {
     ['{"password": 12345, "a": 1}', '{"password": REDACTED, "a": 1}'],
     ['{"token":null}', '{"token":REDACTED}'],
     ["{'access_token': 'abc'}", "{'access_token': 'REDACTED'}"],
-    ['{"api_key":"k","code":"c"}', '{"api_key":"REDACTED","code":"REDACTED"}'],
+    ['{"api_key":"k","code":"c"}', '{"api_key":"REDACTED","code":"c"}'],
   ])('redacts the JSON value in %s', (text, expected) => {
     expect(redactText(text)).toBe(expected);
   });
@@ -570,8 +912,6 @@ describe('redactText with quoted, JSON and colon forms', () => {
   });
 
   it.each([
-    ['{"code":"c"}', '{"code":"REDACTED"}'],
-    ['{"code": 500}', '{"code": REDACTED}'],
     ["{'key': 'k'}", "{'key': 'REDACTED'}"],
     ['{"session": "s", "sid": "1"}', '{"session": "REDACTED", "sid": "REDACTED"}'],
   ])('still redacts a quoted JSON key of any listed name in %s', (text, expected) => {
@@ -579,8 +919,8 @@ describe('redactText with quoted, JSON and colon forms', () => {
   });
 
   it('still redacts the equals form of a weak name', () => {
-    expect(redactText('/x?code=abc&key=k&session=s&sid=1&auth=a')).toBe(
-      '/x?code=REDACTED&key=REDACTED&session=REDACTED&sid=REDACTED&auth=REDACTED',
+    expect(redactText('/x?key=k&session=s&sid=1&auth=a')).toBe(
+      '/x?key=REDACTED&session=REDACTED&sid=REDACTED&auth=REDACTED',
     );
   });
 
@@ -600,7 +940,7 @@ describe('redactText with quoted, JSON and colon forms', () => {
     ['{"token": ["a b", "c"], "n": 1}', '{"token": [REDACTED], "n": 1}'],
     ['{"tokens":["x"],"token":["b","c"]}', '{"tokens":["x"],"token":[REDACTED]}'],
     ['{"password":["x"]}', '{"password":[REDACTED]}'],
-    ['/x?token=["a","b"]&keep=1', '/x?token=[REDACTED]&keep=1'],
+    ['/x?token=["a","b"]&page=1', '/x?token=[REDACTED]&page=1'],
     ['{"token":["a","b"', '{"token":[REDACTED'],
   ])('redacts every element of an array value in %s', (text, expected) => {
     const out = redactText(text);
@@ -623,7 +963,7 @@ describe('redactText with quoted, JSON and colon forms', () => {
   it('keeps URL schemes and look-alike names', () => {
     for (const text of [
       'auth://host/path',
-      'see http://host:8080/x?keep=1',
+      'see http://host:8080/x?page=1',
       'passwords: 1',
       'keyboard: qwerty',
       'status: 500',
@@ -643,8 +983,8 @@ describe('redactText with quoted, JSON and colon forms', () => {
 describe('redactText on adversarial input', () => {
   // About 16 KB each. A pattern that rescans from every start position takes
   // 200 ms or more on these; a linear one takes about a millisecond.
-  const SIZE = 16 * 1024;
-  const BUDGET_MS = 50;
+  const SIZE = MAX_TEXT_LENGTH;
+  const BUDGET_MS = TIMING_BUDGET_MS;
 
   const inputs: Record<string, string> = {
     'JWT header repeated': '/' + 'eyJ'.repeat(Math.ceil(SIZE / 3)),
@@ -691,7 +1031,7 @@ describe('redactText on adversarial input', () => {
     let best = Infinity;
     for (let i = 0; i < 3; i++) {
       const start = process.hrtime.bigint();
-      redactText(text);
+      redactFull(text);
       best = Math.min(best, Number(process.hrtime.bigint() - start) / 1e6);
     }
     return best;
@@ -998,6 +1338,34 @@ describe('redactSpan header attributes', () => {
     expect(span.links[0].attributes['http.request.header.authorization']).toBe('REDACTED');
   });
 
+  it.each([
+    'rpc.request.header',
+    'rpc.response.header',
+    'rpc.request.metadata',
+    'rpc.response.metadata',
+    'rpc.grpc.request.metadata',
+    'rpc.grpc.response.metadata',
+    'rpc.connect_rpc.request.metadata',
+    'rpc.connect_rpc.response.metadata',
+  ])('treats %s.<name> as a header attribute', (prefix) => {
+    const span = {
+      name: 'n',
+      attributes: {
+        [`${prefix}.x-custom`]: ['a'],
+        [`${prefix}.custom_key`]: 'b',
+        [`${prefix}.content-type`]: 'application/grpc',
+        [`${prefix}.User-Agent`]: 'grpc-node',
+      } as Record<string, unknown>,
+    };
+    redactSpan(span as never);
+    expect(span.attributes).toEqual({
+      [`${prefix}.x-custom`]: ['REDACTED'],
+      [`${prefix}.custom_key`]: 'REDACTED',
+      [`${prefix}.content-type`]: 'application/grpc',
+      [`${prefix}.User-Agent`]: 'grpc-node',
+    });
+  });
+
   it('does not treat other attributes that end in a header name as headers', () => {
     const span = {
       name: 'n',
@@ -1133,6 +1501,105 @@ describe('redactSpan resource attributes', () => {
     redactSpan(span as never);
     return resourceOf(span).attributes['process.command_line'];
   };
+
+  describe('node flags in front of the script', () => {
+    // The SDK builds process.command_args as [argv0, ...execArgv, ...argv.slice(1)],
+    // so the script sits after the node flags of THIS process.
+    const original = process.execArgv;
+    const withExecArgv = (execArgv: string[], work: () => void) => {
+      process.execArgv = execArgv;
+      try {
+        work();
+      } finally {
+        process.execArgv = original;
+      }
+    };
+
+    it('keeps the flag names and the script', () => {
+      withExecArgv(['--enable-source-maps'], () => {
+        expect(argsOf(['node', '--enable-source-maps', 'dist/main'])).toEqual([
+          'node',
+          '--enable-source-maps',
+          'dist/main',
+        ]);
+        expect(argsOf(['node', '--enable-source-maps', 'dist/main', '--token=abc123'])).toEqual([
+          'node',
+          '--enable-source-maps',
+          'dist/main',
+          'REDACTED',
+        ]);
+      });
+    });
+
+    it('drops the =value of a flag and the value argument of a flag', () => {
+      withExecArgv(['--inspect=0.0.0.0:9229', '-r', 'ts-node/register'], () => {
+        expect(
+          argsOf(['node', '--inspect=0.0.0.0:9229', '-r', 'ts-node/register', 'dist/main']),
+        ).toEqual(['node', '--inspect', '-r', 'dist/main', 'REDACTED']);
+      });
+    });
+
+    it('does the same for a command line string', () => {
+      withExecArgv(['--enable-source-maps'], () => {
+        expect(lineOf('node --enable-source-maps dist/main --password hunter2')).toBe(
+          'node --enable-source-maps dist/main REDACTED',
+        );
+      });
+    });
+
+    it('ignores execArgv when the command does not start with those flags', () => {
+      withExecArgv(['--enable-source-maps'], () => {
+        expect(argsOf(['node', 'dist/main', '--token=abc123'])).toEqual([
+          'node',
+          'dist/main',
+          'REDACTED',
+        ]);
+      });
+    });
+
+    it('keeps only the flags when there is no script', () => {
+      withExecArgv(['--enable-source-maps'], () => {
+        expect(argsOf(['node', '--enable-source-maps'])).toEqual(['node', '--enable-source-maps']);
+      });
+    });
+  });
+
+  describe('every string resource attribute', () => {
+    const resourceWith = (raw: Record<string, unknown>) => {
+      const span = { name: 'n', resource: new FakeResource(raw) };
+      redactSpan(span as never);
+      return resourceOf(span).attributes;
+    };
+
+    it('runs strings and arrays of strings through the free-text rules', () => {
+      expect(
+        resourceWith({
+          'deployment.url': 'https://h/x?a=1&page=2',
+          'service.note': 'sent Bearer abc123def',
+          'k8s.labels': ['ok', 'password=abc123'],
+          'service.name': 'svc',
+          'process.pid': 42,
+          'telemetry.sdk.enabled': true,
+        }),
+      ).toEqual({
+        'deployment.url': 'https://h/x?a=REDACTED&page=2',
+        'service.note': 'sent Bearer REDACTED',
+        'k8s.labels': ['ok', 'password=REDACTED'],
+        'service.name': 'svc',
+        'process.pid': 42,
+        'telemetry.sdk.enabled': true,
+      });
+    });
+
+    it('applies the command rule to process.command as well', () => {
+      expect(resourceWith({ 'process.command': '/usr/bin/node dist/main --token=abc123' })).toEqual({
+        'process.command': '/usr/bin/node dist/main REDACTED',
+      });
+      expect(resourceWith({ 'process.command': '/usr/bin/node' })).toEqual({
+        'process.command': '/usr/bin/node',
+      });
+    });
+  });
 
   it('keeps the executable and the script and replaces everything after them', () => {
     expect(
@@ -1302,7 +1769,160 @@ describe('redactSpan database statements', () => {
       sql(text);
       best = Math.min(best, Number(process.hrtime.bigint() - start) / 1e6);
     }
-    expect(best).toBeLessThan(50);
+    expect(best).toBeLessThan(TIMING_BUDGET_MS);
+  });
+});
+
+// Each limit documented in the file header and in ARCHITECTURE.md is pinned here
+// by what the code does today. A test that fails here means a limit was lifted
+// (update the docs) or a secret that was found is now missed.
+describe('documented limits of the free-text scrubber', () => {
+  const leaks = (text: string, secret: string) => expect(redactFull(text)).toContain(secret);
+
+  it('does not look at path segments', () => {
+    leaks('GET /reset/hunter2/confirm', 'hunter2');
+    const span = { name: 'n', attributes: { 'url.full': 'https://h/reset/hunter2/confirm' } };
+    redactSpan(span as never);
+    expect(span.attributes['url.full']).toBe('https://h/reset/hunter2/confirm');
+  });
+
+  it('does not find an encoded scheme word (%42earer)', () => {
+    leaks('%42earer abc123', 'abc123');
+    leaks('%42earer%20abc123', 'abc123');
+  });
+
+  it('leaves what follows a literal space or an encoded space inside a credential', () => {
+    leaks('Bearer%20ab%20c123', 'c123');
+    leaks('Bearer%20abc 123', ' 123');
+  });
+
+  it('does not take a space around the equals sign', () => {
+    leaks('password = hunter2', 'hunter2');
+  });
+
+  it('redacts only the first word of an unquoted colon value', () => {
+    expect(redactFull('password: my secret words')).toBe('password: REDACTED secret words');
+  });
+
+  it('stops a quoted value at an escaped quote', () => {
+    leaks(String.raw`{"password":"a\"b hunter2"}`, 'hunter2');
+  });
+
+  it('does not look inside an attribute value that is an object', () => {
+    const value = { password: 'hunter2' };
+    const span = { name: 'n', attributes: { 'app.payload': value } as Record<string, unknown> };
+    redactSpan(span as never);
+    expect(span.attributes['app.payload']).toBe(value);
+    expect(JSON.stringify(span.attributes)).toContain('hunter2');
+  });
+
+  it('leaves the segments after the third of a JWE', () => {
+    const out = redactFull('eyJhbGciOiJSU0EtT0FFUCJ9.encryptedkey123.iv123.cipher123.tag123');
+    expect(out).toBe('REDACTED.cipher123.tag123');
+  });
+
+  it('does not take a name that does not end in a credential word', () => {
+    leaks('user=a&pw=hunter2', 'hunter2');
+    leaks('secret_value=hunter2', 'hunter2');
+    leaks('tokens=hunter2', 'hunter2');
+  });
+
+  it('treats a double-quoted word in a statement as an identifier', () => {
+    const span = { name: 'n', attributes: { 'db.statement': 'SELECT 1 WHERE a = "hunter2"' } };
+    redactSpan(span as never);
+    expect(span.attributes['db.statement']).toBe('SELECT ? WHERE a = "hunter2"');
+  });
+});
+
+describe('RedactingSpanExporter with the real SDK', () => {
+  // A real provider, a real Resource and real spans, ended and exported through
+  // the real SimpleSpanProcessor, into the SDK's in-memory exporter. Nothing here
+  // is a hand-built span object.
+  const SECRET = 'abc123secret';
+
+  const dump = (span: {
+    name: string;
+    attributes: unknown;
+    events: { name: string; attributes?: unknown }[];
+    links: { attributes?: unknown }[];
+    status: { message?: string };
+    resource: { attributes: unknown };
+  }) =>
+    JSON.stringify({
+      name: span.name,
+      attributes: span.attributes,
+      events: span.events,
+      links: span.links.map((link) => link.attributes),
+      status: span.status,
+      resource: span.resource.attributes,
+    });
+
+  const run = async () => {
+    const memory = new InMemorySpanExporter();
+    const provider = new BasicTracerProvider({
+      resource: resourceFromAttributes({
+        'service.name': 'svc',
+        'process.command_args': ['node', 'dist/main', `--token=${SECRET}`],
+        'deployment.url': `https://h/x?sess=${SECRET}`,
+        'deploy.token': SECRET,
+      }),
+      spanProcessors: [new SimpleSpanProcessor(new RedactingSpanExporter(memory))],
+    });
+    const tracer = provider.getTracer('test');
+
+    const linked = tracer.startSpan('linked');
+    const span = tracer.startSpan(`GET /x?token=${SECRET}`, {
+      attributes: {
+        'url.full': `https://u:${SECRET}@h/x?token=${SECRET}&page=2`,
+        'db.statement': `SET reset_token = '${SECRET}' WHERE id = 1`,
+        'http.request.header.authorization': `Bearer ${SECRET}`,
+        'http.request.header.content-type': 'application/json',
+        'login.password': SECRET,
+        'app.note': `sent Authorization: Negotiate ${SECRET}`,
+      },
+      links: [{ context: linked.spanContext(), attributes: { 'link.secret': SECRET } }],
+    });
+    span.addEvent('exception', { 'exception.message': `failed password=${SECRET}` });
+    span.setStatus({ code: SpanStatusCode.ERROR, message: `bad /y?sig=${SECRET}` });
+    linked.end();
+    span.end();
+    await provider.forceFlush();
+    const spans = memory.getFinishedSpans();
+    await provider.shutdown();
+    return spans;
+  };
+
+  it('redacts every part of a real span and drops no span', async () => {
+    const spans = await run();
+
+    expect(spans).toHaveLength(2);
+    for (const span of spans) expect(dump(span as never)).not.toContain(SECRET);
+
+    const main = spans.find((span) => span.name.startsWith('GET'))!;
+    expect(main.name).toBe('GET /x?token=REDACTED');
+    expect(main.attributes).toMatchObject({
+      'url.full': 'https://REDACTED:REDACTED@h/x?token=REDACTED&page=2',
+      'db.statement': 'SET reset_token = ? WHERE id = ?',
+      'http.request.header.authorization': 'REDACTED',
+      'http.request.header.content-type': 'application/json',
+      'login.password': 'REDACTED',
+      'app.note': 'sent Authorization: REDACTED',
+    });
+    expect(main.events[0].attributes).toEqual({ 'exception.message': 'failed password=REDACTED' });
+    expect(main.links[0].attributes).toEqual({ 'link.secret': 'REDACTED' });
+    expect(main.status.message).toBe('bad /y?sig=REDACTED');
+  });
+
+  it('redacts the real Resource and keeps its other members', async () => {
+    const [span] = await run();
+
+    expect(span.resource.attributes).toMatchObject({
+      'service.name': 'svc',
+      'process.command_args': ['node', 'dist/main', 'REDACTED'],
+      'deployment.url': 'https://h/x?sess=REDACTED',
+      'deploy.token': 'REDACTED',
+    });
+    expect(JSON.stringify(span.resource.getRawAttributes())).not.toContain(SECRET);
   });
 });
 

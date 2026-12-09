@@ -4,25 +4,35 @@ import { getNodeAutoInstrumentations } from '@opentelemetry/auto-instrumentation
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';
 
 /*
- * What is redacted, and how far to trust it.
+ * What is redacted, and how far to trust it. ARCHITECTURE.md (Tracing) has the
+ * full table; each limit below is pinned by a spec.
  *
- * EXACT, by structure (no name list): URL attributes (every query value, the
- * userinfo and the fragment), header attributes (an allowlist of safe names,
- * everything else is replaced) and process.command_args / process.command_line
- * (only the executable and the script are kept).
+ * EXACT, by structure (no name list):
+ *  - URL attributes: every query value, matrix parameter values, query parts
+ *    with no `=`, the userinfo and the fragment. Path segments are NOT touched;
+ *  - header attributes: an allowlist of safe names, everything else is replaced;
+ *  - any attribute whose key ends in a credential word (`login.password`);
+ *  - db.statement and db.query.text: string and numeric literals become `?`;
+ *  - process.command, process.command_args and process.command_line: the
+ *    executable, the node flag names and the script are kept.
  *
  * BEST EFFORT, by pattern: free text (span names, exception messages and
- * stacktraces, db.statement, every other string attribute). redactText finds
- * credential names, `Bearer`/`Basic` values, JWTs and URL userinfo in prose. It
- * cannot know what a secret looks like, so it will miss some. Known limits:
- *  - a delimiter that is encoded twice in front of a scheme word;
- *  - a literal space followed by an encoded token character;
+ * stacktraces, every other string attribute, capped at 32 KB). redactText finds
+ * URLs, credential names, `Bearer`/`Basic` values, JWTs, fixed secret shapes
+ * and URL userinfo in prose. It cannot know what a secret looks like, so it
+ * will miss some. Known limits:
+ *  - path segments, in URLs and in text;
  *  - an encoded scheme word (`%42earer`);
- *  - a quoted value that holds escaped quotes;
- *  - values nested inside objects that were already turned into text;
+ *  - a literal space or an encoded space inside a credential;
  *  - a space around the equals sign (`password = x`);
- *  - the tail of a JWE (five segments).
- * Keep secrets out of span names and messages at the source.
+ *  - an unquoted colon value keeps every word after the first;
+ *  - a quoted value that holds escaped quotes;
+ *  - an attribute value that is an object;
+ *  - the segments after the third of a JWE;
+ *  - a name that does not end in a credential word, or has a prefix over 64
+ *    characters;
+ *  - a double-quoted word in a SQL statement (read as an identifier).
+ * Keep secrets out of URL paths, span names and messages at the source.
  */
 
 const DEFAULT_SERVICE_NAME = 'task-service';
@@ -94,7 +104,11 @@ const PARAM_START = '(^|[?&;,#\\[{\\s"\'(])';
 // separator (PARAM_START), so it stays linear. The word must END the name:
 // `tokens`, `secretary` and `tokenCount` are left alone.
 const SUFFIX_NAME = String.raw`[A-Za-z0-9_-]{0,64}(?:token|secret|password|passwd|apikey|api_key|api-key|credential|private_key|private-key)`;
-const PARAM_NAMES = `(${SUFFIX_NAME}|${REDACTED_QUERY_PARAMS.map(escapeRegExp).join('|')})`;
+// `code` stays in REDACTED_QUERY_PARAMS for the http instrumentation (an OAuth
+// `?code=`), but not here: in free text `code=P2002` is a Prisma error code.
+// Query values of a URL are redacted whatever the name (redactUrl).
+const FREE_TEXT_NAMES = REDACTED_QUERY_PARAMS.filter((name) => name !== 'code');
+const PARAM_NAMES = `(${SUFFIX_NAME}|${FREE_TEXT_NAMES.map(escapeRegExp).join('|')})`;
 
 // A quoted value (the quotes are kept), or an unterminated quote up to the next
 // space, so `password='hunter2` cannot leave `hunter2` behind. Three more
@@ -182,9 +196,11 @@ function redactParamValue(
   return `${start}${name}${closeQuote}${operator}${replacement}`;
 }
 
-// An HTTP credential: the scheme word and the token68 that follows it. It
-// matches prose such as "Bearer token missing" as well, which is the safe side
-// to err on.
+// An HTTP credential: the scheme word and the token68 that follows it. A
+// `Bearer` word is always followed by a credential, so "Bearer token missing"
+// is redacted too, which is the safe side to err on. A `Basic` word is only
+// taken for a credential when the token looks like one (BASE64_LOOKING), so
+// "Basic authentication failed" stays readable.
 //
 // The scheme word must start a word, but `\b` is wrong for that: after a percent
 // escape (`%20Bearer`, `%22Bearer`, `%7BBearer`) the hex digit before it is a
@@ -192,7 +208,7 @@ function redactParamValue(
 // a complete `%XX`. Both lookbehinds have a fixed width.
 const SCHEME_START = '(?:(?<![A-Za-z])|(?<=%[0-9a-f]{2}))';
 const AUTH_SCHEME_CREDENTIAL = new RegExp(
-  `${SCHEME_START}(Bearer|Basic)(\\s+)[A-Za-z0-9\\-._~+/]+=*`,
+  `${SCHEME_START}(Bearer|Basic)(\\s+)([A-Za-z0-9\\-._~+/]+=*)`,
   'gi',
 );
 
@@ -258,11 +274,49 @@ function redactEncodedAuthScheme(
   return `${scheme}${separator}${REDACTED}`;
 }
 
+// Secrets that have a fixed shape are found wherever they stand, whatever name
+// they sit under: AWS access key ids, GitHub tokens, Stripe keys, Slack tokens.
+// A prefix and a minimum length keep ordinary words out.
+const SECRET_SHAPES = [
+  /(?<![A-Za-z0-9])(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Za-z0-9])/g,
+  /(?<![A-Za-z0-9_])(?:gh[opsu]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/g,
+  /(?<![A-Za-z0-9_])(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{8,}/g,
+  /(?<![A-Za-z0-9])xox[baprs]-[A-Za-z0-9-]{8,}/g,
+];
+
+const PEM_BEGIN = /-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----/g;
+
+// A PEM private key block, from its BEGIN line to its END line. A block that is
+// never closed runs to the end of the text (it may have been cut off). Each
+// block is found with indexOf, and the text after a block is not scanned twice.
+function redactPem(text: string): string {
+  if (!text.includes('-----BEGIN ')) return text;
+  let out = '';
+  let last = 0;
+  for (const match of text.matchAll(PEM_BEGIN)) {
+    const start = match.index ?? 0;
+    if (start < last) continue;
+    let end = text.length;
+    const endMarker = text.indexOf('-----END ', start + match[0].length);
+    if (endMarker !== -1) {
+      const close = text.indexOf('-----', endMarker + '-----END '.length);
+      if (close !== -1) end = close + '-----'.length;
+    }
+    out += text.slice(last, start) + REDACTED;
+    last = end;
+  }
+  return last === 0 ? text : out + text.slice(last);
+}
+
 function redactDirect(text: string, withSchemes = true): string {
-  const out = text.replace(URL_USERINFO, `$1${REDACTED}:${REDACTED}@`);
+  const shaped = SECRET_SHAPES.reduce(
+    (current, shape) => current.replace(shape, REDACTED),
+    redactPem(text),
+  );
+  const out = shaped.replace(URL_USERINFO, `$1${REDACTED}:${REDACTED}@`);
   const schemed = withSchemes
     ? out
-        .replace(AUTH_SCHEME_CREDENTIAL, `$1$2${REDACTED}`)
+        .replace(AUTH_SCHEME_CREDENTIAL, redactEncodedAuthScheme)
         .replace(ENCODED_AUTH_SCHEME, redactEncodedAuthScheme)
     : out;
   return redactJwts(schemed)
@@ -271,6 +325,57 @@ function redactDirect(text: string, withSchemes = true): string {
     .replace(PARAM_EQUALS, redactParamValue)
     .replace(PARAM_COLON, redactParamValue)
     .replace(PARAM_COLON_QUOTED_KEY, redactParamValue);
+}
+
+// URLs inside free text get the structural URL rule (redactUrl: every query
+// value, matrix values, bare query parts, userinfo, fragment), not a name list.
+// Two shapes are found: `scheme://...` and `/path?query` after a delimiter. A
+// token runs to whitespace or a quote. A trailing `.,;:!)]}` is not part of it.
+// Both scans are linear: the scheme must start its run of scheme characters
+// (lookbehind), and the path part stops at the next delimiter, which is where the
+// next candidate can start.
+const TEXT_ABSOLUTE_URL = /(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s"'<>\\]+/g;
+const TEXT_PATH_URL = /(?<![^\s"'(\[{<=])\/[^\s?"'<>\\=(){}[\],]{0,512}\?[^\s"'<>\\]+/g;
+const TRAILING_PUNCTUATION = '.,;:!)]}';
+
+function redactUrlToken(token: string): string {
+  let end = token.length;
+  while (end > 0 && TRAILING_PUNCTUATION.includes(token[end - 1])) end--;
+  return `${redactUrl(token.slice(0, end))}${token.slice(end)}`;
+}
+
+// In free text the userinfo of `scheme://user:pass@host` runs to the LAST `@`
+// of the token (it has no whitespace), because a password may hold `/`, `?` and
+// `#`. A username alone (`https://ghp_x@github.com`) goes too. The price is that
+// an `@` later in the same URL (`?email=a@b.com`, `/file@2x.png`) takes what
+// stands before it: a small over-redaction, accepted and pinned by a spec.
+function redactAbsoluteUrlToken(token: string): string {
+  const start = token.indexOf('://') + 3;
+  const at = token.lastIndexOf('@');
+  const userinfo =
+    at < start
+      ? token
+      : `${token.slice(0, start)}${token.slice(start, at).includes(':') ? `${REDACTED}:${REDACTED}` : REDACTED}${token.slice(at)}`;
+  return redactUrlToken(userinfo);
+}
+
+function redactUrlsInText(text: string): string {
+  return text
+    .replace(TEXT_ABSOLUTE_URL, redactAbsoluteUrlToken)
+    .replace(TEXT_PATH_URL, redactUrlToken);
+}
+
+/**
+ * Longest text redactText looks at. Everything past it is cut off and replaced
+ * by TRUNCATION_MARKER before any scrubbing, so one huge statement or message
+ * cannot hold the event loop. Cutting twice gives the same text, so the cap can
+ * be applied at every entry point.
+ */
+export const MAX_TEXT_LENGTH = 32 * 1024;
+export const TRUNCATION_MARKER = '[TRUNCATED]';
+
+function capText(text: string): string {
+  return text.length > MAX_TEXT_LENGTH ? `${text.slice(0, MAX_TEXT_LENGTH)}${TRUNCATION_MARKER}` : text;
 }
 
 const PERCENT_RUN = /(?:%[0-9a-f]{2})+/gi;
@@ -303,14 +408,24 @@ const MAX_DECODE_ROUNDS = 3;
  * (ENCODED_AUTH_SCHEME).
  */
 function hasSensitiveWhenDecoded(text: string): boolean {
+  return redactedDecodedView(text) !== null;
+}
+
+/**
+ * The decoded view of `text` with its credentials redacted, or null when the
+ * decoded view holds nothing to redact. The result is the DECODED text: the
+ * match is found there, and the original positions are not tracked.
+ */
+function redactedDecodedView(text: string): string | null {
   let view = text;
   for (let round = 0; round < MAX_DECODE_ROUNDS; round++) {
     const decoded = decodeLenient(view);
-    if (decoded === view) return false;
-    if (redactDirect(decoded, false) !== decoded) return true;
+    if (decoded === view) return null;
+    const redacted = redactDirect(decoded, false);
+    if (redacted !== decoded) return redacted;
     view = decoded;
   }
-  return false;
+  return null;
 }
 
 /**
@@ -330,15 +445,30 @@ function hasSensitiveWhenDecoded(text: string): boolean {
  * A name hidden by percent-encoding (`%74oken=abc`, or a whole URL nested in
  * `?next=%2Fx%3Ftoken%3Dabc`) cannot be replaced in place, because the value
  * boundaries are not visible. When the decoded text holds a match, everything
- * after the first `?` is replaced (the whole text when there is no `?`, or
- * when the match sits before it).
+ * after the first `?` is replaced. With no `?` in the text, the decoded text
+ * is returned with the match redacted in it (the rest of the text comes out
+ * decoded).
  */
 export function redactText(text: string): string {
-  let out = redactDirect(text);
-  if (!hasSensitiveWhenDecoded(out)) return out;
+  return redactPatterns(redactUrlsInText(capText(text)));
+}
+
+/**
+ * The pattern layer of redactText, without the URL step: credential names,
+ * schemes, JWTs and the percent-decoded view. Exported so its own rules can be
+ * tested on URL-shaped input, which redactText would redact structurally first.
+ */
+export function redactPatterns(text: string): string {
+  let out = redactDirect(capText(text));
+  const decodedView = redactedDecodedView(out);
+  if (decodedView === null) return out;
 
   const query = out.indexOf('?');
-  out = query === -1 ? REDACTED : `${out.slice(0, query + 1)}${REDACTED}`;
+  if (query === -1) {
+    // No query to cut at: keep the decoded view, with the match redacted in it.
+    return hasSensitiveWhenDecoded(decodedView) ? REDACTED : decodedView;
+  }
+  out = `${out.slice(0, query + 1)}${REDACTED}`;
   return hasSensitiveWhenDecoded(out) ? REDACTED : out;
 }
 
@@ -368,9 +498,11 @@ const SAFE_HEADERS = new Set([
 ]);
 
 // Attributes that hold one header or metadata entry per key: http headers, the
-// messaging headers and the gRPC metadata.
+// messaging headers and the RPC headers and metadata (rpc.request.header.*,
+// rpc.grpc.request.metadata.*, rpc.connect_rpc.*.metadata.*: the prefixes of the
+// installed semantic conventions).
 const HEADER_ATTRIBUTE =
-  /^(?:http\.(?:request|response)\.header|messaging\.header|rpc\.grpc\.(?:request|response)\.metadata)\.(.+)$/;
+  /^(?:http\.(?:request|response)\.header|messaging\.header|rpc\.(?:[a-z_]+\.)?(?:request|response)\.(?:header|metadata))\.(.+)$/;
 
 /**
  * Returns whether `key` is a header attribute (`http.request.header.<name>` and
@@ -529,8 +661,15 @@ function redactUrl(url: string): string {
   return `${base}${query}${fragment}`;
 }
 
-function redactAttributeString(key: string, value: string): string {
-  if (DB_STATEMENT_ATTRIBUTES.has(key)) return redactText(sanitizeSql(value));
+function redactAttributeString(key: string, input: string): string {
+  const value = capText(input);
+  if (DB_STATEMENT_ATTRIBUTES.has(key)) {
+    // The marker goes on after the scan: inside an open literal it would be
+    // swallowed with the rest of the statement.
+    const cut = input.length > MAX_TEXT_LENGTH;
+    const sanitized = sanitizeSql(cut ? input.slice(0, MAX_TEXT_LENGTH) : input);
+    return redactText(cut ? `${sanitized}${TRUNCATION_MARKER}` : sanitized);
+  }
   if (QUERY_ATTRIBUTES.has(key)) {
     const lead = value.startsWith('?') ? '?' : '';
     return redactText(`${lead}${redactQueryString(value.slice(lead.length))}`);
@@ -586,25 +725,43 @@ export const REDACTION_FAILED = 'redaction-failed';
 const EXPORT_SUCCESS = 0;
 const EXPORT_FAILED = 1;
 
-const COMMAND_ATTRIBUTES = ['process.command_args', 'process.command_line'];
+const COMMAND_ATTRIBUTES = ['process.command', 'process.command_args', 'process.command_line'];
 
 /**
  * Keeps the executable and the script path of a command line and replaces
  * everything after them with one REDACTED. The arguments are not inspected: a
  * secret can sit under any flag name, in `--x=v`, `--x v`, `-xv` or an
  * environment style `NAME=value`, so what follows the script is dropped by
- * position. The second token is the script only when it is not a flag; with a
- * flag in its place nothing but the executable is kept.
+ * position. The node flags of this process (process.execArgv) sit between the
+ * executable and the script: their names are kept, their `=value` and separate
+ * arguments are dropped. The script is the token after them, kept only when it is
+ * not a flag; with a flag in its place nothing but the executable and the node
+ * flag names are kept.
  */
 function redactCommandTokens(tokens: unknown[]): unknown[] {
   if (tokens.length === 0) return tokens;
-  const keepScript = typeof tokens[1] === 'string' && !tokens[1].startsWith('-');
-  const kept = tokens.slice(0, keepScript ? 2 : 1);
-  const dropped = tokens.length - kept.length;
-  return [
-    ...kept.map((token) => (typeof token === 'string' ? redactText(token) : token)),
-    ...(dropped > 0 ? [REDACTED] : []),
-  ];
+  const scrub = (token: unknown) => (typeof token === 'string' ? redactText(token) : token);
+
+  // The SDK writes [argv0, ...process.execArgv, ...argv.slice(1)], so the script
+  // follows the node flags of this process. They count only when the command
+  // really starts with them.
+  const execArgv = process.execArgv;
+  const hasFlags =
+    execArgv.length > 0 && execArgv.every((flag, index) => tokens[index + 1] === flag);
+  const flags = hasFlags ? execArgv : [];
+
+  const kept: unknown[] = [tokens[0]];
+  let dropped = 0;
+  for (const flag of flags) {
+    // `--inspect=host:port` keeps its name; the argument of a flag is dropped.
+    if (flag.startsWith('-')) kept.push(flag.split('=')[0]);
+    else dropped++;
+  }
+  const script = tokens[1 + flags.length];
+  const keepScript = typeof script === 'string' && !script.startsWith('-');
+  if (keepScript) kept.push(script);
+  dropped += tokens.length - (1 + flags.length) - (keepScript ? 1 : 0);
+  return [...kept.map(scrub), ...(dropped > 0 ? [REDACTED] : [])];
 }
 
 // A quoted token (an executable path with a space in it) or a run of non-space
@@ -643,6 +800,7 @@ function scrubbedResource<T extends ResourceLike>(resource: T): T {
     let next = scrubbed[key];
     if (isCredentialKey(key)) next = redactWholeValue(next);
     else if (COMMAND_ATTRIBUTES.includes(key)) next = redactCommandAttribute(next);
+    else next = redactValue(next);
     if (JSON.stringify(next) !== JSON.stringify(scrubbed[key])) {
       scrubbed[key] = next;
       changed = true;
