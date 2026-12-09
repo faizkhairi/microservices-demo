@@ -70,7 +70,7 @@ API Gateway (NestJS) — Routing, Auth, Rate Limiting, Circuit Breaker
 git clone https://github.com/faizkhairi/microservices-demo.git
 cd microservices-demo
 
-# Copy environment variables
+# Copy environment variables (required: compose fails without JWT_SECRET in .env)
 cp .env.example .env
 
 # Start all services with Docker Compose

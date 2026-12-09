@@ -199,7 +199,7 @@ services:
     environment:
       AUTH_SERVICE_PORT: 4001
       DATABASE_URL: postgresql://postgres:postgres@auth-db:5432/auth_db
-      JWT_SECRET: ${JWT_SECRET:-your-super-secret-jwt-key-change-in-production-min-32-chars}
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env, see .env.example}
       JWT_EXPIRES_IN: 15m
       REFRESH_TOKEN_EXPIRES_IN: 7d
     ports:
@@ -216,7 +216,7 @@ services:
     environment:
       USER_SERVICE_PORT: 4002
       DATABASE_URL: postgresql://postgres:postgres@user-db:5432/user_db
-      JWT_SECRET: ${JWT_SECRET:-your-super-secret-jwt-key-change-in-production-min-32-chars}
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env, see .env.example}
       REDIS_HOST: redis
       REDIS_PORT: 6379
     ports:
@@ -235,7 +235,7 @@ services:
     environment:
       TASK_SERVICE_PORT: 4003
       DATABASE_URL: postgresql://postgres:postgres@task-db:5432/task_db
-      JWT_SECRET: ${JWT_SECRET:-your-super-secret-jwt-key-change-in-production-min-32-chars}
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env, see .env.example}
       REDIS_HOST: redis
       REDIS_PORT: 6379
       KAFKA_BROKERS: kafka:29092
@@ -257,7 +257,7 @@ services:
     environment:
       NOTIFICATION_SERVICE_PORT: 4004
       DATABASE_URL: postgresql://postgres:postgres@notification-db:5432/notification_db
-      JWT_SECRET: ${JWT_SECRET:-your-super-secret-jwt-key-change-in-production-min-32-chars}
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env, see .env.example}
       SMTP_HOST: mailpit
       SMTP_PORT: 1025
       SMTP_FROM: noreply@microservices-demo.local
