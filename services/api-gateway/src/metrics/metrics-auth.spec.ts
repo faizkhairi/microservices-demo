@@ -63,6 +63,42 @@ describe('/metrics access control (METRICS_TOKEN)', () => {
       expect(await res.text()).toContain('# HELP http_requests_total');
     });
 
+    it.each(['bearer', 'BEARER', 'BeArEr'])(
+      'accepts the scheme in any letter case (%s), per RFC 7235',
+      async (scheme) => {
+        const res = await get({ authorization: `${scheme} ${token}` });
+        expect(res.status).toBe(200);
+      },
+    );
+
+    it('still compares the token itself case-sensitively', async () => {
+      const res = await get({ authorization: `bearer ${token.toUpperCase()}` });
+      expect(res.status).toBe(401);
+    });
+
+    it('does not change the HTTP counters when a scrape is rejected', async () => {
+      const httpSeries = (text: string) =>
+        text
+          .split('\n')
+          .filter((line) => /^http_request(s_total|_duration_seconds)/.test(line))
+          .join('\n');
+      const authorized = { authorization: `Bearer ${token}` };
+
+      const before = httpSeries(await (await get(authorized)).text());
+      const rejected: Record<string, string>[] = [
+        {},
+        { authorization: 'Bearer wrong' },
+        { authorization: `Basic ${token}` },
+      ];
+      for (const headers of rejected) {
+        expect((await get(headers)).status).toBe(401);
+      }
+      const after = httpSeries(await (await get(authorized)).text());
+
+      expect(after).toBe(before);
+      expect(after).not.toContain('status_code="401"');
+    });
+
     it('rejects a request with no Authorization header', async () => {
       const res = await get();
       expect(res.status).toBe(401);
