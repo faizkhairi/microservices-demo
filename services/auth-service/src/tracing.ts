@@ -807,7 +807,8 @@ function isSortValue(value: string): boolean {
 const PLAIN_NAME = /^[A-Za-z][A-Za-z0-9_.-]{0,7}$/;
 const INDEXED_NAME = /^[A-Za-z][A-Za-z0-9_]{0,7}\[[A-Za-z0-9_]{0,7}\]$/;
 function keepsEmptyName(name: string): boolean {
-  return INDEXED_NAME.test(name) || (PLAIN_NAME.test(name) && !BASE64_LOOKING.test(name));
+  const base = name.includes('[') ? name.slice(0, name.indexOf('[')) : name;
+  return (INDEXED_NAME.test(name) || PLAIN_NAME.test(name)) && !BASE64_LOOKING.test(base);
 }
 
 // Every `name=value` part loses its value (names stay), except the paging names
