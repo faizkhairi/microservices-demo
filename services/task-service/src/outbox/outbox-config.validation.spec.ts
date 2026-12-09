@@ -3,6 +3,28 @@ import * as outboxConfig from './outbox-config';
 
 const { loadOutboxConfig } = outboxConfig;
 
+describe('validateOutboxConfig with non-finite numbers', () => {
+  const base = loadOutboxConfig({});
+  const settings = [
+    ['batchSize', 'OUTBOX_BATCH_SIZE'],
+    ['intervalMs', 'OUTBOX_POLL_INTERVAL_MS'],
+    ['maxAttempts', 'OUTBOX_MAX_ATTEMPTS'],
+    ['backoffBaseMs', 'OUTBOX_BACKOFF_BASE_MS'],
+    ['backoffCapMs', 'OUTBOX_BACKOFF_CAP_MS'],
+    ['publishTimeoutMs', 'OUTBOX_PUBLISH_TIMEOUT_MS'],
+    ['retentionHours', 'OUTBOX_RETENTION_HOURS'],
+  ] as const;
+  const cases = settings.flatMap(([field, env]) =>
+    [Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.NaN].map((value) => [field, env, value] as const),
+  );
+
+  it.each(cases)('rejects %s (%s) = %p and names the variable', (field, env, value) => {
+    expect(() => outboxConfig.validateOutboxConfig({ ...base, [field]: value })).toThrow(
+      new RegExp(`Invalid outbox configuration: .*${env}`),
+    );
+  });
+});
+
 describe('outbox configuration validation', () => {
   it('accepts the defaults', () => {
     expect(() => loadOutboxConfig({})).not.toThrow();
