@@ -418,25 +418,31 @@ function redactUrlsInText(text: string): string {
 /**
  * Longest text redactText looks at. Everything past it is cut off and replaced
  * by TRUNCATION_MARKER before any scrubbing, so one huge statement or message
- * cannot hold the event loop. Cutting twice gives the same text, so the cap can
- * be applied at every entry point.
+ * cannot hold the event loop. Text that an earlier pass already cut (it ends in
+ * the marker and its body fits) is left as it is, so the cap can be applied at
+ * every entry point.
  */
 export const MAX_TEXT_LENGTH = 32 * 1024;
 export const TRUNCATION_MARKER = '[TRUNCATED]';
 
 // A secret that stands across the cut would be left as a fragment no rule can
 // match (`https://u:pass` with no `@`, two segments of a JWT, 12 characters of a
-// GitHub token). So a cut that falls inside a word drops that word, back to the
-// last break (whitespace or a bracket, quote, `,` `;` `&` `|`). A word longer than
-// CUT_LOOKBACK has no break to find: the last CUT_LOOKBACK characters go instead.
-const CUT_LOOKBACK = 1024;
-const WORD_BREAK = /[\s"'<>()[\]{},;&|]/;
+// GitHub token). So a cut that falls inside a word drops the whole word. A word
+// is what stands between whitespace, quotes and angle brackets (STRICT_BREAK).
+// A word that is not a URL is dropped back to its last `& , ; | ( ) [ ] { }`
+// (SOFT_BREAK) when it has one, because `k1=v1&k2=v2&k3` loses nothing by keeping
+// its complete parts. A word that holds `://` has no soft break: a password may
+// hold any of them (`https://user:pa&ss@host`). A text that is one long word is
+// cut to nothing but the marker.
+const STRICT_BREAK = /[\s"'<>]/;
+const SOFT_BREAK = /[()[\]{},;&|]/;
 
 /**
  * The text up to the cap, with a trailing partial word dropped, or null when the
  * text fits. A text that ends in TRUNCATION_MARKER and whose body fits was cut
- * by an earlier pass and also gives null: cutting twice gives the same text, and
- * never cuts into the marker.
+ * by an earlier pass and also gives null: cutting text that is already cut is a
+ * no-op, and never cuts into the marker. (A cut can still shorten text again
+ * when the scrub that ran in between made it longer than the cap.)
  */
 function cutAtCap(text: string): string | null {
   if (text.length <= MAX_TEXT_LENGTH) return null;
@@ -444,13 +450,18 @@ function cutAtCap(text: string): string | null {
   if (marked && text.length - TRUNCATION_MARKER.length <= MAX_TEXT_LENGTH) return null;
 
   const body = marked ? text.slice(0, -TRUNCATION_MARKER.length) : text;
-  if (WORD_BREAK.test(body[MAX_TEXT_LENGTH - 1]) || WORD_BREAK.test(body[MAX_TEXT_LENGTH] ?? ' ')) {
-    return body.slice(0, MAX_TEXT_LENGTH);
+  const cut = MAX_TEXT_LENGTH;
+  // The cut is at the edge of a word: nothing is split.
+  if (STRICT_BREAK.test(body[cut - 1]) || STRICT_BREAK.test(body[cut])) return body.slice(0, cut);
+
+  let wordStart = cut;
+  while (wordStart > 0 && !STRICT_BREAK.test(body[wordStart - 1])) wordStart--;
+  if (!body.slice(wordStart, cut).includes('://')) {
+    for (let end = cut; end > wordStart; end--) {
+      if (SOFT_BREAK.test(body[end - 1])) return body.slice(0, end);
+    }
   }
-  for (let end = MAX_TEXT_LENGTH - 1; end > MAX_TEXT_LENGTH - CUT_LOOKBACK; end--) {
-    if (WORD_BREAK.test(body[end - 1])) return body.slice(0, end);
-  }
-  return body.slice(0, MAX_TEXT_LENGTH - CUT_LOOKBACK);
+  return body.slice(0, wordStart);
 }
 
 function capText(text: string): string {

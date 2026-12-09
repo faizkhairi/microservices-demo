@@ -588,11 +588,19 @@ describe('redactText input cap', () => {
   });
 
   it('truncates longer text with a visible marker, and scrubs what it keeps', () => {
-    const out = redactFull(`token=abc123 ${'x'.repeat(MAX_TEXT_LENGTH * 3)}`);
-    expect(out.startsWith('token=REDACTED x')).toBe(true);
+    const out = redactFull(`token=abc123 ${'x '.repeat(MAX_TEXT_LENGTH)}`);
+    expect(out.startsWith('token=REDACTED x x')).toBe(true);
     expect(out.endsWith(TRUNCATION_MARKER)).toBe(true);
-    expect(out.length).toBeLessThanOrEqual(MAX_TEXT_LENGTH + TRUNCATION_MARKER.length + 2);
+    // The cut falls between two words. `abc123` (6 characters) became REDACTED (8).
+    expect(out.length).toBe(MAX_TEXT_LENGTH + 2 + TRUNCATION_MARKER.length);
     expect(out).not.toContain('abc123');
+  });
+
+  it('drops a single word that runs past the cap, whole', () => {
+    expect(redactFull(`token=abc123 ${'x'.repeat(MAX_TEXT_LENGTH * 3)}`)).toBe(
+      `token=REDACTED ${TRUNCATION_MARKER}`,
+    );
+    expect(redactFull('x'.repeat(MAX_TEXT_LENGTH * 2))).toBe(TRUNCATION_MARKER);
   });
 
   describe('a secret that straddles the cut', () => {
@@ -627,11 +635,21 @@ describe('redactText input cap', () => {
       expect(out).not.toContain('hunter2');
     });
 
-    it('drops back at most a bounded stretch when the text has no break at all', () => {
-      const out = redactFull('x'.repeat(MAX_TEXT_LENGTH * 2));
-      expect(out.endsWith(TRUNCATION_MARKER)).toBe(true);
-      expect(out.length).toBeGreaterThan(MAX_TEXT_LENGTH - 4096);
-      expect(out.length).toBeLessThan(MAX_TEXT_LENGTH);
+    // The password holds a character that ends a word in other text (`&` `,` `;`
+    // `|` `(` `)`). Inside a URL the whole word goes, so no `user:pa` is left.
+    it.each(['&', ',', ';', '|', '(', ')'])('does not leave the start of a URL password that holds %s', (c) => {
+      const token = `https://user:pa${c}ss1234word@host/x`;
+      const text = straddling(token, 'https://user:pa'.length + 1);
+      expect(text.slice(MAX_TEXT_LENGTH - 16, MAX_TEXT_LENGTH)).toBe(`https://user:pa${c}`);
+      const out = redactFull(text);
+      expect(out).not.toContain('user:pa');
+      expect(out.endsWith(`a ${TRUNCATION_MARKER}`)).toBe(true);
+    });
+
+    it('keeps the complete parts of a word that is not a URL, up to its last break', () => {
+      const text = straddling('k1=v1&k2=v2&k3=v3', 14);
+      expect(text.slice(MAX_TEXT_LENGTH - 14, MAX_TEXT_LENGTH)).toBe('k1=v1&k2=v2&k3');
+      expect(redactFull(text).endsWith(`k1=v1&k2=v2&${TRUNCATION_MARKER}`)).toBe(true);
     });
   });
 
