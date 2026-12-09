@@ -56,13 +56,25 @@ describe('NotificationsGateway', () => {
       expect(socket.join).toHaveBeenCalledWith('user:user-2');
     });
 
-    it('accepts a raw token from the query string', async () => {
+    it('rejects a valid token that is only in the query string', async () => {
       const token = sign({ sub: 'user-3', email: 'user3@example.com' });
       const socket = makeSocket({ query: { token } });
 
       await gateway.handleConnection(socket);
 
+      expect(socket.disconnect).toHaveBeenCalledWith(true);
+      expect(socket.join).not.toHaveBeenCalled();
+    });
+
+    it('ignores a query string token when handshake.auth carries a different, valid one', async () => {
+      const authToken = sign({ sub: 'user-3', email: 'user3@example.com' });
+      const queryToken = sign({ sub: 'attacker', email: 'attacker@example.com' });
+      const socket = makeSocket({ auth: { token: authToken }, query: { token: queryToken } });
+
+      await gateway.handleConnection(socket);
+
       expect(socket.join).toHaveBeenCalledWith('user:user-3');
+      expect(socket.join).not.toHaveBeenCalledWith('user:attacker');
     });
 
     it('disconnects the client when no token is present', async () => {

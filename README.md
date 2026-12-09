@@ -334,7 +334,8 @@ helm install microservices-demo helm/microservices-demo/ -n microservices-demo -
 ```
 1. Frontend opens Socket.IO connection to Notification Service
    - Namespace: /notifications
-   - Auth: JWT in handshake auth.token
+   - Auth: JWT in handshake auth.token (or the Authorization header); a token in
+     the query string is rejected
    ↓
 2. Server joins socket to room user:{userId}
    ↓

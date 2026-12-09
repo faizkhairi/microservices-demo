@@ -97,6 +97,11 @@ export class NotificationsGateway
     }
   }
 
+  /**
+   * The token comes from `handshake.auth.token` or the `Authorization`
+   * header only. It is deliberately not read from the query string: URLs end
+   * up in proxy and access logs, browser history and Referer headers.
+   */
   private extractToken(client: Socket): string | null {
     const authToken = client.handshake.auth?.token;
 
@@ -108,12 +113,6 @@ export class NotificationsGateway
 
     if (typeof authorization === 'string' && authorization.length > 0) {
       return authorization.replace(/^Bearer\s+/i, '');
-    }
-
-    const queryToken = client.handshake.query?.token;
-
-    if (typeof queryToken === 'string' && queryToken.length > 0) {
-      return queryToken;
     }
 
     return null;
