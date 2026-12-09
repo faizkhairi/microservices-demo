@@ -1,4 +1,5 @@
 import * as http from 'http';
+import * as zlib from 'zlib';
 import { AddressInfo } from 'net';
 import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
@@ -514,6 +515,24 @@ describe('ProxyController against a recording downstream', () => {
 
         expect(recorded[0].raw.equals(payload)).toBe(true);
         expect(recorded[0].headers['content-type']).toBe(type);
+      });
+
+      it('forwards a gzip content-encoding body as the compressed bytes, with its header', async () => {
+        const payload = zlib.gzipSync(JSON.stringify({ title: 'zipped', pad: 'x'.repeat(200) }));
+
+        await send('POST', '/api/tasks/upload', {
+          headers: {
+            'content-type': 'application/json',
+            'content-encoding': 'gzip',
+            'content-length': payload.length,
+          },
+          chunks: [payload],
+        });
+
+        // Not inflated on the way: the downstream decodes it itself.
+        expect(recorded[0].raw.equals(payload)).toBe(true);
+        expect(recorded[0].headers['content-encoding']).toBe('gzip');
+        expect(recorded[0].headers['content-type']).toBe('application/json');
       });
 
       it('forwards a multipart body byte for byte with its boundary', async () => {
