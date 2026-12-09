@@ -229,9 +229,10 @@ export class ProxyController {
     // from a parsed URL. The client (axios, WHATWG URL) still normalises it on
     // the wire: a quote becomes %27 and a lone `?` is dropped. Nothing else is
     // changed: keys, order, repeats and malformed escapes arrive as sent. The
-    // one exception is `#`: a raw one is not valid in a request target and the
-    // URL parser would read it as a fragment and cut the query there, so it is
-    // encoded, as it is in the path.
+    // one exception is `#`. A client that sends one raw in the target means it
+    // as data, and the URL parser would read it as a fragment and silently drop
+    // the rest of the query. It is kept as data on purpose, encoded as %23,
+    // which matches how the path is handled.
     const query = queryStart === -1 ? '' : rawUrl.slice(queryStart).replace(/#/g, '%23');
     // The URL parser also collapses dot segments, so they are refused on the
     // raw path before it can hide them.
