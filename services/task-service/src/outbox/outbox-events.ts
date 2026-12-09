@@ -1,3 +1,5 @@
+import { TraceCarrier, currentTraceCarrier } from '../queue/trace-context';
+
 /**
  * Builders for the outbox rows written together with a task change.
  *
@@ -11,6 +13,21 @@ export interface OutboxEventInput {
   eventType: string;
   aggregateId: string;
   payload: Record<string, string>;
+  /** traceparent/tracestate of the request that wrote the row. */
+  traceContext?: TraceCarrier;
+}
+
+/**
+ * Stamps each event with the active trace context. Call it inside the
+ * transaction that writes the rows: the relay publishes later, from a timer
+ * with no active span, and restores the trace from this column.
+ * Without an active span the events are returned unchanged.
+ */
+export function withTraceContext(events: OutboxEventInput[]): OutboxEventInput[] {
+  const carrier = currentTraceCarrier();
+  return Object.keys(carrier).length > 0
+    ? events.map((event) => ({ ...event, traceContext: carrier }))
+    : events;
 }
 
 interface TaskRef {

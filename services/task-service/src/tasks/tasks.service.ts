@@ -10,6 +10,7 @@ import {
   taskCreatedEvents,
   taskDeletedEvents,
   taskUpdatedEvents,
+  withTraceContext,
 } from '../outbox/outbox-events';
 import { CreateTaskDto, TaskStatus } from './dto/create-task.dto';
 import { UpdateTaskDto } from './dto/update-task.dto';
@@ -34,7 +35,9 @@ export class TasksService {
           ...createTaskDto,
         },
       });
-      await tx.outboxEvent.createMany({ data: taskCreatedEvents(created) });
+      await tx.outboxEvent.createMany({
+        data: withTraceContext(taskCreatedEvents(created)),
+      });
       return created;
     });
 
@@ -133,7 +136,9 @@ export class TasksService {
         data: updateTaskDto,
       });
       await tx.outboxEvent.createMany({
-        data: taskUpdatedEvents(updated, !wasCompleted && isNowCompleted),
+        data: withTraceContext(
+          taskUpdatedEvents(updated, !wasCompleted && isNowCompleted),
+        ),
       });
       return updated;
     });
@@ -153,7 +158,7 @@ export class TasksService {
     await this.prisma.$transaction(async (tx) => {
       await tx.task.delete({ where: { id } });
       await tx.outboxEvent.createMany({
-        data: taskDeletedEvents({ id, userId }),
+        data: withTraceContext(taskDeletedEvents({ id, userId })),
       });
     });
 

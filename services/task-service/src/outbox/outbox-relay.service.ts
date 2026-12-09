@@ -1,7 +1,9 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { context } from '@opentelemetry/api';
 import { PrismaService } from '../prisma/prisma.service';
 import { TaskQueueService } from '../queue/task-queue.service';
 import { KafkaProducerService } from '../kafka/kafka-producer.service';
+import { TraceCarrier, contextFromCarrier } from '../queue/trace-context';
 
 export interface OutboxRow {
   id: string;
@@ -10,6 +12,8 @@ export interface OutboxRow {
   aggregateId: string;
   payload: Record<string, string>;
   attempts: number;
+  /** Trace captured when the row was written (null for older rows). */
+  traceContext?: TraceCarrier | null;
 }
 
 /**
@@ -82,7 +86,7 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
     return this.prisma.$transaction(
       async (tx) => {
         const rows = await tx.$queryRaw<OutboxRow[]>`
-          SELECT "id", "channel", "eventType", "aggregateId", "payload", "attempts"
+          SELECT "id", "channel", "eventType", "aggregateId", "payload", "attempts", "traceContext"
           FROM "outbox_events"
           WHERE "sentAt" IS NULL AND "failedAt" IS NULL
           ORDER BY "createdAt", "id"
@@ -92,7 +96,12 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
         let published = 0;
         for (const row of rows) {
           try {
-            await this.dispatch(row);
+            // The relay runs from a timer with no active span, so restore the
+            // trace stored on the row: the Kafka publish and the BullMQ inject
+            // both read the active context.
+            await context.with(contextFromCarrier(row.traceContext), () =>
+              this.dispatch(row),
+            );
           } catch (err) {
             const message = (err as Error).message ?? String(err);
             this.logger.warn(
