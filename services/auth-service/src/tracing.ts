@@ -374,8 +374,38 @@ function redactUrlsInText(text: string): string {
 export const MAX_TEXT_LENGTH = 32 * 1024;
 export const TRUNCATION_MARKER = '[TRUNCATED]';
 
+// A secret that stands across the cut would be left as a fragment no rule can
+// match (`https://u:pass` with no `@`, two segments of a JWT, 12 characters of a
+// GitHub token). So a cut that falls inside a word drops that word, back to the
+// last break (whitespace or a bracket, quote, `,` `;` `&` `|`). A word longer than
+// CUT_LOOKBACK has no break to find: the last CUT_LOOKBACK characters go instead.
+const CUT_LOOKBACK = 1024;
+const WORD_BREAK = /[\s"'<>()[\]{},;&|]/;
+
+/**
+ * The text up to the cap, with a trailing partial word dropped, or null when the
+ * text fits. A text that ends in TRUNCATION_MARKER and whose body fits was cut
+ * by an earlier pass and also gives null: cutting twice gives the same text, and
+ * never cuts into the marker.
+ */
+function cutAtCap(text: string): string | null {
+  if (text.length <= MAX_TEXT_LENGTH) return null;
+  const marked = text.endsWith(TRUNCATION_MARKER);
+  if (marked && text.length - TRUNCATION_MARKER.length <= MAX_TEXT_LENGTH) return null;
+
+  const body = marked ? text.slice(0, -TRUNCATION_MARKER.length) : text;
+  if (WORD_BREAK.test(body[MAX_TEXT_LENGTH - 1]) || WORD_BREAK.test(body[MAX_TEXT_LENGTH] ?? ' ')) {
+    return body.slice(0, MAX_TEXT_LENGTH);
+  }
+  for (let end = MAX_TEXT_LENGTH - 1; end > MAX_TEXT_LENGTH - CUT_LOOKBACK; end--) {
+    if (WORD_BREAK.test(body[end - 1])) return body.slice(0, end);
+  }
+  return body.slice(0, MAX_TEXT_LENGTH - CUT_LOOKBACK);
+}
+
 function capText(text: string): string {
-  return text.length > MAX_TEXT_LENGTH ? `${text.slice(0, MAX_TEXT_LENGTH)}${TRUNCATION_MARKER}` : text;
+  const cut = cutAtCap(text);
+  return cut === null ? text : `${cut}${TRUNCATION_MARKER}`;
 }
 
 const PERCENT_RUN = /(?:%[0-9a-f]{2})+/gi;
@@ -450,7 +480,15 @@ function redactedDecodedView(text: string): string | null {
  * decoded).
  */
 export function redactText(text: string): string {
-  return redactPatterns(redactUrlsInText(capText(text)));
+  return redactPatterns(withMarkerKept(capText(text), redactUrlsInText));
+}
+
+// The scrub runs on the text without its truncation marker, which goes back on
+// the end afterwards: a rule that takes the rest of the text (the last query
+// part of a URL, a value that runs to the end) must not swallow the marker.
+function withMarkerKept(text: string, scrub: (body: string) => string): string {
+  if (!text.endsWith(TRUNCATION_MARKER)) return scrub(text);
+  return `${scrub(text.slice(0, -TRUNCATION_MARKER.length))}${TRUNCATION_MARKER}`;
 }
 
 /**
@@ -459,7 +497,11 @@ export function redactText(text: string): string {
  * tested on URL-shaped input, which redactText would redact structurally first.
  */
 export function redactPatterns(text: string): string {
-  let out = redactDirect(capText(text));
+  return withMarkerKept(capText(text), redactPatternsOf);
+}
+
+function redactPatternsOf(text: string): string {
+  let out = redactDirect(text);
   const decodedView = redactedDecodedView(out);
   if (decodedView === null) return out;
 
@@ -667,21 +709,19 @@ function redactUrl(url: string): string {
 }
 
 function redactAttributeString(key: string, input: string): string {
-  const value = capText(input);
-  if (DB_STATEMENT_ATTRIBUTES.has(key)) {
-    // The marker goes on after the scan: inside an open literal it would be
-    // swallowed with the rest of the statement.
-    const cut = input.length > MAX_TEXT_LENGTH;
-    const sanitized = sanitizeSql(cut ? input.slice(0, MAX_TEXT_LENGTH) : input);
-    return redactText(cut ? `${sanitized}${TRUNCATION_MARKER}` : sanitized);
-  }
+  // The structural rules run on the text up to the cap. The marker goes on after
+  // them: inside an open literal or a query value it would be swallowed.
+  const cut = cutAtCap(input);
+  const value = cut ?? input;
+  const marked = (text: string) => (cut === null ? text : `${text}${TRUNCATION_MARKER}`);
+  if (DB_STATEMENT_ATTRIBUTES.has(key)) return redactText(marked(sanitizeSql(value)));
   if (QUERY_ATTRIBUTES.has(key)) {
     const lead = value.startsWith('?') ? '?' : '';
-    return redactText(`${lead}${redactQueryString(value.slice(lead.length))}`);
+    return redactText(marked(`${lead}${redactQueryString(value.slice(lead.length))}`));
   }
   if (FRAGMENT_ATTRIBUTES.has(key)) return value === '' ? value : REDACTED;
-  if (URL_ATTRIBUTES.has(key) || URL_WITH_QUERY.test(value)) return redactText(redactUrl(value));
-  return redactText(value);
+  if (URL_ATTRIBUTES.has(key) || URL_WITH_QUERY.test(value)) return redactText(marked(redactUrl(value)));
+  return redactText(marked(value));
 }
 
 function redactAttributeValue(key: string, value: unknown): unknown {

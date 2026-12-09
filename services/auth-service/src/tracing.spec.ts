@@ -526,9 +526,77 @@ describe('redactText input cap', () => {
     const out = redactFull(`token=abc123 ${'x'.repeat(MAX_TEXT_LENGTH * 3)}`);
     expect(out.startsWith('token=REDACTED x')).toBe(true);
     expect(out.endsWith(TRUNCATION_MARKER)).toBe(true);
-    // The cap comes first: `abc123` (6 characters) became REDACTED (8) after it.
-    expect(out.length).toBe(MAX_TEXT_LENGTH + TRUNCATION_MARKER.length + 2);
+    expect(out.length).toBeLessThanOrEqual(MAX_TEXT_LENGTH + TRUNCATION_MARKER.length + 2);
     expect(out).not.toContain('abc123');
+  });
+
+  describe('a secret that straddles the cut', () => {
+    // `keep` characters of the token stay before the cut, the rest is cut off.
+    // The filler ends in a space, so the token starts a word.
+    const straddling = (token: string, keep: number) => {
+      const room = MAX_TEXT_LENGTH - keep;
+      return `${' '.repeat(room % 2)}${'a '.repeat(Math.floor(room / 2))}${token} tail text`;
+    };
+    const GH = 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8';
+
+    it.each([
+      ['userinfo', 'https://user:hunter2secret@host.example/path', 26, 'hunter2'],
+      ['JWT', 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJl', 40, 'eyJzdWIi'],
+      ['GitHub token', `ghp_${GH}`, 12, 'ghp_A1b2'],
+      ['Basic value', 'Basic dXNlcjpwYXNzd29yZA==', 11, 'dXNl'],
+      ['Bearer value', 'Bearer abcdefghijklmnop', 11, 'abcd'],
+      ['named value', 'password=hunter2secret', 14, 'hunt'],
+    ])('does not leave the start of a %s', (_name, token, keep, fragment) => {
+      const text = straddling(token, keep);
+      // The cut really falls inside the token.
+      expect(text.slice(MAX_TEXT_LENGTH - keep, MAX_TEXT_LENGTH + 2)).toBe(token.slice(0, keep + 2));
+      const out = redactFull(text);
+      expect(out).not.toContain(fragment);
+      expect(out.endsWith(TRUNCATION_MARKER)).toBe(true);
+      expect(out.length).toBeLessThanOrEqual(MAX_TEXT_LENGTH + TRUNCATION_MARKER.length + 16);
+    });
+
+    it('keeps a token that ends exactly at the cut, scrubbed', () => {
+      const out = redactFull(`${'a '.repeat((MAX_TEXT_LENGTH - 20) / 2)}token=hunter2secret more`);
+      expect(out).toContain('token=REDACTED');
+      expect(out).not.toContain('hunter2');
+    });
+
+    it('drops back at most a bounded stretch when the text has no break at all', () => {
+      const out = redactFull('x'.repeat(MAX_TEXT_LENGTH * 2));
+      expect(out.endsWith(TRUNCATION_MARKER)).toBe(true);
+      expect(out.length).toBeGreaterThan(MAX_TEXT_LENGTH - 4096);
+      expect(out.length).toBeLessThan(MAX_TEXT_LENGTH);
+    });
+  });
+
+  describe('cutting twice', () => {
+    const occurrences = (text: string) => text.split(TRUNCATION_MARKER).length - 1;
+
+    it('gives the same text, with one marker', () => {
+      const once = redactFull(`a b ${'c d '.repeat(MAX_TEXT_LENGTH)}`);
+      expect(redactFull(once)).toBe(once);
+      expect(occurrences(once)).toBe(1);
+    });
+
+    it('does not cut into a marker that an earlier cut left', () => {
+      const text = `${'a '.repeat(MAX_TEXT_LENGTH / 2 - 3)}${TRUNCATION_MARKER}`;
+      expect(text.length).toBeGreaterThan(MAX_TEXT_LENGTH);
+      expect(redactFull(text)).toBe(text);
+    });
+
+    it('keeps one whole marker when a statement shrinks a little after the cut', () => {
+      const span = {
+        name: 'n',
+        // Each `E'a'` becomes `?`, so the cut text ends nine characters short of the cap.
+        attributes: { 'db.statement': `SELECT ${"E'a' ".repeat(3)}${'x '.repeat(MAX_TEXT_LENGTH)}` },
+      };
+      redactSpan(span as never);
+      const out = String(span.attributes['db.statement']);
+      expect(out.endsWith(TRUNCATION_MARKER)).toBe(true);
+      expect(occurrences(out)).toBe(1);
+      expect(out).not.toMatch(/\[TRUNCATE(?!D\])/);
+    });
   });
 
   it('caps statements, URL attributes and the pattern layer too', () => {
@@ -544,9 +612,9 @@ describe('redactText input cap', () => {
       expect(out.length).toBeLessThanOrEqual(MAX_TEXT_LENGTH + TRUNCATION_MARKER.length);
       expect(out.endsWith(TRUNCATION_MARKER)).toBe(true);
     }
-    expect(redactPatterns('z'.repeat(MAX_TEXT_LENGTH * 2)).length).toBe(
-      MAX_TEXT_LENGTH + TRUNCATION_MARKER.length,
-    );
+    const cut = redactPatterns('z'.repeat(MAX_TEXT_LENGTH * 2));
+    expect(cut.endsWith(TRUNCATION_MARKER)).toBe(true);
+    expect(cut.length).toBeLessThanOrEqual(MAX_TEXT_LENGTH + TRUNCATION_MARKER.length);
   });
 
   it('finishes quickly on a statement and a text of a megabyte', () => {
