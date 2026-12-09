@@ -235,7 +235,7 @@ npm run test:e2e
 ### Security
 - ✅ **JWT authentication** — Stateless auth with 15-minute access tokens
 - ✅ **Refresh tokens** — 7-day expiration for secure re-authentication
-- ✅ **Refresh rotation** — each refresh token works once. A token with a valid signature but no stored row gets a 401 and a warning with the user id, and nothing else is revoked. The cause is unknown: it could be a logout, a double submit or a replay
+- ✅ **Refresh rotation**: Each refresh token works once. A token with a valid signature but no stored row gets a 401 and a warning with the user id, and nothing else is revoked. The cause is unknown: it could be a logout, a double submit or a replay
 - ✅ **Bcrypt password hashing** — Industry-standard (salt rounds: 10)
 - ✅ **Rate limiting** — 100 req/min per IP at API Gateway
 - ✅ **Owner-only access** — Users can only access their own data
