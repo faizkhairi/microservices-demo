@@ -755,7 +755,8 @@ const NUMERIC_QUERY_NAMES = new Set([
 const WORD_QUERY_NAMES = new Set(['sort', 'order', 'orderby']);
 
 // A route template (`/files/:name?/x`) is not a URL: its `?` marks an optional
-// parameter. It gets the credential rules but not the URL rule.
+// parameter. It gets the credential rules and the rule for an absolute URL inside
+// it (`/proxy/https://h/x?a=1`), but not the rule for a path with a query.
 const TEMPLATE_ATTRIBUTES = new Set(['http.route', 'url.template']);
 
 function keepsQueryValue(name: string, value: string): boolean {
@@ -853,7 +854,9 @@ function redactAttributeString(key: string, input: string): string {
     return redactText(marked(`${lead}${redactQueryString(value.slice(lead.length))}`));
   }
   if (FRAGMENT_ATTRIBUTES.has(key)) return value === '' ? value : REDACTED;
-  if (TEMPLATE_ATTRIBUTES.has(key)) return redactPatterns(marked(value));
+  if (TEMPLATE_ATTRIBUTES.has(key)) {
+    return redactPatterns(marked(value.replace(TEXT_ABSOLUTE_URL, redactAbsoluteUrlToken)));
+  }
   if (URL_ATTRIBUTES.has(key) || URL_WITH_QUERY.test(value)) return redactText(marked(redactUrl(value)));
   return redactText(marked(value));
 }

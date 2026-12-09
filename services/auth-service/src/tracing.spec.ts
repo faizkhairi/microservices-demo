@@ -1559,6 +1559,15 @@ describe('redactSpan URL attributes', () => {
     expect(redactAttribute('app.route', '/files/:name?/x')).toBe('/files/:name?REDACTED');
   });
 
+  // A route that holds an absolute URL (a proxy or a redirect target) gets the URL
+  // rule for that URL only; the rest of the template is left alone.
+  it.each(['http.route', 'url.template'])('redacts an absolute URL inside %s', (key) => {
+    expect(redactAttribute(key, '/proxy/https://h/x?a=1&b=2')).toBe('/proxy/https://h/x?a=REDACTED&b=REDACTED');
+    expect(redactAttribute(key, '/go/https://u:pw@h/x')).toBe('/go/https://REDACTED:REDACTED@h/x');
+    expect(redactAttribute(key, '/go/https://h/x?next=/files/:name?/y')).toBe('/go/https://h/x?next=REDACTED');
+    expect(redactAttribute(key, '/files/:name?/x')).toBe('/files/:name?/x');
+  });
+
   it('still runs the credential rules on a route template', () => {
     expect(redactAttribute('http.route', '/cb?token=abc123')).toBe('/cb?token=REDACTED');
   });
