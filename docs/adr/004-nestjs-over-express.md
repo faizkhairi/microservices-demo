@@ -13,7 +13,8 @@ engineer is expected to move between them.
 ## Decision
 
 Build every service on NestJS 10 with TypeScript. Controllers, providers and
-modules follow the framework's conventions. Validation uses `class-validator`
+modules follow the framework's conventions. The HTTP services that accept request
+bodies (auth, notification, task and user) validate them with `class-validator`
 through a global `ValidationPipe`. Unit tests use Jest with the NestJS testing
 module, and providers are replaced with mocks at the module boundary.
 
