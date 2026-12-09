@@ -1,7 +1,7 @@
 import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy } from 'passport-jwt';
-import { getServiceJwtSecret } from './jwt-secret';
+import { getSeparateServiceJwtSecret } from './service-secret';
 
 /** Value of the `typ` claim on tokens that internal services sign for themselves. */
 export const SERVICE_TOKEN_TYP = 'service';
@@ -26,7 +26,8 @@ export interface ServiceJwtPayload {
  * `iss: 'queue-worker'`, `aud: 'notification-service'` and `typ: 'service'`.
  * The default `jwt` strategy uses a different secret and issuer and rejects
  * every token that has a `typ` claim, so the two kinds of token can never be
- * used on each other's routes.
+ * used on each other's routes. It also refuses to start when
+ * `SERVICE_JWT_SECRET` equals `JWT_SECRET`.
  */
 @Injectable()
 export class ServiceJwtStrategy extends PassportStrategy(Strategy, 'service-jwt') {
@@ -34,7 +35,7 @@ export class ServiceJwtStrategy extends PassportStrategy(Strategy, 'service-jwt'
     super({
       jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
       ignoreExpiration: false,
-      secretOrKey: getServiceJwtSecret(),
+      secretOrKey: getSeparateServiceJwtSecret(),
       algorithms: ['HS256'],
       audience: SERVICE_TOKEN_AUDIENCE,
       issuer: SERVICE_TOKEN_ISSUER,
