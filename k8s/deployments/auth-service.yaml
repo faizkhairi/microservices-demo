@@ -15,10 +15,14 @@ spec:
       labels:
         app: auth-service
     spec:
-      terminationGracePeriodSeconds: 20
+      terminationGracePeriodSeconds: 25
       containers:
         - name: auth-service
           image: microservices-demo/auth-service:latest
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sleep", "5"]
           ports:
             - containerPort: 4001
           env:

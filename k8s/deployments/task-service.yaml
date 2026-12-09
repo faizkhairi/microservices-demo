@@ -15,10 +15,14 @@ spec:
       labels:
         app: task-service
     spec:
-      terminationGracePeriodSeconds: 20
+      terminationGracePeriodSeconds: 25
       containers:
         - name: task-service
           image: microservices-demo/task-service:latest
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sleep", "5"]
           ports:
             - containerPort: 4003
           env:

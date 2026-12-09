@@ -18,11 +18,15 @@ spec:
       labels:
         app: {{ $svc.name }}
     spec:
-      terminationGracePeriodSeconds: 20
+      terminationGracePeriodSeconds: 25
       containers:
         - name: {{ $svc.name }}
           image: "{{ $.Values.image.registry }}/{{ $svc.name }}:{{ $.Values.image.tag }}"
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sleep", "5"]
           ports:
             - containerPort: {{ $svc.port }}
           resources:

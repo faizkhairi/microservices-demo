@@ -15,10 +15,14 @@ spec:
       labels:
         app: search-service
     spec:
-      terminationGracePeriodSeconds: 20
+      terminationGracePeriodSeconds: 25
       containers:
         - name: search-service
           image: microservices-demo/search-service:latest
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sleep", "5"]
           ports:
             - containerPort: 4005
           env:
