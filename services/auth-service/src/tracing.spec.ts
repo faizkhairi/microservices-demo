@@ -131,7 +131,7 @@ describe('http instrumentation query redaction', () => {
 });
 
 describe('redactText', () => {
-  it.each(REDACTED_QUERY_PARAMS)('redacts the value of %s', (name) => {
+  it.each(REDACTED_QUERY_PARAMS.filter((name) => name !== 'code'))('redacts the value of %s', (name) => {
     expect(redactText(`/path?page=1&${name}=abc123&limit=2`)).toBe(
       `/path?page=1&${name}=REDACTED&limit=2`,
     );
@@ -283,7 +283,6 @@ describe('redactText', () => {
       'api_key',
       'apikey',
       'key',
-      'code',
       'client_secret',
       'authorization',
       'auth',
@@ -297,6 +296,15 @@ describe('redactText', () => {
       'session',
       'sid',
     ];
+
+    it('keeps code for the http instrumentation, but not in free text', () => {
+      // An OAuth `?code=` is redacted by the URL rule and by the instrumentation.
+      // In free text `code=P2002` is a Prisma error code, not a secret.
+      expect(REDACTED_QUERY_PARAMS).toContain('code');
+      const text = 'failed with code=P2002 and code: P2002 and {"code":"P2002"}';
+      expect(redactText(text)).toBe(text);
+      expect(redactFull('/cb?code=abc123&state=1')).toBe('/cb?code=REDACTED&state=REDACTED');
+    });
 
     it('lists every credential name for the http instrumentation too', () => {
       expect(REDACTED_QUERY_PARAMS).toEqual(expect.arrayContaining(CREDENTIAL_NAMES));
@@ -398,6 +406,54 @@ describe('redactText', () => {
     it('does not mistake ordinary dotted text for a JWT', () => {
       const text = 'see eyJ.only and a.b.c and version 1.2.3';
       expect(redactText(text)).toBe(text);
+    });
+  });
+});
+
+describe('redactText over-redaction', () => {
+  it.each([
+    'Basic authentication failed',
+    'Basic Auth required',
+    'basic settings page',
+    'Basic info',
+    'Basic realm',
+  ])('keeps a word after Basic in %s', (text) => {
+    expect(redactFull(text)).toBe(text);
+  });
+
+  it.each([
+    ['Basic dXNlcjpwYXNz', 'Basic REDACTED'],
+    ['Authorization header was Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ== end', 'Authorization header was Basic REDACTED end'],
+    ['basic user1234 end', 'basic REDACTED end'],
+  ])('still redacts a credential-like token after Basic in %s', (text, expected) => {
+    expect(redactFull(text)).toBe(expected);
+  });
+
+  it('always redacts the word after Bearer', () => {
+    expect(redactFull('Bearer token missing')).toBe('Bearer REDACTED missing');
+  });
+
+  describe('a name hidden by percent-encoding, with no ? in the text', () => {
+    it.each([
+      ['retry %74oken=abc123 now', 'retry token=REDACTED now'],
+      ['a=1&%74oken=abc123', 'a=1&token=REDACTED'],
+      ['%2574oken=abc123 x', 'token=REDACTED x'],
+      ['msg %70assword%3Dhunter2 end', 'msg password=REDACTED end'],
+    ])('redacts only the matched part of %s', (text, expected) => {
+      const out = redactFull(text);
+      expect(out).toBe(expected);
+      expect(out).not.toMatch(/abc123|hunter2/);
+    });
+
+    // Pinned: the rest of the text is shown decoded, because the match is found
+    // in the decoded view and the original positions are not tracked.
+    it('pins that the rest of the text comes out decoded', () => {
+      expect(redactFull('x%20y %74oken=abc123')).toBe('x y token=REDACTED');
+    });
+
+    // Pinned: with a ? in the text, everything after the first ? is replaced.
+    it('pins the behaviour with a ? in the text', () => {
+      expect(redactPatterns('/x?%74oken=abc123&a=1')).toBe('/x?REDACTED');
     });
   });
 });
@@ -769,8 +825,10 @@ describe('redactText with percent-encoded input', () => {
     });
   });
 
-  it('redacts the whole text when there is no query string', () => {
-    expect(redactText('%74oken=abc123')).toBe('REDACTED');
+  // Deliberate change (round 9): with no `?` to cut at, only the match is
+  // redacted. The text then comes out decoded.
+  it('redacts only the matched part when there is no query string', () => {
+    expect(redactText('%74oken=abc123')).toBe('token=REDACTED');
   });
 
   it('redacts the whole text when the encoded match is before the query string', () => {
@@ -834,7 +892,7 @@ describe('redactText with quoted, JSON and colon forms', () => {
     ['{"password": 12345, "a": 1}', '{"password": REDACTED, "a": 1}'],
     ['{"token":null}', '{"token":REDACTED}'],
     ["{'access_token': 'abc'}", "{'access_token': 'REDACTED'}"],
-    ['{"api_key":"k","code":"c"}', '{"api_key":"REDACTED","code":"REDACTED"}'],
+    ['{"api_key":"k","code":"c"}', '{"api_key":"REDACTED","code":"c"}'],
   ])('redacts the JSON value in %s', (text, expected) => {
     expect(redactText(text)).toBe(expected);
   });
@@ -883,8 +941,6 @@ describe('redactText with quoted, JSON and colon forms', () => {
   });
 
   it.each([
-    ['{"code":"c"}', '{"code":"REDACTED"}'],
-    ['{"code": 500}', '{"code": REDACTED}'],
     ["{'key': 'k'}", "{'key': 'REDACTED'}"],
     ['{"session": "s", "sid": "1"}', '{"session": "REDACTED", "sid": "REDACTED"}'],
   ])('still redacts a quoted JSON key of any listed name in %s', (text, expected) => {
@@ -892,8 +948,8 @@ describe('redactText with quoted, JSON and colon forms', () => {
   });
 
   it('still redacts the equals form of a weak name', () => {
-    expect(redactText('/x?code=abc&key=k&session=s&sid=1&auth=a')).toBe(
-      '/x?code=REDACTED&key=REDACTED&session=REDACTED&sid=REDACTED&auth=REDACTED',
+    expect(redactText('/x?key=k&session=s&sid=1&auth=a')).toBe(
+      '/x?key=REDACTED&session=REDACTED&sid=REDACTED&auth=REDACTED',
     );
   });
 

@@ -94,7 +94,11 @@ const PARAM_START = '(^|[?&;,#\\[{\\s"\'(])';
 // separator (PARAM_START), so it stays linear. The word must END the name:
 // `tokens`, `secretary` and `tokenCount` are left alone.
 const SUFFIX_NAME = String.raw`[A-Za-z0-9_-]{0,64}(?:token|secret|password|passwd|apikey|api_key|api-key|credential|private_key|private-key)`;
-const PARAM_NAMES = `(${SUFFIX_NAME}|${REDACTED_QUERY_PARAMS.map(escapeRegExp).join('|')})`;
+// `code` stays in REDACTED_QUERY_PARAMS for the http instrumentation (an OAuth
+// `?code=`), but not here: in free text `code=P2002` is a Prisma error code.
+// Query values of a URL are redacted whatever the name (redactUrl).
+const FREE_TEXT_NAMES = REDACTED_QUERY_PARAMS.filter((name) => name !== 'code');
+const PARAM_NAMES = `(${SUFFIX_NAME}|${FREE_TEXT_NAMES.map(escapeRegExp).join('|')})`;
 
 // A quoted value (the quotes are kept), or an unterminated quote up to the next
 // space, so `password='hunter2` cannot leave `hunter2` behind. Three more
@@ -182,9 +186,11 @@ function redactParamValue(
   return `${start}${name}${closeQuote}${operator}${replacement}`;
 }
 
-// An HTTP credential: the scheme word and the token68 that follows it. It
-// matches prose such as "Bearer token missing" as well, which is the safe side
-// to err on.
+// An HTTP credential: the scheme word and the token68 that follows it. A
+// `Bearer` word is always followed by a credential, so "Bearer token missing"
+// is redacted too, which is the safe side to err on. A `Basic` word is only
+// taken for a credential when the token looks like one (BASE64_LOOKING), so
+// "Basic authentication failed" stays readable.
 //
 // The scheme word must start a word, but `\b` is wrong for that: after a percent
 // escape (`%20Bearer`, `%22Bearer`, `%7BBearer`) the hex digit before it is a
@@ -192,7 +198,7 @@ function redactParamValue(
 // a complete `%XX`. Both lookbehinds have a fixed width.
 const SCHEME_START = '(?:(?<![A-Za-z])|(?<=%[0-9a-f]{2}))';
 const AUTH_SCHEME_CREDENTIAL = new RegExp(
-  `${SCHEME_START}(Bearer|Basic)(\\s+)[A-Za-z0-9\\-._~+/]+=*`,
+  `${SCHEME_START}(Bearer|Basic)(\\s+)([A-Za-z0-9\\-._~+/]+=*)`,
   'gi',
 );
 
@@ -300,7 +306,7 @@ function redactDirect(text: string, withSchemes = true): string {
   const out = shaped.replace(URL_USERINFO, `$1${REDACTED}:${REDACTED}@`);
   const schemed = withSchemes
     ? out
-        .replace(AUTH_SCHEME_CREDENTIAL, `$1$2${REDACTED}`)
+        .replace(AUTH_SCHEME_CREDENTIAL, redactEncodedAuthScheme)
         .replace(ENCODED_AUTH_SCHEME, redactEncodedAuthScheme)
     : out;
   return redactJwts(schemed)
@@ -392,14 +398,24 @@ const MAX_DECODE_ROUNDS = 3;
  * (ENCODED_AUTH_SCHEME).
  */
 function hasSensitiveWhenDecoded(text: string): boolean {
+  return redactedDecodedView(text) !== null;
+}
+
+/**
+ * The decoded view of `text` with its credentials redacted, or null when the
+ * decoded view holds nothing to redact. The result is the DECODED text: the
+ * match is found there, and the original positions are not tracked.
+ */
+function redactedDecodedView(text: string): string | null {
   let view = text;
   for (let round = 0; round < MAX_DECODE_ROUNDS; round++) {
     const decoded = decodeLenient(view);
-    if (decoded === view) return false;
-    if (redactDirect(decoded, false) !== decoded) return true;
+    if (decoded === view) return null;
+    const redacted = redactDirect(decoded, false);
+    if (redacted !== decoded) return redacted;
     view = decoded;
   }
-  return false;
+  return null;
 }
 
 /**
@@ -419,8 +435,9 @@ function hasSensitiveWhenDecoded(text: string): boolean {
  * A name hidden by percent-encoding (`%74oken=abc`, or a whole URL nested in
  * `?next=%2Fx%3Ftoken%3Dabc`) cannot be replaced in place, because the value
  * boundaries are not visible. When the decoded text holds a match, everything
- * after the first `?` is replaced (the whole text when there is no `?`, or
- * when the match sits before it).
+ * after the first `?` is replaced. With no `?` in the text, the decoded text
+ * is returned with the match redacted in it (the rest of the text comes out
+ * decoded).
  */
 export function redactText(text: string): string {
   return redactPatterns(redactUrlsInText(capText(text)));
@@ -433,10 +450,15 @@ export function redactText(text: string): string {
  */
 export function redactPatterns(text: string): string {
   let out = redactDirect(capText(text));
-  if (!hasSensitiveWhenDecoded(out)) return out;
+  const decodedView = redactedDecodedView(out);
+  if (decodedView === null) return out;
 
   const query = out.indexOf('?');
-  out = query === -1 ? REDACTED : `${out.slice(0, query + 1)}${REDACTED}`;
+  if (query === -1) {
+    // No query to cut at: keep the decoded view, with the match redacted in it.
+    return hasSensitiveWhenDecoded(decodedView) ? REDACTED : decodedView;
+  }
+  out = `${out.slice(0, query + 1)}${REDACTED}`;
   return hasSensitiveWhenDecoded(out) ? REDACTED : out;
 }
 
