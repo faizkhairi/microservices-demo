@@ -148,17 +148,22 @@ export class SearchService implements OnModuleInit {
 
   async deleteTask(taskId: string, seq?: number) {
     const versioning = this.versioning(seq);
-    await this.esService
-      .delete({ index: TASKS_INDEX, id: taskId, ...versioning })
-      .catch((err) => {
-        if (versioning.version !== undefined && isVersionConflict(err)) {
-          this.logStale('delete', taskId, versioning.version, err);
-        } else if (!isNotFound(err)) {
-          // A 404 is expected (the task may never have been indexed). Anything
-          // else was already swallowed before; now it is at least visible.
-          this.logger.warn(`Delete of task ${taskId} failed: ${(err as Error)?.message}`);
-        }
-      });
+    try {
+      await this.esService.delete({ index: TASKS_INDEX, id: taskId, ...versioning });
+    } catch (err) {
+      if (versioning.version !== undefined && isVersionConflict(err)) {
+        this.logStale('delete', taskId, versioning.version, err);
+        return;
+      }
+      // A 404 is expected: the task may never have been indexed, or the event
+      // is a replay. Anything else is a real failure, so rethrow it: the Kafka
+      // offset is then not committed and the event is redelivered (as for
+      // indexTask), instead of the task staying in the index forever.
+      if (isNotFound(err)) {
+        return;
+      }
+      throw err;
+    }
   }
 
   async search(query: string, userId?: string) {

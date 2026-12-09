@@ -71,10 +71,32 @@ describe('SearchService', () => {
   });
 
   describe('deleteTask', () => {
-    it('swallows a delete failure (e.g. task was never indexed) instead of throwing', async () => {
-      esService.delete.mockRejectedValue(new Error('404 Not Found'));
+    it('treats a 404 (the task was never indexed) as success', async () => {
+      esService.delete.mockRejectedValue(Object.assign(new Error('Not Found'), { meta: { statusCode: 404 } }));
 
       await expect(service.deleteTask('missing-task')).resolves.toBeUndefined();
+    });
+
+    it('rethrows a server error, so the Kafka offset is not committed and the event is retried', async () => {
+      esService.delete.mockRejectedValue(Object.assign(new Error('unavailable'), { meta: { statusCode: 503 } }));
+
+      await expect(service.deleteTask('task-1', 4)).rejects.toThrow('unavailable');
+    });
+
+    it('rethrows an error with no status, such as a connection failure', async () => {
+      esService.delete.mockRejectedValue(new Error('connect ECONNREFUSED'));
+
+      await expect(service.deleteTask('task-1')).rejects.toThrow('ECONNREFUSED');
+    });
+
+    it('rethrows a 409 that is not a version conflict', async () => {
+      esService.delete.mockRejectedValue(
+        Object.assign(new Error('conflict'), {
+          meta: { statusCode: 409, body: { error: { type: 'some_other_conflict', reason: 'x' } } },
+        }),
+      );
+
+      await expect(service.deleteTask('task-1', 4)).rejects.toThrow('conflict');
     });
   });
 
