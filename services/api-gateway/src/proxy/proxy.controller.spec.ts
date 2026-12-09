@@ -16,6 +16,7 @@ function makeReq(
   method = 'GET',
   subPath?: string,
   headers: Record<string, string> = { host: 'gateway', authorization: 'Bearer t' },
+  body: unknown = undefined,
 ): Request {
   return {
     method,
@@ -23,7 +24,7 @@ function makeReq(
     originalUrl: url,
     params: subPath === undefined ? {} : { 0: subPath },
     headers,
-    body: undefined,
+    body,
   } as unknown as Request;
 }
 
@@ -134,6 +135,57 @@ describe('ProxyController circuit breaking', () => {
       authorization: 'Bearer t',
       'content-type': 'application/json',
       'x-request-id': 'r1',
+    });
+  });
+
+  describe('request body', () => {
+    const json = { host: 'gateway', 'content-type': 'application/json' };
+
+    it.each(['GET', 'HEAD', 'OPTIONS'])('sends no data on a %s even when a body is present', async (method) => {
+      request.mockReturnValue(reply(200));
+
+      await controller.proxyTasks(
+        makeReq('/api/tasks/a', method, 'a', { ...json, 'content-length': '2' }, {}),
+        makeRes() as unknown as Response,
+      );
+
+      expect(request.mock.calls[0][0].data).toBeUndefined();
+    });
+
+    it('sends no data when the request had no body (parser leaves {})', async () => {
+      request.mockReturnValue(reply(200));
+
+      await controller.proxyTasks(
+        makeReq('/api/tasks/a', 'DELETE', 'a', { host: 'gateway' }, {}),
+        makeRes() as unknown as Response,
+      );
+
+      expect(request.mock.calls[0][0].data).toBeUndefined();
+    });
+
+    it('sends no data for content-length 0', async () => {
+      request.mockReturnValue(reply(200));
+
+      await controller.proxyTasks(
+        makeReq('/api/tasks', 'POST', undefined, { ...json, 'content-length': '0' }, {}),
+        makeRes() as unknown as Response,
+      );
+
+      expect(request.mock.calls[0][0].data).toBeUndefined();
+    });
+
+    it.each([
+      ['content-length', { 'content-length': '14' }],
+      ['transfer-encoding', { 'transfer-encoding': 'chunked' }],
+    ])('sends the parsed body when the request announced one by %s', async (_name, extra) => {
+      request.mockReturnValue(reply(200));
+
+      await controller.proxyTasks(
+        makeReq('/api/tasks', 'POST', undefined, { ...json, ...extra }, { title: 'x' }),
+        makeRes() as unknown as Response,
+      );
+
+      expect(request.mock.calls[0][0].data).toEqual({ title: 'x' });
     });
   });
 

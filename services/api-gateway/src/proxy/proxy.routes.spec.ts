@@ -323,3 +323,136 @@ describe('ProxyController breaker over real HTTP', () => {
     expect(request).not.toHaveBeenCalled();
   });
 });
+
+interface Recorded {
+  method: string;
+  url: string;
+  headers: http.IncomingHttpHeaders;
+  body: string;
+}
+
+/**
+ * The real HttpService against a recording downstream, so what is asserted is
+ * what actually crosses the wire, not what the controller passed to a stub.
+ */
+describe('ProxyController against a recording downstream', () => {
+  let app: INestApplication;
+  let gatewayPort: number;
+  let downstream: http.Server;
+  let recorded: Recorded[];
+  let savedUrl: string | undefined;
+
+  beforeAll(async () => {
+    recorded = [];
+    downstream = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (chunk) => chunks.push(chunk));
+      req.on('end', () => {
+        recorded.push({
+          method: req.method ?? '',
+          url: req.url ?? '',
+          headers: req.headers,
+          body: Buffer.concat(chunks).toString(),
+        });
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: true }));
+      });
+    });
+    await new Promise<void>((resolve) => downstream.listen(0, '127.0.0.1', resolve));
+
+    savedUrl = process.env.TASK_SERVICE_URL;
+    process.env.TASK_SERVICE_URL = `http://127.0.0.1:${(downstream.address() as AddressInfo).port}`;
+
+    const moduleRef = await Test.createTestingModule({ imports: [ProxyModule] }).compile();
+    app = moduleRef.createNestApplication();
+    await app.listen(0);
+    gatewayPort = (app.getHttpServer().address() as AddressInfo).port;
+  });
+
+  afterAll(async () => {
+    await app.close();
+    await new Promise((resolve) => downstream.close(resolve));
+    if (savedUrl === undefined) delete process.env.TASK_SERVICE_URL;
+    else process.env.TASK_SERVICE_URL = savedUrl;
+  });
+
+  beforeEach(() => {
+    recorded.length = 0;
+  });
+
+  function send(
+    method: string,
+    path: string,
+    options: { headers?: http.OutgoingHttpHeaders; chunks?: string[] } = {},
+  ): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: string }> {
+    return new Promise((resolve, reject) => {
+      const req = http.request(
+        { host: '127.0.0.1', port: gatewayPort, path, method, headers: options.headers },
+        (res) => {
+          let body = '';
+          res.on('data', (chunk) => (body += chunk));
+          res.on('end', () =>
+            resolve({ status: res.statusCode ?? 0, headers: res.headers, body }),
+          );
+        },
+      );
+      req.on('error', reject);
+      const chunks = options.chunks ?? [];
+      chunks.slice(0, -1).forEach((chunk) => req.write(chunk));
+      req.end(chunks.length ? chunks[chunks.length - 1] : undefined);
+    });
+  }
+
+  describe('request bodies', () => {
+    it.each(['GET', 'HEAD', 'OPTIONS'])(
+      'sends no body and no content headers on a %s',
+      async (method) => {
+        await send(method, '/api/tasks/abc');
+
+        expect(recorded).toHaveLength(1);
+        expect(recorded[0].body).toBe('');
+        for (const name of ['content-type', 'content-length', 'transfer-encoding']) {
+          expect(recorded[0].headers).not.toHaveProperty(name);
+        }
+      },
+    );
+
+    it('sends no body on a DELETE that had none', async () => {
+      await send('DELETE', '/api/tasks/abc');
+
+      expect(recorded[0].body).toBe('');
+      expect(recorded[0].headers).not.toHaveProperty('content-type');
+    });
+
+    it('sends no body on a POST with an empty body', async () => {
+      await send('POST', '/api/tasks', { headers: { 'content-length': 0 } });
+
+      // axios itself defaults a bodyless POST to a form content-type; the
+      // gateway must not send the parser's {} as JSON.
+      expect(recorded[0].body).toBe('');
+      expect(recorded[0].headers['content-type']).not.toContain('json');
+    });
+
+    it('still delivers a POST body intact', async () => {
+      const body = JSON.stringify({ title: 'a task', tags: ['x', 'y'] });
+      await send('POST', '/api/tasks', {
+        headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) },
+        chunks: [body],
+      });
+
+      expect(recorded[0].method).toBe('POST');
+      expect(recorded[0].headers['content-type']).toContain('application/json');
+      expect(JSON.parse(recorded[0].body)).toEqual({ title: 'a task', tags: ['x', 'y'] });
+    });
+
+    it('still delivers a DELETE body that was sent', async () => {
+      const body = JSON.stringify({ ids: [1, 2] });
+      await send('DELETE', '/api/tasks', {
+        headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) },
+        chunks: [body],
+      });
+
+      expect(JSON.parse(recorded[0].body)).toEqual({ ids: [1, 2] });
+    });
+  });
+});

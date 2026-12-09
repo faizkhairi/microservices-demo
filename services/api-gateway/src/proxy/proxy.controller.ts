@@ -57,6 +57,23 @@ function forwardableHeaders(headers: Record<string, string>): Record<string, str
   );
 }
 
+/** Methods whose requests carry no body (RFC 9110 section 9.3). */
+const BODYLESS_METHODS: ReadonlySet<string> = new Set(['GET', 'HEAD', 'OPTIONS', 'TRACE']);
+
+/**
+ * The body to forward, or undefined when the request had none. Nest's body
+ * parser leaves `{}` for a request without a body, and sending that would add
+ * a JSON body and content-type to a GET. A body counts as present when the
+ * client announced one with content-length > 0 or transfer-encoding, the same
+ * test the body parser itself uses.
+ */
+function forwardableBody(req: Request): unknown {
+  if (BODYLESS_METHODS.has(req.method.toUpperCase())) return undefined;
+  const hasBody =
+    Number(req.headers['content-length']) > 0 || req.headers['transfer-encoding'] !== undefined;
+  return hasBody ? req.body : undefined;
+}
+
 interface Target {
   /** Circuit breaker name, one breaker per downstream service. */
   name: string;
@@ -240,7 +257,7 @@ export class ProxyController {
         method: req.method,
         url,
         headers: forwardHeaders,
-        body: req.body,
+        body: forwardableBody(req),
       } satisfies ForwardRequest,
     );
 
