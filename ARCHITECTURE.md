@@ -10,11 +10,11 @@
 ## Executive Summary
 
 A **7-service microservices architecture** showcasing:
-- **API Gateway pattern**: Single entry point with routing and circuit breaking
+- **API Gateway pattern**: Entry point for the auth, user, task and notification APIs, with routing and a circuit breaker per service
 - **Service decomposition**: Domain-driven design with clear service boundaries
 - **Database per service**: Each service owns its data (PostgreSQL per service)
 - **Message-driven architecture**: Async processing with BullMQ + Redis
-- **JWT authentication**: Secure inter-service communication
+- **JWT authentication**: Each service verifies the user token itself; the queue worker calls the notification service with a service-scoped token
 - **Docker orchestration**: Multi-container local development environment
 - **Modern stack**: NestJS, Prisma ORM, PostgreSQL, Redis
 
