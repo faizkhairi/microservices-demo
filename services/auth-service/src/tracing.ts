@@ -722,18 +722,36 @@ const COMMAND_ATTRIBUTES = ['process.command', 'process.command_args', 'process.
  * everything after them with one REDACTED. The arguments are not inspected: a
  * secret can sit under any flag name, in `--x=v`, `--x v`, `-xv` or an
  * environment style `NAME=value`, so what follows the script is dropped by
- * position. The second token is the script only when it is not a flag; with a
- * flag in its place nothing but the executable is kept.
+ * position. The node flags of this process (process.execArgv) sit between the
+ * executable and the script: their names are kept, their `=value` and separate
+ * arguments are dropped. The script is the token after them, kept only when it is
+ * not a flag; with a flag in its place nothing but the executable and the node
+ * flag names are kept.
  */
 function redactCommandTokens(tokens: unknown[]): unknown[] {
   if (tokens.length === 0) return tokens;
-  const keepScript = typeof tokens[1] === 'string' && !tokens[1].startsWith('-');
-  const kept = tokens.slice(0, keepScript ? 2 : 1);
-  const dropped = tokens.length - kept.length;
-  return [
-    ...kept.map((token) => (typeof token === 'string' ? redactText(token) : token)),
-    ...(dropped > 0 ? [REDACTED] : []),
-  ];
+  const scrub = (token: unknown) => (typeof token === 'string' ? redactText(token) : token);
+
+  // The SDK writes [argv0, ...process.execArgv, ...argv.slice(1)], so the script
+  // follows the node flags of this process. They count only when the command
+  // really starts with them.
+  const execArgv = process.execArgv;
+  const hasFlags =
+    execArgv.length > 0 && execArgv.every((flag, index) => tokens[index + 1] === flag);
+  const flags = hasFlags ? execArgv : [];
+
+  const kept: unknown[] = [tokens[0]];
+  let dropped = 0;
+  for (const flag of flags) {
+    // `--inspect=host:port` keeps its name; the argument of a flag is dropped.
+    if (flag.startsWith('-')) kept.push(flag.split('=')[0]);
+    else dropped++;
+  }
+  const script = tokens[1 + flags.length];
+  const keepScript = typeof script === 'string' && !script.startsWith('-');
+  if (keepScript) kept.push(script);
+  dropped += tokens.length - (1 + flags.length) - (keepScript ? 1 : 0);
+  return [...kept.map(scrub), ...(dropped > 0 ? [REDACTED] : [])];
 }
 
 // A quoted token (an executable path with a space in it) or a run of non-space

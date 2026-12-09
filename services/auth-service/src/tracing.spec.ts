@@ -1531,6 +1531,68 @@ describe('redactSpan resource attributes', () => {
     return resourceOf(span).attributes['process.command_line'];
   };
 
+  describe('node flags in front of the script', () => {
+    // The SDK builds process.command_args as [argv0, ...execArgv, ...argv.slice(1)],
+    // so the script sits after the node flags of THIS process.
+    const original = process.execArgv;
+    const withExecArgv = (execArgv: string[], work: () => void) => {
+      process.execArgv = execArgv;
+      try {
+        work();
+      } finally {
+        process.execArgv = original;
+      }
+    };
+
+    it('keeps the flag names and the script', () => {
+      withExecArgv(['--enable-source-maps'], () => {
+        expect(argsOf(['node', '--enable-source-maps', 'dist/main'])).toEqual([
+          'node',
+          '--enable-source-maps',
+          'dist/main',
+        ]);
+        expect(argsOf(['node', '--enable-source-maps', 'dist/main', '--token=abc123'])).toEqual([
+          'node',
+          '--enable-source-maps',
+          'dist/main',
+          'REDACTED',
+        ]);
+      });
+    });
+
+    it('drops the =value of a flag and the value argument of a flag', () => {
+      withExecArgv(['--inspect=0.0.0.0:9229', '-r', 'ts-node/register'], () => {
+        expect(
+          argsOf(['node', '--inspect=0.0.0.0:9229', '-r', 'ts-node/register', 'dist/main']),
+        ).toEqual(['node', '--inspect', '-r', 'dist/main', 'REDACTED']);
+      });
+    });
+
+    it('does the same for a command line string', () => {
+      withExecArgv(['--enable-source-maps'], () => {
+        expect(lineOf('node --enable-source-maps dist/main --password hunter2')).toBe(
+          'node --enable-source-maps dist/main REDACTED',
+        );
+      });
+    });
+
+    it('ignores execArgv when the command does not start with those flags', () => {
+      withExecArgv(['--enable-source-maps'], () => {
+        expect(argsOf(['node', 'dist/main', '--token=abc123'])).toEqual([
+          'node',
+          'dist/main',
+          'REDACTED',
+        ]);
+      });
+    });
+
+    it('keeps only the flags when there is no script', () => {
+      withExecArgv(['--enable-source-maps'], () => {
+        expect(argsOf(['node', '--enable-source-maps'])).toEqual(['node', '--enable-source-maps']);
+      });
+    });
+  });
+
   describe('every string resource attribute', () => {
     const resourceWith = (raw: Record<string, unknown>) => {
       const span = { name: 'n', resource: new FakeResource(raw) };
