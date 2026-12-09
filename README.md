@@ -271,6 +271,10 @@ npm run test:e2e
   real PostgreSQL, because there is no Docker in this environment. Its unit tests use a mocked `$transaction`,
   `$queryRaw` and `$executeRaw`, and check the statement text by substring and the call order. They prove the
   shape (lock first, then update, in one READ COMMITTED transaction), not the locking behaviour itself.
+  Replaying one row by id is refused when an earlier dead-lettered KAFKA row of the same task is not part of
+  the run, because sending the later row first would leave the earlier one out of order. The refusal names the
+  earlier row: replay it first, include it with `--all`, or use `--force`. `--all`, `--force` and BULLMQ rows
+  skip this lookup.
   Run the replay with the relay's environment: the retention refusal reads `OUTBOX_RETENTION_HOURS` and the
   transaction timeout is derived from `OUTBOX_PUBLISH_TIMEOUT_MS` (the relay's lock hold plus a margin, so a
   raised publish timeout is covered). Those are the only two variables read; another bad `OUTBOX_*` value does
