@@ -609,7 +609,7 @@ describe('redactSpan', () => {
     redactSpan(span as never);
 
     expect(JSON.stringify(span)).not.toContain(SECRET);
-    expect(span.attributes['url.full']).toBe('/x?token=REDACTED&keep=1');
+    expect(span.attributes['url.full']).toBe('/x?token=REDACTED&keep=REDACTED');
     expect(span.attributes.list).toEqual(['a?token=REDACTED', 'b']);
     expect(span.attributes.count).toBe(3);
     expect(span.attributes.flag).toBe(true);
@@ -620,6 +620,97 @@ describe('redactSpan', () => {
     const span = { name: 'plain' };
     expect(() => redactSpan(span as never)).not.toThrow();
     expect(span.name).toBe('plain');
+  });
+});
+
+// URL attributes are redacted by their structure: every query value goes, the
+// names stay, so no list of credential names has to be right.
+describe('redactSpan URL attributes', () => {
+  const redactAttribute = (key: string, value: unknown) => {
+    const span = { name: 'n', attributes: { [key]: value } as Record<string, unknown> };
+    redactSpan(span as never);
+    return span.attributes[key];
+  };
+
+  it.each([
+    ['url.full', 'https://h/x?accessToken=abc&page=2', 'https://h/x?accessToken=REDACTED&page=REDACTED'],
+    ['http.url', 'http://h:3000/x?refreshToken=abc&page=2', 'http://h:3000/x?refreshToken=REDACTED&page=REDACTED'],
+    ['http.target', '/x?accessToken=abc&page=2', '/x?accessToken=REDACTED&page=REDACTED'],
+    ['url.original', '/x?csrf_token=abc&q=a%20b', '/x?csrf_token=REDACTED&q=REDACTED'],
+    ['url.full', 'https://h/x?a=1;b=2', 'https://h/x?a=REDACTED;b=REDACTED'],
+    ['url.full', 'https://h/x?flag&a=1&empty=', 'https://h/x?flag&a=REDACTED&empty=REDACTED'],
+    ['url.full', 'https://h/x?next=%2Fy%3Ftoken%3Dabc', 'https://h/x?next=REDACTED'],
+    ['url.full', 'https://h/x?a=b=c', 'https://h/x?a=REDACTED'],
+  ])('redacts every query value of %s (%s)', (key, value, expected) => {
+    const out = redactAttribute(key, value);
+    expect(out).toBe(expected);
+    expect(String(out)).not.toMatch(/abc|page=2|a%20b/);
+  });
+
+  it.each([
+    ['url.query', 'accessToken=abc&page=2', 'accessToken=REDACTED&page=REDACTED'],
+    ['url.query', '?accessToken=abc&page=2', '?accessToken=REDACTED&page=REDACTED'],
+    ['url.query', '', ''],
+  ])('redacts the query string in %s (%s)', (key, value, expected) => {
+    expect(redactAttribute(key, value)).toBe(expected);
+  });
+
+  it('drops the fragment value', () => {
+    expect(redactAttribute('url.full', 'https://h/x?a=1#access_token=abc')).toBe(
+      'https://h/x?a=REDACTED#REDACTED',
+    );
+    expect(redactAttribute('url.full', 'https://h/x#section')).toBe('https://h/x#REDACTED');
+    expect(redactAttribute('url.fragment', 'access_token=abc')).toBe('REDACTED');
+  });
+
+  it.each([
+    ['https://user:pass@h/x?a=1', 'https://REDACTED:REDACTED@h/x?a=REDACTED'],
+    ['https://tok@h/x', 'https://REDACTED@h/x'],
+    ['https://a:b@c@h/x', 'https://REDACTED:REDACTED@h/x'],
+  ])('keeps the userinfo redaction (%s)', (value, expected) => {
+    expect(redactAttribute('url.full', value)).toBe(expected);
+  });
+
+  it('leaves a URL with no query, fragment or userinfo as it is', () => {
+    expect(redactAttribute('url.full', 'https://h:8080/a/b')).toBe('https://h:8080/a/b');
+    expect(redactAttribute('http.target', '/a/b')).toBe('/a/b');
+  });
+
+  it('treats any attribute whose value is a URL with a query as a URL', () => {
+    expect(redactAttribute('app.callback', 'https://h/cb?x=1&y=2')).toBe(
+      'https://h/cb?x=REDACTED&y=REDACTED',
+    );
+    expect(redactAttribute('app.next', '/cb?x=1&y=2#top')).toBe('/cb?x=REDACTED&y=REDACTED#REDACTED');
+  });
+
+  it('does not take a sentence with a question mark for a URL', () => {
+    expect(redactAttribute('app.note', 'is it done? yes')).toBe('is it done? yes');
+    expect(redactAttribute('app.note', 'page 2? a=1')).toBe('page 2? a=1');
+  });
+
+  it('redacts each element of an array', () => {
+    expect(redactAttribute('url.full', ['https://h/x?a=1', 'https://h/y'])).toEqual([
+      'https://h/x?a=REDACTED',
+      'https://h/y',
+    ]);
+  });
+
+  it('applies to event and link attributes as well', () => {
+    const span = {
+      name: 'n',
+      events: [{ name: 'e', attributes: { 'url.full': 'https://h/x?a=1' } }],
+      links: [{ attributes: { 'http.target': '/x?b=2' } }],
+    };
+    redactSpan(span as never);
+    expect(span.events[0].attributes['url.full']).toBe('https://h/x?a=REDACTED');
+    expect(span.links[0].attributes['http.target']).toBe('/x?b=REDACTED');
+  });
+
+  it('still runs the free-text rules on the rest of the value', () => {
+    const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl';
+    expect(redactAttribute('url.full', `https://h/${jwt}/x?a=1`)).toBe(
+      'https://h/REDACTED/x?a=REDACTED',
+    );
   });
 });
 
@@ -1065,7 +1156,7 @@ describe('RedactingSpanExporter', () => {
       done,
     );
 
-    expect(String(exported[0])).toContain('token=REDACTED&keep=1');
+    expect(String(exported[0])).toContain('token=REDACTED&keep=REDACTED');
     expect(String(exported[0])).not.toContain('s3cret');
     expect(done).toHaveBeenCalledWith({ code: 0 });
   });

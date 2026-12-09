@@ -359,12 +359,81 @@ function isSensitiveHeaderAttribute(key: string): boolean {
 const redactWholeValue = (value: unknown): unknown =>
   Array.isArray(value) ? value.map(() => REDACTED) : REDACTED;
 
+// URLs are redacted by their structure, not by credential names: every query
+// value is replaced and the names stay, so a secret under a name nobody listed
+// (`?accessToken=`, `?x=`) cannot get through. The userinfo and the fragment
+// go too. A query part with no `=` is a bare name (`?debug`) and stays.
+const URL_ATTRIBUTES = new Set([
+  'url.full',
+  'url.original',
+  'url.path',
+  'http.url',
+  'http.target',
+  'http.request.url',
+]);
+const QUERY_ATTRIBUTES = new Set(['url.query', 'http.query']);
+const FRAGMENT_ATTRIBUTES = new Set(['url.fragment']);
+
+// A value that is a URL or a path with a query: no whitespace, and either a
+// scheme or a leading slash.
+const URL_WITH_QUERY = /^(?:[a-z][a-z0-9+.-]*:\/\/|\/)[^\s?]*\?[^\s]*$/i;
+const URL_SCHEME_AUTHORITY = /^([a-z][a-z0-9+.-]*:\/\/)([^/]*)/i;
+
+function redactQueryString(query: string): string {
+  return query
+    .split(/([&;])/)
+    .map((part, index) => {
+      if (index % 2 === 1) return part;
+      const equals = part.indexOf('=');
+      return equals === -1 ? part : `${part.slice(0, equals + 1)}${REDACTED}`;
+    })
+    .join('');
+}
+
+function redactAuthority(base: string): string {
+  const match = URL_SCHEME_AUTHORITY.exec(base);
+  if (!match) return base;
+  const at = match[2].lastIndexOf('@');
+  if (at === -1) return base;
+  const userinfo = match[2].slice(0, at);
+  const replacement = userinfo.includes(':') ? `${REDACTED}:${REDACTED}` : REDACTED;
+  return `${match[1]}${replacement}${base.slice(match[1].length + at)}`;
+}
+
+function redactUrl(url: string): string {
+  const hash = url.indexOf('#');
+  const head = hash === -1 ? url : url.slice(0, hash);
+  let fragment = '';
+  if (hash !== -1) fragment = hash === url.length - 1 ? '#' : `#${REDACTED}`;
+
+  const question = head.indexOf('?');
+  const base = redactAuthority(question === -1 ? head : head.slice(0, question));
+  const query = question === -1 ? '' : `?${redactQueryString(head.slice(question + 1))}`;
+  return `${base}${query}${fragment}`;
+}
+
+function redactAttributeString(key: string, value: string): string {
+  if (QUERY_ATTRIBUTES.has(key)) {
+    const lead = value.startsWith('?') ? '?' : '';
+    return redactText(`${lead}${redactQueryString(value.slice(lead.length))}`);
+  }
+  if (FRAGMENT_ATTRIBUTES.has(key)) return value === '' ? value : REDACTED;
+  if (URL_ATTRIBUTES.has(key) || URL_WITH_QUERY.test(value)) return redactText(redactUrl(value));
+  return redactText(value);
+}
+
+function redactAttributeValue(key: string, value: unknown): unknown {
+  if (typeof value === 'string') return redactAttributeString(key, value);
+  if (Array.isArray(value)) return value.map((item) => redactAttributeValue(key, item));
+  return value;
+}
+
 function redactAttributes(attributes: Record<string, unknown> | undefined): void {
   if (!attributes) return;
   for (const key of Object.keys(attributes)) {
     attributes[key] = isSensitiveHeaderAttribute(key)
       ? redactWholeValue(attributes[key])
-      : redactValue(attributes[key]);
+      : redactAttributeValue(key, attributes[key]);
   }
 }
 

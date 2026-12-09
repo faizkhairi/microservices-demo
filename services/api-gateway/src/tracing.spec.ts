@@ -187,8 +187,8 @@ describe('Trace context through a proxied request', () => {
     const client = spans.find((s) => s.kind === KIND_CLIENT);
 
     // Positive checks first: the spans exist and still carry the other params.
-    expect(attr(server!, 'url.query')).toBe('token=REDACTED&keep=1');
-    expect(attr(client!, 'url.full')).toContain('token=REDACTED&keep=1');
+    expect(attr(server!, 'url.query')).toBe('token=REDACTED&keep=REDACTED');
+    expect(attr(client!, 'url.full')).toContain('token=REDACTED&keep=REDACTED');
     // Nothing exported for this trace contains the secret, in any attribute,
     // span name or event. This runs with the full auto-instrumentation set, so
     // it also covers the nestjs-core request span that copies the raw URL.
