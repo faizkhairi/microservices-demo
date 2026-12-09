@@ -302,6 +302,43 @@ describe('Auth endpoints over HTTP', () => {
     expect(prisma.refreshTokens.some((r) => r.userId === victim.user.id)).toBe(true);
   });
 
+  describe('logout', () => {
+    it('answers 200 on a second logout with the same token and keeps other sessions', async () => {
+      const { refreshToken, user } = await registerAndLogin('double-logout@example.com');
+      const other = await call('POST', '/auth/login', {
+        body: { email: 'double-logout@example.com', password: 'correct-horse-battery' },
+      });
+
+      const first = await call('POST', '/auth/logout', { body: { refreshToken } });
+      const second = await call('POST', '/auth/logout', { body: { refreshToken } });
+
+      expect(first.status).toBe(200);
+      expect(second.status).toBe(200);
+      expect(second.json).toEqual(first.json);
+      expect(prisma.refreshTokens.filter((r) => r.userId === user.id).map((r) => r.token)).toEqual([
+        other.json.refreshToken,
+      ]);
+    });
+
+    it('answers 200 for a token that was never issued, the same as for a real one', async () => {
+      const res = await call('POST', '/auth/logout', { body: { refreshToken: 'never-issued' } });
+
+      expect(res.status).toBe(200);
+      expect(res.json).toEqual({ message: 'Logout successful' });
+    });
+
+    it('answers 200 to both of two concurrent logouts with the same token', async () => {
+      const { refreshToken } = await registerAndLogin('race-logout@example.com');
+
+      const [a, b] = await Promise.all([
+        call('POST', '/auth/logout', { body: { refreshToken } }),
+        call('POST', '/auth/logout', { body: { refreshToken } }),
+      ]);
+
+      expect([a.status, b.status]).toEqual([200, 200]);
+    });
+  });
+
   describe('token issuer and secret', () => {
     it('rejects a user token signed with SERVICE_JWT_SECRET', async () => {
       const { user } = await registerAndLogin('svc-secret@example.com');

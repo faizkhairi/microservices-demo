@@ -181,19 +181,16 @@ export class AuthService {
   }
 
   /**
-   * Logout user by deleting refresh token
+   * Logout user by deleting refresh token.
+   *
+   * Always succeeds, whether or not the token is known, so a second logout
+   * (or a retry) is not an error and the endpoint does not reveal which
+   * tokens exist. The delete is by token value, so there is no read followed
+   * by a delete that could lose a race and throw P2025.
    */
   async logout(refreshToken: string) {
-    const storedToken = await this.prisma.refreshToken.findUnique({
+    await this.prisma.refreshToken.deleteMany({
       where: { token: refreshToken },
-    });
-
-    if (!storedToken) {
-      throw new NotFoundException('Refresh token not found');
-    }
-
-    await this.prisma.refreshToken.delete({
-      where: { id: storedToken.id },
     });
 
     return {

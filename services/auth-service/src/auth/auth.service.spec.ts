@@ -382,21 +382,21 @@ describe('AuthService', () => {
   });
 
   describe('logout', () => {
-    it('deletes the refresh token when it exists', async () => {
-      prisma.refreshToken.findUnique.mockResolvedValue({ id: 'rt-1', token: 'tok' });
-      prisma.refreshToken.delete.mockResolvedValue({});
+    it('deletes the refresh token by its value', async () => {
+      prisma.refreshToken.deleteMany.mockResolvedValue({ count: 1 });
 
       const result = await service.logout('tok');
 
       expect(result.message).toBe('Logout successful');
-      expect(prisma.refreshToken.delete).toHaveBeenCalledWith({ where: { id: 'rt-1' } });
+      expect(prisma.refreshToken.deleteMany).toHaveBeenCalledWith({ where: { token: 'tok' } });
+      expect(prisma.refreshToken.findUnique).not.toHaveBeenCalled();
+      expect(prisma.refreshToken.delete).not.toHaveBeenCalled();
     });
 
-    it('throws NotFoundException when the refresh token is unknown', async () => {
-      prisma.refreshToken.findUnique.mockResolvedValue(null);
+    it.each([0, 1])('succeeds when the delete removed %i rows (no existence oracle)', async (count) => {
+      prisma.refreshToken.deleteMany.mockResolvedValue({ count });
 
-      await expect(service.logout('unknown')).rejects.toBeInstanceOf(NotFoundException);
-      expect(prisma.refreshToken.delete).not.toHaveBeenCalled();
+      await expect(service.logout('whatever')).resolves.toEqual({ message: 'Logout successful' });
     });
   });
 
