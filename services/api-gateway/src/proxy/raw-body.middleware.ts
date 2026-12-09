@@ -149,6 +149,17 @@ export function rawBody({
       if (!rejected) respond(400, 'Bad Request', 'Request body could not be read');
     };
 
+    // Attached first so an early 'error' is never unhandled; it does nothing
+    // once the exchange has settled.
+    req.on('error', onError);
+
+    if (announced > drainCap) {
+      // Too much to be worth draining: answer and let the connection close.
+      rejected = true;
+      settle();
+      respond(413, 'Payload Too Large', 'Request body too large');
+      return;
+    }
     if (announced > limit) {
       rejected = true;
       respond(413, 'Payload Too Large', 'Request body too large', false);
@@ -160,6 +171,5 @@ export function rawBody({
     req.on('data', onData);
     req.on('end', onEnd);
     req.on('close', onClose);
-    req.on('error', onError);
   };
 }

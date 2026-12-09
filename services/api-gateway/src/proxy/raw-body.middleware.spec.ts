@@ -117,6 +117,54 @@ describe('rawBody middleware', () => {
       expect(nextCalls).toHaveLength(0);
     });
 
+    it('drains a body of exactly twice the limit and keeps the connection', async () => {
+      const res = (await send({ 'content-length': 2000, connection: 'keep-alive' }, (req) => req.end(Buffer.alloc(2000, 0x61)))) as {
+        status: number;
+        headers: http.IncomingHttpHeaders;
+      };
+
+      expect(res.status).toBe(413);
+      expect(res.headers.connection).not.toBe('close');
+      expect(requests[0].readableEnded).toBe(true);
+      expect(nextCalls).toHaveLength(0);
+    });
+
+    it('drains a chunked body of exactly twice the limit', async () => {
+      const res = (await send({ 'transfer-encoding': 'chunked', connection: 'keep-alive' }, (req) => {
+        req.write(Buffer.alloc(1000, 0x61));
+        req.end(Buffer.alloc(1000, 0x61));
+      })) as { status: number; headers: http.IncomingHttpHeaders };
+
+      expect(res.status).toBe(413);
+      expect(res.headers.connection).not.toBe('close');
+      expect(requests[0].readableEnded).toBe(true);
+    });
+
+    it('closes the socket for a chunked body one byte past twice the limit', async () => {
+      const result = await send({ 'transfer-encoding': 'chunked', connection: 'keep-alive' }, (req) => {
+        req.write(Buffer.alloc(1000, 0x61));
+        req.write(Buffer.alloc(1001, 0x61));
+        req.on('error', () => undefined);
+      });
+
+      expect('status' in result ? result.status : 413).toBe(413);
+      await until(() => requests[0].destroyed);
+      expect(nextCalls).toHaveLength(0);
+    });
+
+    it('answers 413 with Connection: close, without draining, when the announced length is past twice the limit', async () => {
+      // Announces 2001 bytes but sends 100: the answer must not wait for more.
+      const res = (await send({ 'content-length': 2001, connection: 'keep-alive' }, (req) => req.write(Buffer.alloc(100, 0x61)))) as {
+        status: number;
+        headers: http.IncomingHttpHeaders;
+      };
+
+      expect(res.status).toBe(413);
+      expect(res.headers.connection).toBe('close');
+      expect(nextCalls).toHaveLength(0);
+      expect(uncaught).toEqual([]);
+    });
+
     it('closes the socket once more than twice the limit has been sent', async () => {
       const result = await send({ 'transfer-encoding': 'chunked', connection: 'keep-alive' }, (req) => {
         const timer = setInterval(() => req.write(Buffer.alloc(500, 0x61)), 5);
@@ -201,7 +249,7 @@ describe('rawBody middleware', () => {
 
     it('closes the socket of an oversized upload that stalls while being drained', async () => {
       options = { limit: 1000, idleTimeoutMs: 150 };
-      const result = await send({ 'content-length': 5000, connection: 'keep-alive' }, (req) =>
+      const result = await send({ 'content-length': 1500, connection: 'keep-alive' }, (req) =>
         req.write(Buffer.alloc(1200, 0x61)),
       );
       expect('status' in result ? result.status : 413).toBe(413);
