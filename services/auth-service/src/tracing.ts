@@ -5,14 +5,16 @@ import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';
 
 /*
  * What is redacted, and how far to trust it. ARCHITECTURE.md (Tracing) has the
- * full table; each limit below is pinned by a spec.
+ * full table and the same list of limits (a spec keeps the two lists equal).
  *
  * EXACT, by structure (no name list):
  *  - URL attributes: every query value, matrix parameter values, query parts
- *    with no `=`, the userinfo and the fragment. Path segments are NOT touched;
+ *    with no value (`?abc`, `?abc==`), the userinfo and the fragment. Path
+ *    segments are NOT touched. The paging names keep a plain value;
  *  - header attributes: an allowlist of safe names, everything else is replaced;
  *  - any attribute whose key ends in a credential word (`login.password`);
- *  - db.statement and db.query.text: string and numeric literals become `?`;
+ *  - db.statement and db.query.text: string and numeric literals become `?`
+ *    (comments are skipped, kept as text);
  *  - process.command, process.command_args and process.command_line: the
  *    executable, the node flag names and the script are kept.
  *
@@ -21,17 +23,26 @@ import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';
  * URLs, credential names, `Bearer`/`Basic` values, JWTs, fixed secret shapes
  * and URL userinfo in prose. It cannot know what a secret looks like, so it
  * will miss some. Known limits:
- *  - path segments, in URLs and in text;
- *  - an encoded scheme word (`%42earer`);
- *  - a literal space or an encoded space inside a credential;
- *  - a space around the equals sign (`password = x`);
- *  - an unquoted colon value keeps every word after the first;
- *  - a quoted value that holds escaped quotes;
- *  - an attribute value that is an object;
- *  - the segments after the third of a JWE;
- *  - a name that does not end in a credential word, or has a prefix over 64
- *    characters;
- *  - a double-quoted word in a SQL statement (read as an identifier).
+ *  - path segments are kept, in URLs and in free text (`/reset/<token>/confirm`)
+ *  - a Redis key or other non-SQL command: only quoted and number-led values are replaced, so `reset:<token>` passes
+ *  - a secret in prose (`the password is x`) or under a weak name (`pw=x`, `pin=x`, `secret_value=x`, `tokens=x`)
+ *  - a name with more than 64 characters before its credential word
+ *  - `code=` in free text is not redacted (it is usually an error code); in a URL query every value is
+ *  - an encoded scheme word (`%42earer abc`)
+ *  - a literal space or an encoded space inside a credential (`Bearer%20ab%20c123` leaves `c123`)
+ *  - a space around the equals sign (`password = x`)
+ *  - an unquoted colon value keeps every word after the first (`password: my secret` leaves `secret`)
+ *  - a quoted value that holds escaped quotes stops at the first one
+ *  - an attribute value that is an object (not a string or an array of strings) is not looked into
+ *  - the segments after the third of a JWE
+ *  - a SQL double-quoted word is read as an identifier
+ *  - SQL comment text is kept (only the free-text rules run on it)
+ *  - a backslash does not escape a quote in a plain SQL `'...'` literal
+ *  - a dollar-quote tag longer than 64 characters is not recognised
+ *  - in free text the userinfo of a URL runs to the last `@` of the word, so an `@` later in it (`?email=a@b.c`) takes the text before it
+ *  - in a URL attribute the userinfo ends at the first `/` after `scheme://`, and a `file:` URL has none
+ *  - text over 32 KB is cut at the last break before the cap (a word over 1024 characters loses its last 1024) and marked `[TRUNCATED]`
+ *  - a delimiter encoded twice in front of a scheme word (listed in an earlier review, not reproduced)
  * Keep secrets out of URL paths, span names and messages at the source.
  */
 

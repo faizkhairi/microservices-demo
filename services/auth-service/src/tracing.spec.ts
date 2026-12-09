@@ -1,4 +1,6 @@
 import { EventEmitter } from 'events';
+import { existsSync, readFileSync } from 'fs';
+import { join } from 'path';
 import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { SpanStatusCode } from '@opentelemetry/api';
 import { resources, tracing } from '@opentelemetry/sdk-node';
@@ -2157,10 +2159,83 @@ describe('documented limits of the free-text scrubber', () => {
     leaks('tokens=hunter2', 'hunter2');
   });
 
+  it('does not find a secret in a Redis key unless it starts with a digit', () => {
+    const redactStatement = (statement: string) => {
+      const span = { name: 'n', attributes: { 'db.statement': statement } };
+      redactSpan(span as never);
+      return span.attributes['db.statement'];
+    };
+    expect(redactStatement('GET reset:abcdef0123')).toBe('GET reset:abcdef0123');
+    expect(redactStatement('GET reset:9f86d081884c')).toBe('GET reset:?');
+  });
+
+  it('does not find a secret in prose, or under a weak name', () => {
+    leaks('the password is hunter2', 'hunter2');
+    leaks('pin=4821 pw=hunter2', 'hunter2');
+  });
+
+  it('does not redact code= in free text, but does in a URL query', () => {
+    expect(redactFull('failed code=P2002')).toBe('failed code=P2002');
+    const span = { name: 'n', attributes: { 'url.full': 'https://h/cb?code=abc123' } };
+    redactSpan(span as never);
+    expect(span.attributes['url.full']).toBe('https://h/cb?code=REDACTED');
+  });
+
+  it('keeps the text of a SQL comment, and does not read a dollar tag over 64 characters', () => {
+    const redactStatement = (statement: string) => {
+      const span = { name: 'n', attributes: { 'db.statement': statement } };
+      redactSpan(span as never);
+      return String(span.attributes['db.statement']);
+    };
+    expect(redactStatement('SELECT 1 /* hunter2 */')).toContain('hunter2');
+    const tag = `$${'a'.repeat(65)}$`;
+    expect(redactStatement(`SELECT ${tag}hunter2${tag}`)).toContain('hunter2');
+  });
+
   it('treats a double-quoted word in a statement as an identifier', () => {
     const span = { name: 'n', attributes: { 'db.statement': 'SELECT 1 WHERE a = "hunter2"' } };
     redactSpan(span as never);
     expect(span.attributes['db.statement']).toBe('SELECT ? WHERE a = "hunter2"');
+  });
+});
+
+// The list of limits is written twice, in the header of tracing.ts and in
+// ARCHITECTURE.md (Tracing). The two must say the same.
+describe('the list of limits in the docs', () => {
+  const architecture = join(__dirname, '..', '..', '..', 'ARCHITECTURE.md');
+  const bullets = (lines: string[], from: RegExp, to: RegExp, bullet: RegExp) => {
+    const start = lines.findIndex((line) => from.test(line));
+    const end = lines.findIndex((line, index) => index > start && to.test(line));
+    return lines
+      .slice(start + 1, end)
+      .map((line) => bullet.exec(line)?.[1])
+      .filter((item): item is string => item !== undefined);
+  };
+  const headerLimits = () =>
+    bullets(
+      readFileSync(join(__dirname, 'tracing.ts'), 'utf8').split(/\r?\n/),
+      /Known limits:/,
+      /Keep secrets out of URL paths/,
+      /^ \*  - (.+)$/,
+    );
+
+  it('has a list in the header of tracing.ts', () => {
+    expect(headerLimits().length).toBeGreaterThanOrEqual(15);
+  });
+
+  it('claims no more than it has: nothing says every limit is pinned', () => {
+    const header = readFileSync(join(__dirname, 'tracing.ts'), 'utf8');
+    expect(header).not.toMatch(/each (?:limit )?(?:below )?(?:is )?pinned/i);
+  });
+
+  (existsSync(architecture) ? it : it.skip)('is the same list as the one in ARCHITECTURE.md', () => {
+    const docs = bullets(
+      readFileSync(architecture, 'utf8').split(/\r?\n/),
+      /The known limits of the free-text scrubber/,
+      /Keep secrets out of those places/,
+      /^- (.+)$/,
+    );
+    expect(docs).toEqual(headerLimits());
   });
 });
 

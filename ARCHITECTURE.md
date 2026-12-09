@@ -818,28 +818,37 @@ docker compose up
 
 | Where the value sits | What is replaced | Trust |
 |---|---|---|
-| `url.full`, `url.original`, `url.path`, `http.url`, `http.target`, `http.request.url`, `url.query`, `http.query`, `url.fragment`, and any other string that has no whitespace, starts with a scheme or a slash, and holds a `?` | Every query value, whatever the name (`name=REDACTED`); a query part with no `=` (`/verify?9f86...`) becomes `REDACTED`; matrix parameter values (`;jsessionid=A1` becomes `;jsessionid=REDACTED`); the userinfo of `scheme://user:pass@host`; the fragment (`#REDACTED`). The values of `page`, `limit`, `offset`, `per_page`, `page_size` (digits only) and `sort`, `order` (a short plain word) are kept. Path segments are NOT touched. | Exact for what it covers |
+| `url.full`, `url.original`, `url.path`, `http.url`, `http.target`, `http.request.url`, `url.query`, `http.query`, `url.fragment`, and any other string that has no whitespace, starts with a scheme or a slash, and holds a `?` | Every query value, whatever the name (`name=REDACTED`); a query part with no value (no `=`, or nothing but `=` padding after it: `/verify?9f86...`, `?dGVzdA==`) becomes `REDACTED`; matrix parameter values (`;jsessionid=A1` becomes `;jsessionid=REDACTED`); the userinfo of `scheme://user:pass@host` (the authority runs to the first `/`, so a `?` or `#` inside a password does not end it; a `file:` URL has none); the fragment (`#REDACTED`). The values of `page`, `limit`, `offset`, `per_page`, `page_size`, `pageSize`, `skip`, `take`, `size` (digits only) and `sort`, `order`, `orderBy` (letters and `_ . , : + -`, no digits, up to 32 characters) are kept. `http.route` and `url.template` are route templates and skip this rule. Path segments are NOT touched. | Exact for what it covers |
 | Header attributes: `http.request.header.*`, `http.response.header.*`, `messaging.header.*`, `rpc.request.header.*`, `rpc.response.header.*`, `rpc.request.metadata.*`, `rpc.response.metadata.*`, `rpc.grpc.*.metadata.*`, `rpc.connect_rpc.*.metadata.*` | Every value, unless the header is on the allowlist: `content-type`, `content-length`, `accept`, `accept-encoding`, `user-agent`, `host`, `x-request-id`, `traceparent`, `tracestate`, `content-encoding`, `cache-control`, `retry-after`. | Exact |
 | Any attribute (span, event, link or resource) whose key ends, in its last dot-segment, in `token`, `secret`, `password`, `passwd`, `apikey`, `api_key`, `api-key`, `credential`, `private_key`, `private-key`, `authorization` or `cookie` (`login.password`, `db.query.parameter.token`) | The whole value, of any type; arrays element by element. | Exact |
-| `db.statement`, `db.query.text` | Every string literal (`'...'` with `''` escapes, `E'...'`, `$tag$...$tag$`) and every numeric literal becomes `?`; placeholders (`$1`, `?`, `:name`), identifiers and "quoted" identifiers stay. | Exact for SQL |
+| `db.statement`, `db.query.text` | Every string literal (`'...'` with `''` escapes, `E'...'`, `$tag$...$tag$` with a Postgres identifier tag such as `$q1$` or `$é$`) and every numeric literal becomes `?`; line and block comments are skipped and kept as text; placeholders (`$1`, `?`, `:name`), identifiers and "quoted" identifiers stay. | Exact for SQL |
 | `process.command`, `process.command_args`, `process.command_line` | The executable, the node flag names of the process (`process.execArgv`, without any `=value`) and the script are kept; everything after the script becomes one `REDACTED`. | Exact |
-| Free text: span names, event names, `exception.message`, `exception.stacktrace`, the status message, every other string attribute and every string resource attribute | A pattern scrubber, applied to what is left after the rules above, and to at most 32 KB of each string (the rest is cut and marked `[TRUNCATED]`). It finds URLs inside the text (and applies the URL rule to each), `Bearer` values and `Basic` values that look like base64, JWTs, fixed secret shapes (AWS access key ids, GitHub tokens, Stripe keys, Slack tokens, PEM private keys), the whole `Authorization` value whatever its scheme, and `name=value` / `name: value` / `"name":"value"` for a list of credential names and for any name that ends in `token`, `secret`, `password`, `passwd`, `apikey`, `api_key`, `api-key`, `credential`, `private_key` or `private-key` (a prefix of up to 64 characters). | Best effort |
+| Free text: span names, event names, `exception.message`, `exception.stacktrace`, the status message, every other string attribute and every string resource attribute | A pattern scrubber, applied to what is left after the rules above, and to at most 32 KB of each string (the rest is cut, back to the last break so no half secret is left, and marked `[TRUNCATED]`). It finds URLs inside the text (and applies the URL rule to each), `Bearer` values and `Basic` values that look like base64, JWTs, fixed secret shapes (AWS access key ids, GitHub tokens, Stripe keys, Slack tokens, PEM and PGP private keys), the whole `Authorization` value whatever its scheme, and `name=value` / `name: value` / `"name":"value"` for a list of credential names and for any name that ends in `token`, `secret`, `password`, `passwd`, `apikey`, `api_key`, `api-key`, `credential`, `private_key` or `private-key` (a prefix of up to 64 characters). | Best effort |
 
 The scrubber errs toward redacting too much: it takes the rest of an `Authorization:` line, an `@` later in a URL takes the text before it as userinfo, and a name such as `mytoken` is redacted. A hidden (percent-encoded) name in text with a `?` replaces everything after the `?`; without a `?` only the match is redacted and the text comes out decoded.
 
-**What is not covered.** Do not put secrets in URL path segments (`/reset/<token>/confirm`), span names or error messages: nothing finds them there. The known limits of the free-text scrubber, each pinned by a spec:
+**What is not covered.** Do not put secrets in URL path segments (`/reset/<token>/confirm`), span names or error messages: nothing finds them there. The known limits of the free-text scrubber:
 
-- path segments are kept, in URLs and in free text;
-- an encoded scheme word (`%42earer abc`);
-- a literal space or an encoded space inside a credential (`Bearer%20ab%20c123` leaves `c123`);
-- a space around the equals sign (`password = x`);
-- an unquoted colon value keeps every word after the first (`password: my secret` leaves `secret`);
-- a quoted value that holds escaped quotes stops at the first one;
-- an attribute value that is an object (not a string or an array of strings) is not looked into;
-- the segments after the third of a JWE;
-- a credential name that does not end in one of the words above (`pw`, `secret_value`), or has a prefix longer than 64 characters;
-- a double-quoted word in a SQL statement is read as an identifier, and a backslash does not escape a quote in a plain `'...'` literal;
-- a delimiter encoded twice in front of a scheme word (listed in an earlier review, not reproduced).
+- path segments are kept, in URLs and in free text (`/reset/<token>/confirm`)
+- a Redis key or other non-SQL command: only quoted and number-led values are replaced, so `reset:<token>` passes
+- a secret in prose (`the password is x`) or under a weak name (`pw=x`, `pin=x`, `secret_value=x`, `tokens=x`)
+- a name with more than 64 characters before its credential word
+- `code=` in free text is not redacted (it is usually an error code); in a URL query every value is
+- an encoded scheme word (`%42earer abc`)
+- a literal space or an encoded space inside a credential (`Bearer%20ab%20c123` leaves `c123`)
+- a space around the equals sign (`password = x`)
+- an unquoted colon value keeps every word after the first (`password: my secret` leaves `secret`)
+- a quoted value that holds escaped quotes stops at the first one
+- an attribute value that is an object (not a string or an array of strings) is not looked into
+- the segments after the third of a JWE
+- a SQL double-quoted word is read as an identifier
+- SQL comment text is kept (only the free-text rules run on it)
+- a backslash does not escape a quote in a plain SQL `'...'` literal
+- a dollar-quote tag longer than 64 characters is not recognised
+- in free text the userinfo of a URL runs to the last `@` of the word, so an `@` later in it (`?email=a@b.c`) takes the text before it
+- in a URL attribute the userinfo ends at the first `/` after `scheme://`, and a `file:` URL has none
+- text over 32 KB is cut at the last break before the cap (a word over 1024 characters loses its last 1024) and marked `[TRUNCATED]`
+- a delimiter encoded twice in front of a scheme word (listed in an earlier review, not reproduced)
 
 Keep secrets out of those places at the source.
 
