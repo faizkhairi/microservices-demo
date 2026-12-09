@@ -349,6 +349,19 @@ function redactUrlsInText(text: string): string {
     .replace(TEXT_PATH_URL, redactUrlToken);
 }
 
+/**
+ * Longest text redactText looks at. Everything past it is cut off and replaced
+ * by TRUNCATION_MARKER before any scrubbing, so one huge statement or message
+ * cannot hold the event loop. Cutting twice gives the same text, so the cap can
+ * be applied at every entry point.
+ */
+export const MAX_TEXT_LENGTH = 32 * 1024;
+export const TRUNCATION_MARKER = '[TRUNCATED]';
+
+function capText(text: string): string {
+  return text.length > MAX_TEXT_LENGTH ? `${text.slice(0, MAX_TEXT_LENGTH)}${TRUNCATION_MARKER}` : text;
+}
+
 const PERCENT_RUN = /(?:%[0-9a-f]{2})+/gi;
 
 /**
@@ -410,7 +423,7 @@ function hasSensitiveWhenDecoded(text: string): boolean {
  * when the match sits before it).
  */
 export function redactText(text: string): string {
-  return redactPatterns(redactUrlsInText(text));
+  return redactPatterns(redactUrlsInText(capText(text)));
 }
 
 /**
@@ -419,7 +432,7 @@ export function redactText(text: string): string {
  * tested on URL-shaped input, which redactText would redact structurally first.
  */
 export function redactPatterns(text: string): string {
-  let out = redactDirect(text);
+  let out = redactDirect(capText(text));
   if (!hasSensitiveWhenDecoded(out)) return out;
 
   const query = out.indexOf('?');
@@ -616,8 +629,15 @@ function redactUrl(url: string): string {
   return `${base}${query}${fragment}`;
 }
 
-function redactAttributeString(key: string, value: string): string {
-  if (DB_STATEMENT_ATTRIBUTES.has(key)) return redactText(sanitizeSql(value));
+function redactAttributeString(key: string, input: string): string {
+  const value = capText(input);
+  if (DB_STATEMENT_ATTRIBUTES.has(key)) {
+    // The marker goes on after the scan: inside an open literal it would be
+    // swallowed with the rest of the statement.
+    const cut = input.length > MAX_TEXT_LENGTH;
+    const sanitized = sanitizeSql(cut ? input.slice(0, MAX_TEXT_LENGTH) : input);
+    return redactText(cut ? `${sanitized}${TRUNCATION_MARKER}` : sanitized);
+  }
   if (QUERY_ATTRIBUTES.has(key)) {
     const lead = value.startsWith('?') ? '?' : '';
     return redactText(`${lead}${redactQueryString(value.slice(lead.length))}`);

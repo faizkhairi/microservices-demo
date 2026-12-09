@@ -3,9 +3,11 @@ import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import {
   APP_CLOSE_TIMEOUT_MS,
+  MAX_TEXT_LENGTH,
   REDACTED_QUERY_PARAMS,
   RedactingSpanExporter,
   SHUTDOWN_TIMEOUT_MS,
+  TRUNCATION_MARKER,
   createInstrumentations,
   redactPatterns,
   redactSpan,
@@ -13,6 +15,14 @@ import {
   registerShutdown,
   startTracing,
 } from './tracing';
+
+// Timing budget for the linear-time specs. The input to redactText is capped at
+// MAX_TEXT_LENGTH (32 KB), and the adversarial inputs are that size. A linear
+// scrub of one takes a few milliseconds; the quadratic patterns this guards
+// against took 200 ms at half that size and seconds at 32 KB. 250 ms leaves a
+// slow CI machine about fifty times the normal time, and still fails a pattern
+// that rescans from every position.
+const TIMING_BUDGET_MS = 250;
 
 // The pattern layer: the older describes below test its rules on URL-shaped
 // input, which redactText would first redact structurally.
@@ -392,6 +402,52 @@ describe('redactText', () => {
   });
 });
 
+describe('redactText input cap', () => {
+  it('pins the cap at 32 KB', () => {
+    expect(MAX_TEXT_LENGTH).toBe(32 * 1024);
+  });
+
+  it('keeps text up to the cap as it is', () => {
+    const text = 'a'.repeat(MAX_TEXT_LENGTH);
+    expect(redactFull(text)).toBe(text);
+  });
+
+  it('truncates longer text with a visible marker, and scrubs what it keeps', () => {
+    const out = redactFull(`token=abc123 ${'x'.repeat(MAX_TEXT_LENGTH * 3)}`);
+    expect(out.startsWith('token=REDACTED x')).toBe(true);
+    expect(out.endsWith(TRUNCATION_MARKER)).toBe(true);
+    // The cap comes first: `abc123` (6 characters) became REDACTED (8) after it.
+    expect(out.length).toBe(MAX_TEXT_LENGTH + TRUNCATION_MARKER.length + 2);
+    expect(out).not.toContain('abc123');
+  });
+
+  it('caps statements, URL attributes and the pattern layer too', () => {
+    const big = `'a'`.repeat(MAX_TEXT_LENGTH);
+    for (const [key, value] of [
+      ['db.statement', `SELECT ${big}`],
+      ['url.full', `https://h/x?${'a=1&'.repeat(MAX_TEXT_LENGTH)}`],
+      ['app.note', 'y'.repeat(MAX_TEXT_LENGTH * 2)],
+    ]) {
+      const span = { name: 'n', attributes: { [key]: value } as Record<string, unknown> };
+      redactSpan(span as never);
+      const out = String(span.attributes[key]);
+      expect(out.length).toBeLessThanOrEqual(MAX_TEXT_LENGTH + TRUNCATION_MARKER.length);
+      expect(out.endsWith(TRUNCATION_MARKER)).toBe(true);
+    }
+    expect(redactPatterns('z'.repeat(MAX_TEXT_LENGTH * 2)).length).toBe(
+      MAX_TEXT_LENGTH + TRUNCATION_MARKER.length,
+    );
+  });
+
+  it('finishes quickly on a statement and a text of a megabyte', () => {
+    const start = process.hrtime.bigint();
+    redactFull('a b '.repeat(256 * 1024));
+    const span = { name: 'n', attributes: { 'db.statement': "x = '1' ".repeat(128 * 1024) } };
+    redactSpan(span as never);
+    expect(Number(process.hrtime.bigint() - start) / 1e6).toBeLessThan(TIMING_BUDGET_MS * 2);
+  });
+});
+
 describe('redactText with known secret shapes', () => {
   const GH = 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8';
 
@@ -461,7 +517,7 @@ describe('redactText with known secret shapes', () => {
       redactFull(text);
       best = Math.min(best, Number(process.hrtime.bigint() - start) / 1e6);
     }
-    expect(best).toBeLessThan(50);
+    expect(best).toBeLessThan(TIMING_BUDGET_MS);
   });
 });
 
@@ -556,7 +612,7 @@ describe('redactText with URLs inside free text', () => {
       redactFull(text);
       best = Math.min(best, Number(process.hrtime.bigint() - start) / 1e6);
     }
-    expect(best).toBeLessThan(50);
+    expect(best).toBeLessThan(TIMING_BUDGET_MS);
   });
 });
 
@@ -900,8 +956,8 @@ describe('redactText with quoted, JSON and colon forms', () => {
 describe('redactText on adversarial input', () => {
   // About 16 KB each. A pattern that rescans from every start position takes
   // 200 ms or more on these; a linear one takes about a millisecond.
-  const SIZE = 16 * 1024;
-  const BUDGET_MS = 50;
+  const SIZE = MAX_TEXT_LENGTH;
+  const BUDGET_MS = TIMING_BUDGET_MS;
 
   const inputs: Record<string, string> = {
     'JWT header repeated': '/' + 'eyJ'.repeat(Math.ceil(SIZE / 3)),
@@ -1624,7 +1680,7 @@ describe('redactSpan database statements', () => {
       sql(text);
       best = Math.min(best, Number(process.hrtime.bigint() - start) / 1e6);
     }
-    expect(best).toBeLessThan(50);
+    expect(best).toBeLessThan(TIMING_BUDGET_MS);
   });
 });
 
