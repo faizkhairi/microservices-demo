@@ -277,6 +277,14 @@ npm run test:e2e
   before this change) are written unversioned, with a one-time warning; and the tombstone and 409
   behaviour is as documented by Elasticsearch but has not been run against a live cluster.
 
+- **Rolling out `seq`.** Finish the rollout of task-service (every replica sending `seq`) before relying on
+  the guarantee above. While an older replica still publishes events without `seq`, search-service writes
+  them unversioned, and Elasticsearch then bumps the stored version of an externally versioned document by
+  one. The next event of that task, whose `seq` is no higher than the bumped version, is rejected with a
+  409 and swallowed as stale, so the index can miss that update until a later event with a higher `seq`
+  arrives.
+  Events already sitting in the topic without a `seq` take the same unversioned path.
+
 ### DevOps
 - ✅ **Docker Compose** — One-command local environment (17 containers)
 - ✅ **Kubernetes manifests** — Deployments, Services, ConfigMap, Secret template, Ingress, HPA in `k8s/`
