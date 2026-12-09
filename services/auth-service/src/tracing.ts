@@ -450,50 +450,32 @@ const EXPORT_FAILED = 1;
 
 const COMMAND_ATTRIBUTES = ['process.command_args', 'process.command_line'];
 
-const normaliseFlagName = (flag: string) => flag.replace(/^-+/, '').replace(/-/g, '_').toLowerCase();
-
-const SENSITIVE_FLAG_NAMES = new Set(REDACTED_QUERY_PARAMS.map(normaliseFlagName));
-
-// A token that is plainly another long flag (`--verbose`, `--token=x`), so a
-// secret flag with no value in front of it (`--auth --verbose`) does not eat it
-// and `--password --token abc` still scrubs `abc`. Anything else after a secret
-// flag is its value, a leading dash included (`--password -abc`). A value that
-// itself looks like `--word` is the one case this leaves.
-const LONG_FLAG_SHAPE = /^--[a-z][a-z0-9_-]*(=|$)/i;
-
 /**
- * Scrubs the tokens of a command line: `--token=abc` and `--token abc` (the
- * name matches the same list as the query parameters, with `-` or `_`), plus
- * credentials inside any other token (a URL with userinfo, `Bearer x`). The
- * short form `-p<value>` is not handled: `-p` also means a port, a print flag
- * or a path, so matching it would redact ordinary arguments.
+ * Keeps the executable and the script path of a command line and replaces
+ * everything after them with one REDACTED. The arguments are not inspected: a
+ * secret can sit under any flag name, in `--x=v`, `--x v`, `-xv` or an
+ * environment style `NAME=value`, so what follows the script is dropped by
+ * position. The second token is the script only when it is not a flag; with a
+ * flag in its place nothing but the executable is kept.
  */
 function redactCommandTokens(tokens: unknown[]): unknown[] {
-  let redactNext = false;
-  return tokens.map((token) => {
-    if (typeof token !== 'string') return token;
-    if (redactNext) {
-      redactNext = false;
-      if (!LONG_FLAG_SHAPE.test(token)) return REDACTED;
-    }
-
-    const withValue = /^(--?[^=\s]+)=/.exec(token);
-    if (withValue) {
-      return SENSITIVE_FLAG_NAMES.has(normaliseFlagName(withValue[1]))
-        ? `${withValue[1]}=${REDACTED}`
-        : redactText(token);
-    }
-    if (/^--?[^=\s]+$/.test(token) && SENSITIVE_FLAG_NAMES.has(normaliseFlagName(token))) {
-      redactNext = true;
-      return token;
-    }
-    return redactText(token);
-  });
+  if (tokens.length === 0) return tokens;
+  const keepScript = typeof tokens[1] === 'string' && !tokens[1].startsWith('-');
+  const kept = tokens.slice(0, keepScript ? 2 : 1);
+  const dropped = tokens.length - kept.length;
+  return [
+    ...kept.map((token) => (typeof token === 'string' ? redactText(token) : token)),
+    ...(dropped > 0 ? [REDACTED] : []),
+  ];
 }
+
+// A quoted token (an executable path with a space in it) or a run of non-space
+// characters.
+const COMMAND_TOKEN = /"[^"]*"|\S+/g;
 
 function redactCommandAttribute(value: unknown): unknown {
   if (Array.isArray(value)) return redactCommandTokens(value);
-  if (typeof value === 'string') return redactCommandTokens(value.split(/\s+/)).join(' ');
+  if (typeof value === 'string') return redactCommandTokens(value.match(COMMAND_TOKEN) ?? []).join(' ');
   return value;
 }
 

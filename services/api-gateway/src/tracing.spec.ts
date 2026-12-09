@@ -176,7 +176,8 @@ describe('Trace context through a proxied request', () => {
 
     // Positive check first: the resource was exported and carries the arguments.
     expect(resources).toContain('process.command_args');
-    expect(resources).toContain('--token=REDACTED');
+    expect(resources).toContain('tracing.fixture.ts');
+    expect(resources).toContain('REDACTED');
     expect(resources).not.toContain(SECRET);
   });
 

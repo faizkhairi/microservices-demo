@@ -960,7 +960,45 @@ describe('redactSpan resource attributes', () => {
     '--password',
   ];
 
-  it('scrubs process.command_args', () => {
+  // The command line is redacted by position, not by flag name: the executable
+  // and the script path stay, everything after them becomes one REDACTED.
+  const argsOf = (args: unknown) => {
+    const span = {
+      name: 'n',
+      resource: new FakeResource({ 'service.name': 'svc', 'process.command_args': args }),
+    };
+    redactSpan(span as never);
+    return resourceOf(span).attributes['process.command_args'];
+  };
+  const lineOf = (line: string) => {
+    const span = { name: 'n', resource: new FakeResource({ 'process.command_line': line }) };
+    redactSpan(span as never);
+    return resourceOf(span).attributes['process.command_line'];
+  };
+
+  it('keeps the executable and the script and replaces everything after them', () => {
+    expect(
+      argsOf(['/usr/bin/node', 'dist/main', '--token=abc123', '--password', '-abc', '--port=3000']),
+    ).toEqual(['/usr/bin/node', 'dist/main', 'REDACTED']);
+    expect(argsOf(['node', 'dist/main', '--db-password=x', 'DB_PASSWORD=y'])).toEqual([
+      'node',
+      'dist/main',
+      'REDACTED',
+    ]);
+  });
+
+  it('keeps the arguments in a process.command_args that has no flag after the script', () => {
+    expect(argsOf(['node', 'dist/main'])).toEqual(['node', 'dist/main']);
+    expect(argsOf(['node'])).toEqual(['node']);
+    expect(argsOf([])).toEqual([]);
+  });
+
+  it('does not take a flag for the script', () => {
+    expect(argsOf(ARGS)).toEqual(['/usr/bin/node', 'REDACTED']);
+    expect(argsOf(['node', '--require', 'x.js', 'dist/main'])).toEqual(['node', 'REDACTED']);
+  });
+
+  it('replaces the arguments of process.command_args in the exported resource', () => {
     const span = {
       name: 'n',
       resource: new FakeResource({ 'service.name': 'svc', 'process.command_args': ARGS }),
@@ -968,84 +1006,32 @@ describe('redactSpan resource attributes', () => {
 
     redactSpan(span as never);
 
-    expect(resourceOf(span).attributes['process.command_args']).toEqual([
-      '/usr/bin/node',
-      '--token=REDACTED',
-      '--api-key',
-      'REDACTED',
-      '--db=postgres://REDACTED:REDACTED@db/x',
-      '--port=3000',
-      'dist/main',
-      '--password',
-    ]);
+    expect(resourceOf(span).attributes['process.command_args']).toEqual(['/usr/bin/node', 'REDACTED']);
     expect(resourceOf(span).attributes['service.name']).toBe('svc');
+    expect(JSON.stringify(resourceOf(span).attributes)).not.toMatch(/abc123|k-999|p4ss/);
   });
 
-  it('scrubs process.command_line', () => {
-    const span = {
-      name: 'n',
-      resource: new FakeResource({
-        'process.command_line': 'node dist/main --token=abc123 --client-secret s3 --port=3000',
-      }),
-    };
+  it('scrubs process.command_line the same way', () => {
+    expect(lineOf('node dist/main --token=abc123 --client-secret s3 --port=3000')).toBe(
+      'node dist/main REDACTED',
+    );
+    expect(lineOf('node dist/main')).toBe('node dist/main');
+    expect(lineOf('node --password -abc')).toBe('node REDACTED');
+  });
 
-    redactSpan(span as never);
-
-    expect(resourceOf(span).attributes['process.command_line']).toBe(
-      'node dist/main --token=REDACTED --client-secret REDACTED --port=3000',
+  it('keeps a quoted executable path with a space in it', () => {
+    expect(lineOf('"/opt/my node/bin/node" dist/main --password x')).toBe(
+      '"/opt/my node/bin/node" dist/main REDACTED',
     );
   });
 
-  describe('a value that starts with a dash', () => {
-    const argsOf = (args: string[]) => {
-      const span = {
-        name: 'n',
-        resource: new FakeResource({ 'process.command_args': args }),
-      };
-      redactSpan(span as never);
-      return resourceOf(span).attributes['process.command_args'];
-    };
+  it('still runs the free-text rules on the kept executable and script', () => {
+    expect(argsOf(['node', 'dist/main?token=abc123'])).toEqual(['node', 'dist/main?token=REDACTED']);
+  });
 
-    it('redacts the value after a sensitive flag when it starts with a dash', () => {
-      expect(argsOf(['node', '--password', '-abc', 'dist/main'])).toEqual([
-        'node',
-        '--password',
-        'REDACTED',
-        'dist/main',
-      ]);
-      expect(argsOf(['node', '--api-key', '-----BEGIN', '--port=1'])).toEqual([
-        'node',
-        '--api-key',
-        'REDACTED',
-        '--port=1',
-      ]);
-    });
-
-    it('redacts it in a command line string too', () => {
-      const span = {
-        name: 'n',
-        resource: new FakeResource({ 'process.command_line': 'node --password -abc --port=3000' }),
-      };
-      redactSpan(span as never);
-      expect(resourceOf(span).attributes['process.command_line']).toBe(
-        'node --password REDACTED --port=3000',
-      );
-    });
-
-    it('treats a following long flag as a flag, so the sensitive flag after it is still scrubbed', () => {
-      expect(argsOf(['node', '--password', '--token', 'abc123'])).toEqual([
-        'node',
-        '--password',
-        '--token',
-        'REDACTED',
-      ]);
-      expect(argsOf(['node', '--auth', '--verbose', '--port=1'])).toEqual([
-        'node',
-        '--auth',
-        '--verbose',
-        '--port=1',
-      ]);
-    });
+  it('leaves values that are not strings alone', () => {
+    expect(argsOf(['node', 'dist/main', 5, null])).toEqual(['node', 'dist/main', 'REDACTED']);
+    expect(argsOf(7)).toBe(7);
   });
 
   it('leaves the SDK resource itself untouched and keeps its other members', () => {
