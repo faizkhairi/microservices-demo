@@ -19,6 +19,79 @@ describe('startTracing', () => {
   it('is a no-op when OTEL_EXPORTER_OTLP_ENDPOINT is empty', () => {
     expect(startTracing({}, { OTEL_EXPORTER_OTLP_ENDPOINT: '' })).toBeUndefined();
   });
+
+  // Proves startTracing hands the SDK a RedactingSpanExporter. Without it a
+  // refactor could drop the wrapper and every other test here would stay green,
+  // because they call RedactingSpanExporter directly.
+  describe('exporter wiring', () => {
+    const ENV = { OTEL_EXPORTER_OTLP_ENDPOINT: 'http://127.0.0.1:4318' };
+
+    const load = () => {
+      const inner = {
+        export: jest.fn((_spans: unknown, done: (r: { code: number }) => void) =>
+          done({ code: 0 }),
+        ),
+        shutdown: jest.fn().mockResolvedValue(undefined),
+        forceFlush: jest.fn().mockResolvedValue(undefined),
+      };
+      const NodeSDK = jest.fn().mockImplementation(() => ({ start: jest.fn() }));
+      const OTLPTraceExporter = jest.fn().mockImplementation(() => inner);
+      let tracing: typeof import('./tracing') | undefined;
+      jest.isolateModules(() => {
+        jest.doMock('@opentelemetry/sdk-node', () => ({
+          ...jest.requireActual('@opentelemetry/sdk-node'),
+          NodeSDK,
+        }));
+        jest.doMock('@opentelemetry/exporter-trace-otlp-http', () => ({ OTLPTraceExporter }));
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        tracing = require('./tracing');
+      });
+      return { tracing: tracing!, NodeSDK, OTLPTraceExporter, inner };
+    };
+
+    afterEach(() => {
+      jest.dontMock('@opentelemetry/sdk-node');
+      jest.dontMock('@opentelemetry/exporter-trace-otlp-http');
+    });
+
+    it('wraps the OTLP exporter in a RedactingSpanExporter', () => {
+      const { tracing, NodeSDK, OTLPTraceExporter, inner } = load();
+
+      tracing.startTracing({ instrumentations: [] }, ENV);
+
+      expect(NodeSDK).toHaveBeenCalledTimes(1);
+      const config = NodeSDK.mock.calls[0][0];
+      expect(config.traceExporter).toBeInstanceOf(tracing.RedactingSpanExporter);
+      expect(OTLPTraceExporter).toHaveBeenCalledTimes(1);
+      expect((config.traceExporter as unknown as { inner: unknown }).inner).toBe(inner);
+    });
+
+    it('scrubs a span on its way through the exporter the SDK receives', () => {
+      const { tracing, NodeSDK, inner } = load();
+      tracing.startTracing({ instrumentations: [] }, ENV);
+      const exporter = NodeSDK.mock.calls[0][0].traceExporter;
+      const done = jest.fn();
+
+      exporter.export(
+        [{ name: 'GET /x?token=s3cret', attributes: { 'url.full': '/x?token=s3cret' } }],
+        done,
+      );
+
+      expect(inner.export).toHaveBeenCalledTimes(1);
+      const sent = JSON.stringify(inner.export.mock.calls[0][0]);
+      expect(sent).toContain('token=REDACTED');
+      expect(sent).not.toContain('s3cret');
+      expect(done).toHaveBeenCalledWith({ code: 0 });
+    });
+
+    it('skips the wrapper only when a caller passes spanProcessors (test-only hook)', () => {
+      const { tracing, NodeSDK } = load();
+
+      tracing.startTracing({ spanProcessors: [], instrumentations: [] }, ENV);
+
+      expect(NodeSDK.mock.calls[0][0].traceExporter).toBeUndefined();
+    });
+  });
 });
 
 describe('http instrumentation query redaction', () => {

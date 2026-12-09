@@ -355,6 +355,11 @@ export function startTracing(
   const sdk = new NodeSDK({
     serviceName: env.OTEL_SERVICE_NAME || DEFAULT_SERVICE_NAME,
     // The exporter reads OTEL_EXPORTER_OTLP_ENDPOINT itself and appends /v1/traces.
+    // `overrides.spanProcessors` is a test-only hook (the trace-context specs use
+    // it to capture spans in memory). A caller that passes it replaces the
+    // exporter, so those spans skip RedactingSpanExporter. Production code
+    // (tracing-init.ts) calls startTracing() with no overrides and always gets
+    // the wrapped exporter; the "exporter wiring" specs fail if that changes.
     traceExporter: overrides.spanProcessors
       ? undefined
       : new RedactingSpanExporter(new OTLPTraceExporter()),
