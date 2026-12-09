@@ -322,6 +322,19 @@ describe('ProxyController circuit breaking', () => {
         expect(await retryAfter()).toBe('1');
       });
 
+      it('says 1, not zero or negative, when the circuit is still open past the reset time', async () => {
+        await trip();
+        expect(breaker.getStates()[0].state).toBe('open');
+        // The reset timer has not fired yet, but the clock is already past it.
+        const now = Date.now();
+        const clock = jest.spyOn(Date, 'now').mockReturnValue(now + 31_000);
+        try {
+          expect(await retryAfter()).toBe('1');
+        } finally {
+          clock.mockRestore();
+        }
+      });
+
       it('says 1 while a half-open probe is in flight', async () => {
         jest.useFakeTimers();
         await trip();
