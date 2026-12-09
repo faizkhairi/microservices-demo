@@ -811,7 +811,30 @@ docker compose up
 - Kubernetes liveness/readiness probes
 
 ### Tracing
-- OpenTelemetry for distributed tracing (future enhancement)
+- OpenTelemetry tracing, off unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set (the compose file points it at Jaeger).
+- Every service carries the same `src/tracing.ts`, which differs only in its default service name. Spans pass through a `RedactingSpanExporter` before they leave the process.
+
+**What the redaction guarantees.** The rules differ in how far they can be trusted:
+
+| Where the value sits | Rule | Trust |
+|---|---|---|
+| URL attributes (`url.full`, `url.query`, `http.url`, `http.target` and any value that parses as a URL with a query) | Every query value becomes `REDACTED`, names are kept, userinfo is redacted, the fragment value is dropped. No name list. | Exact |
+| Header attributes (`http.request.header.*`, `http.response.header.*`, messaging and gRPC metadata) | An allowlist of safe names (`content-type`, `content-length`, `accept`, `accept-encoding`, `user-agent`, `host`, `x-request-id`, `traceparent`, `tracestate`, `content-encoding`, `cache-control`, `retry-after`). Every other header value becomes `REDACTED`. | Exact |
+| `process.command_args`, `process.command_line` | The executable and the script are kept, everything after is one `REDACTED`. | Exact |
+| Free text (span names, `exception.message`, `exception.stacktrace`, `db.statement`, every other string) | A pattern scrubber: credential names (including any name that ends in `token`, `secret`, `password`, `passwd`, `apikey`, `api_key`, `api-key`, `credential`, `private_key`, with a prefix of up to 64 characters), the whole `Authorization` value whatever its scheme, `Bearer`/`Basic` values, JWTs and URL userinfo. | Best effort |
+
+Free text is best effort because a pattern cannot know what a secret looks like. Known limits:
+
+- a delimiter encoded twice in front of a scheme word;
+- a literal space followed by an encoded token character;
+- an encoded scheme word (`%42earer`);
+- a quoted value that holds escaped quotes;
+- values nested inside objects that were already turned into text;
+- a space around the equals sign (`password = x`);
+- the tail of a JWE (five segments);
+- a credential name longer than 64 characters of prefix.
+
+The scrubber errs toward redacting too much (it takes the rest of an `Authorization:` line, and a name such as `mytoken` is redacted). Keep secrets out of span names and error messages at the source; do not rely on the scrubber for them.
 
 ---
 
