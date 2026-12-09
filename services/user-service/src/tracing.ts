@@ -49,12 +49,49 @@ export const REDACTED = 'REDACTED';
 
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-// A parameter name at the start of the text or after a URL separator, a space
-// or a quote, followed by `=` and a value that runs to the next separator.
-const SENSITIVE_PARAM = new RegExp(
-  `(^|[?&;\\s"'(])(${REDACTED_QUERY_PARAMS.map(escapeRegExp).join('|')})=[^&#\\s"')]*`,
+// What may precede a parameter name: the start of the text, a URL or list
+// separator, whitespace or a quote.
+const PARAM_START = '(^|[?&;\\s"\'(])';
+const PARAM_NAMES = `(${REDACTED_QUERY_PARAMS.map(escapeRegExp).join('|')})`;
+
+// A quoted value (the quotes are kept), or an unterminated quote up to the next
+// space, so `password='hunter2` cannot leave `hunter2` behind.
+const QUOTED_VALUE = '"[^"]*"|\'[^\']*\'|["\'][^\\s&#"\']*';
+
+// `name=value`, `name='value'`, `"name"="value"`. An unquoted value runs to the
+// next separator.
+const PARAM_EQUALS = new RegExp(
+  `${PARAM_START}${PARAM_NAMES}(["']?)(=)(${QUOTED_VALUE}|[^&#\\s"')]*)`,
   'gi',
 );
+
+// `name: value` and JSON `"name": "value"` or `"name": 12`. An unquoted value
+// runs to the next space, comma, semicolon or closing bracket. A value that
+// starts with `//` is a URL scheme (`auth://host`), not a value.
+const PARAM_COLON = new RegExp(
+  `${PARAM_START}${PARAM_NAMES}(["']?)(\\s*:\\s*)(?!//)(${QUOTED_VALUE}|[^\\s,;}\\])"']+)`,
+  'gi',
+);
+
+/** Keeps the quotes around a redacted value, so JSON and quoted text stay shaped. */
+function redactParamValue(
+  _match: string,
+  start: string,
+  name: string,
+  closeQuote: string,
+  operator: string,
+  value: string,
+): string {
+  const quote = value[0] === '"' || value[0] === "'" ? value[0] : '';
+  let replacement: string = REDACTED;
+  if (quote) {
+    replacement =
+      value.length > 1 && value.endsWith(quote)
+        ? `${quote}${REDACTED}${quote}`
+        : `${quote}${REDACTED}`;
+  }
+  return `${start}${name}${closeQuote}${operator}${replacement}`;
+}
 
 // An HTTP credential: the scheme word and the token68 that follows it. It
 // matches prose such as "Bearer token missing" as well, which is the safe side
@@ -79,7 +116,8 @@ function redactDirect(text: string): string {
     .replace(URL_USERINFO, `$1${REDACTED}:${REDACTED}@`)
     .replace(AUTH_SCHEME_CREDENTIAL, `$1$2${REDACTED}`)
     .replace(JWT_SHAPE, REDACTED)
-    .replace(SENSITIVE_PARAM, `$1$2=${REDACTED}`);
+    .replace(PARAM_EQUALS, redactParamValue)
+    .replace(PARAM_COLON, redactParamValue);
 }
 
 const PERCENT_RUN = /(?:%[0-9a-f]{2})+/gi;
@@ -120,8 +158,9 @@ function hasSensitiveWhenDecoded(text: string): boolean {
  * Replaces credentials found in `text`: the user and password of a
  * `scheme://user:pass@host` URL (`scheme://REDACTED:REDACTED@host`),
  * `Bearer`/`Basic` values, JWT-shaped
- * values (whatever they are called) and the value of every sensitive query
- * parameter. The scheme word is kept as written (`basic x` becomes
+ * values (whatever they are called) and the value of every sensitive
+ * parameter, in the forms `name=value`, `name='value'`, `"name":"value"`,
+ * `"name": value` and `name: value`. The scheme word is kept as written (`basic x` becomes
  * `basic REDACTED`). The scheme rule runs first so that
  * `authorization=Bearer abc` loses the part after the space too.
  *

@@ -331,6 +331,70 @@ describe('redactText with percent-encoded input', () => {
   });
 });
 
+describe('redactText with quoted, JSON and colon forms', () => {
+  it.each([
+    ["password='hunter2'", "password='REDACTED'"],
+    ['password="hunter2"', 'password="REDACTED"'],
+    ["/x?pwd='a b c'&keep=1", "/x?pwd='REDACTED'&keep=1"],
+    ['/x?secret="a&b"&keep=1', '/x?secret="REDACTED"&keep=1'],
+    ['"token"="abc123"', '"token"="REDACTED"'],
+    ['/x?token=&keep=1', '/x?token=REDACTED&keep=1'],
+  ])('redacts the quoted value in %s', (text, expected) => {
+    expect(redactText(text)).toBe(expected);
+  });
+
+  it('does not leave an unterminated quoted value behind', () => {
+    const out = redactText("failed password='hunter2 for user");
+    expect(out).not.toContain('hunter2');
+    expect(out).toBe("failed password='REDACTED for user");
+  });
+
+  it.each([
+    ['{"password":"x","user":"u"}', '{"password":"REDACTED","user":"u"}'],
+    ['{"user":"u","password": "x"}', '{"user":"u","password": "REDACTED"}'],
+    ['{"password": 12345, "a": 1}', '{"password": REDACTED, "a": 1}'],
+    ['{"token":null}', '{"token":REDACTED}'],
+    ["{'access_token': 'abc'}", "{'access_token': 'REDACTED'}"],
+    ['{"api_key":"k","code":"c"}', '{"api_key":"REDACTED","code":"REDACTED"}'],
+  ])('redacts the JSON value in %s', (text, expected) => {
+    expect(redactText(text)).toBe(expected);
+  });
+
+  it.each([
+    ['password: hunter2', 'password: REDACTED'],
+    ['login failed, password: hunter2; user: bob', 'login failed, password: REDACTED; user: bob'],
+    ['token : abc123', 'token : REDACTED'],
+    ['Secret:abc123 next', 'Secret:REDACTED next'],
+    ['password: "two words"', 'password: "REDACTED"'],
+  ])('redacts the value in %s', (text, expected) => {
+    expect(redactText(text)).toBe(expected);
+  });
+
+  it('redacts an Authorization header written as text', () => {
+    const out = redactText('Authorization: Bearer abc123');
+    expect(out).not.toContain('abc123');
+  });
+
+  it('keeps URL schemes and look-alike names', () => {
+    for (const text of [
+      'auth://host/path',
+      'see http://host:8080/x?keep=1',
+      'passwords: 1',
+      'keyboard: qwerty',
+      'status: 500',
+    ]) {
+      expect(redactText(text)).toBe(text);
+    }
+  });
+
+  it('is idempotent on the new forms', () => {
+    for (const text of ["password='x'", '{"password": "x"}', 'password: x']) {
+      const once = redactText(text);
+      expect(redactText(once)).toBe(once);
+    }
+  });
+});
+
 describe('redactText on adversarial input', () => {
   // About 16 KB each. A pattern that rescans from every start position takes
   // 200 ms or more on these; a linear one takes about a millisecond.
@@ -349,6 +413,9 @@ describe('redactText on adversarial input', () => {
     'Basic then tabs': 'Basic' + '\t'.repeat(SIZE),
     'parameters repeated': '?token=a&'.repeat(Math.ceil(SIZE / 9)),
     'parameter names without a value': '&token'.repeat(Math.ceil(SIZE / 6)),
+    'quoted name then whitespace': '"password"' + ' '.repeat(SIZE),
+    'names with colons repeated': 'token: '.repeat(Math.ceil(SIZE / 7)),
+    'unterminated quotes': "password='".repeat(Math.ceil(SIZE / 10)),
     'percent escapes': '/x?' + '%41'.repeat(Math.ceil(SIZE / 3)),
   };
 
