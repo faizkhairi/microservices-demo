@@ -77,7 +77,7 @@ function createFakePrisma() {
       deleteMany: async ({
         where,
       }: {
-        where: { id?: string; token?: string; userId?: string };
+        where: { id?: string; token?: string; userId?: string; expiresAt?: { lt: Date } };
       }) => {
         await tick();
         let count = 0;
@@ -86,7 +86,8 @@ function createFakePrisma() {
           if (
             (where.id === undefined || r.id === where.id) &&
             (where.token === undefined || r.token === where.token) &&
-            (where.userId === undefined || r.userId === where.userId)
+            (where.userId === undefined || r.userId === where.userId) &&
+            (where.expiresAt === undefined || r.expiresAt < where.expiresAt.lt)
           ) {
             refreshTokens.splice(i, 1);
             count++;
@@ -377,5 +378,37 @@ describe('Auth endpoints over HTTP', () => {
 
       expect(res.status).toBe(401);
     });
+  });
+
+  it("purges only the user's own expired refresh rows on login and on refresh", async () => {
+    const a = await registerAndLogin('purge-a@example.com');
+    const b = await registerAndLogin('purge-b@example.com');
+    const expiredRow = (id: string, userId: string) => ({
+      id,
+      token: `${id}-token`,
+      userId,
+      expiresAt: new Date(Date.now() - 60_000),
+    });
+    const ids = () => prisma.refreshTokens.map((r) => r.id);
+    prisma.refreshTokens.push(expiredRow('old-a1', a.user.id), expiredRow('old-b1', b.user.id));
+
+    const login = await call('POST', '/auth/login', {
+      body: { email: 'purge-a@example.com', password: 'correct-horse-battery' },
+    });
+
+    expect(login.status).toBe(200);
+    expect(ids()).not.toContain('old-a1');
+    expect(ids()).toContain('old-b1');
+    // The fresh tokens are never purged.
+    expect(prisma.refreshTokens.filter((r) => r.userId === a.user.id)).toHaveLength(2);
+
+    prisma.refreshTokens.push(expiredRow('old-a2', a.user.id));
+    const refreshed = await call('POST', '/auth/refresh', {
+      body: { refreshToken: login.json.refreshToken },
+    });
+
+    expect(refreshed.status).toBe(200);
+    expect(ids()).not.toContain('old-a2');
+    expect(ids()).toContain('old-b1');
   });
 });

@@ -136,6 +136,60 @@ describe('AuthService', () => {
       expect(storedToken).toBe(result.refreshToken);
     });
 
+    it('derives the stored expiry from the refresh token exp claim, not a fixed 7 days', async () => {
+      const hashed = await bcrypt.hash(rawPassword, 4);
+      prisma.user.findUnique.mockResolvedValue({
+        id: 'user-1',
+        email: 'user@example.com',
+        password: hashed,
+      });
+      prisma.refreshToken.create.mockResolvedValue({});
+      const saved = process.env.REFRESH_TOKEN_EXPIRES_IN;
+      process.env.REFRESH_TOKEN_EXPIRES_IN = '1h';
+
+      try {
+        const result = await service.login({ email: 'user@example.com', password: rawPassword });
+
+        const { exp } = jwtService.decode(result.refreshToken) as { exp: number };
+        const stored = prisma.refreshToken.create.mock.calls[0][0].data.expiresAt as Date;
+        expect(stored.getTime()).toBe(exp * 1000);
+        // One hour, not the old hardcoded seven days.
+        expect(stored.getTime() - Date.now()).toBeLessThan(2 * 60 * 60 * 1000);
+      } finally {
+        if (saved === undefined) delete process.env.REFRESH_TOKEN_EXPIRES_IN;
+        else process.env.REFRESH_TOKEN_EXPIRES_IN = saved;
+      }
+    });
+
+    it("purges the user's expired refresh rows on a successful login", async () => {
+      const hashed = await bcrypt.hash(rawPassword, 4);
+      prisma.user.findUnique.mockResolvedValue({
+        id: 'user-1',
+        email: 'user@example.com',
+        password: hashed,
+      });
+      prisma.refreshToken.create.mockResolvedValue({});
+      prisma.refreshToken.deleteMany.mockResolvedValue({ count: 3 });
+
+      await service.login({ email: 'user@example.com', password: rawPassword });
+
+      expect(prisma.refreshToken.deleteMany).toHaveBeenCalledTimes(1);
+      const where = prisma.refreshToken.deleteMany.mock.calls[0][0].where;
+      expect(where.userId).toBe('user-1');
+      expect(where.expiresAt.lt).toBeInstanceOf(Date);
+      expect(where.expiresAt.lt.getTime()).toBeLessThanOrEqual(Date.now());
+    });
+
+    it('does not purge anything when the login fails', async () => {
+      prisma.user.findUnique.mockResolvedValue(null);
+
+      await expect(
+        service.login({ email: 'ghost@example.com', password: 'anything' }),
+      ).rejects.toBeInstanceOf(UnauthorizedException);
+
+      expect(prisma.refreshToken.deleteMany).not.toHaveBeenCalled();
+    });
+
     it('issues different tokens on every login, even within the same second', async () => {
       const hashed = await bcrypt.hash(rawPassword, 4);
       prisma.user.findUnique.mockResolvedValue({
@@ -210,6 +264,21 @@ describe('AuthService', () => {
       });
       expect(prisma.refreshToken.delete).not.toHaveBeenCalled();
       expect(prisma.refreshToken.create).toHaveBeenCalledTimes(1);
+    });
+
+    it("purges the user's expired rows as part of a successful rotation", async () => {
+      const oldToken = signRefresh();
+      prisma.refreshToken.findUnique.mockResolvedValue(rowFor(oldToken));
+      prisma.refreshToken.deleteMany.mockResolvedValue({ count: 1 });
+      prisma.refreshToken.create.mockResolvedValue({});
+
+      await service.refreshTokens(oldToken);
+
+      const purge = prisma.refreshToken.deleteMany.mock.calls
+        .map(([arg]) => arg.where)
+        .find((where) => where.expiresAt);
+      expect(purge.userId).toBe('user-1');
+      expect(purge.expiresAt.lt).toBeInstanceOf(Date);
     });
 
     it('answers 401 and issues nothing when another request consumed the row first', async () => {

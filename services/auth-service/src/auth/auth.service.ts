@@ -238,9 +238,12 @@ export class AuthService {
       },
     );
 
-    // Store refresh token in database
-    const expiresAt = new Date();
-    expiresAt.setDate(expiresAt.getDate() + 7); // 7 days from now
+    // The row expires when the token does (its exp claim), not after a fixed
+    // 7 days, so changing REFRESH_TOKEN_EXPIRES_IN cannot leave rows that
+    // outlive their JWT. Such rows are never read again: an expired JWT fails
+    // at verify, before the lookup.
+    const { exp } = this.jwtService.decode(refreshToken) as { exp: number };
+    const expiresAt = new Date(exp * 1000);
 
     await db.refreshToken.create({
       data: {
@@ -248,6 +251,12 @@ export class AuthService {
         token: refreshToken,
         expiresAt,
       },
+    });
+
+    // Purge this user's expired rows on every login and refresh. Nothing else
+    // removes them (@nestjs/schedule is not a dependency of this service).
+    await db.refreshToken.deleteMany({
+      where: { userId, expiresAt: { lt: new Date() } },
     });
 
     return {
