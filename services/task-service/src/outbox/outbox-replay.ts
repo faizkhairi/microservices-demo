@@ -45,6 +45,12 @@ when this shell cannot carry the relay's OUTBOX_RETENTION_HOURS and you know
 the later events of the row were not purged. --force skips both checks and
 reads neither OUTBOX_RETENTION_HOURS nor OUTBOX_PUBLISH_TIMEOUT_MS.
 
+Replaying one row by id: if an earlier dead-lettered KAFKA row of the same
+task is not part of the run, the row is REFUSED and the earlier row is named,
+because sending this one first would put the earlier one out of order. Replay
+the earlier row first, or use --all to include it, or --force to skip the
+check.
+
 A row that fails (a timeout, a lost connection) does not stop the run, and
 the rows of other tasks are still replayed. A failed row may be unchanged (a
 connection lost at commit leaves its state unknown): check it before
@@ -337,6 +343,38 @@ export async function replayDeadLettered(
       continue;
     }
     try {
+      // A single-id run holds only this row. An earlier dead-lettered KAFKA row
+      // of the same task that is not in the run would be left behind: this row
+      // would be sent, and the earlier one could then only be replayed out of
+      // order. With --all every dead row is already in the run, so there is
+      // nothing to look up.
+      if ('id' in target) {
+        const earlier = await prisma.outboxEvent.findFirst({
+          where: {
+            aggregateId: row.aggregateId,
+            channel: 'KAFKA',
+            failedAt: { not: null },
+            seq: { lt: row.seq },
+            id: { notIn: dead.map((d) => d.id) },
+          },
+          select: { id: true },
+          orderBy: { seq: 'asc' },
+        });
+        if (earlier) {
+          refused.push({
+            id: row.id,
+            aggregateId: row.aggregateId,
+            channel: row.channel,
+            reason:
+              `an earlier dead-lettered ${row.channel} event of task ${row.aggregateId} (row ${earlier.id}) is not part ` +
+              `of this run, so replaying this one first would deliver it out of order. Replay ${earlier.id} first, ` +
+              'or run with --all to include it, or re-run with --force once you have checked that its consumers can ' +
+              'take it out of order.',
+          });
+          blocked.set(key, { id: row.id, cause: 'refused' });
+          continue;
+        }
+      }
       const changed = await requeueUnlessLaterSent(prisma, row, timeoutMs);
       if (changed > 0) {
         replayedIds.push(row.id);

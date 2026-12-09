@@ -223,7 +223,8 @@ describe('replayDeadLettered', () => {
     expect(result.refused[0].reason).toMatch(/purged/i);
     expect(result.refused[0].reason).toMatch(/nothing was changed/i);
     expect(result.refused[0].reason).not.toMatch(/raced|same moment/i);
-    expect(findFirst).toHaveBeenCalledTimes(1);
+    // One lookup for the reason (a later sent row); the earlier-dead lookup is separate.
+    expect(findFirst.mock.calls.filter((c) => c[0].where.seq?.gt !== undefined)).toHaveLength(1);
   });
 
   it('refuses the row and blames the later row when that row commits during the lock wait', async () => {
@@ -245,7 +246,8 @@ describe('replayDeadLettered', () => {
     expect(result.replayed).toBe(0);
     expect(await executeRaw.mock.results[0].value).toBe(0);
     expect(queryRaw.mock.invocationCallOrder[0]).toBeLessThan(executeRaw.mock.invocationCallOrder[0]);
-    expect(executeRaw.mock.invocationCallOrder[0]).toBeLessThan(findFirst.mock.invocationCallOrder[0]);
+    const reasonLookup = findFirst.mock.calls.findIndex((c) => c[0].where.seq?.gt !== undefined);
+    expect(executeRaw.mock.invocationCallOrder[0]).toBeLessThan(findFirst.mock.invocationCallOrder[reasonLookup]);
     expect(result.refused[0].reason).toContain('later-of-evt-1');
     expect(result.refused[0].reason).toMatch(/already sent/i);
   });
@@ -619,6 +621,99 @@ describe('replayDeadLettered', () => {
       expect(line).toMatch(/tried/i);
       expect(line).toMatch(/outcome per row is unknown/i);
       expect(line).toMatch(/concurrent/i);
+    });
+  });
+
+  describe('an earlier dead-lettered row outside the run', () => {
+    // 'outbox-replay evt-B' with an earlier row A of the same task still dead:
+    // B would be sent, and A could then only be replayed out of order.
+    const rows = [dead('evt-B', 'task-1', 2)];
+    const withEarlier = (findFirst: jest.Mock) =>
+      findFirst.mockImplementation(async ({ where }: any) => (where.seq?.lt !== undefined ? { id: 'evt-A' } : null));
+
+    it('refuses a single-id replay of a KAFKA row, naming the earlier row and what to do', async () => {
+      const { prisma, findFirst, transaction } = makePrisma(rows);
+      withEarlier(findFirst);
+
+      const result = await replayDeadLettered(prisma, { id: 'evt-B' }, opts());
+
+      expect(result.replayedIds).toEqual([]);
+      expect(result.refused).toHaveLength(1);
+      expect(result.refused[0].id).toBe('evt-B');
+      expect(result.refused[0].reason).toContain('evt-A');
+      expect(result.refused[0].reason).toMatch(/replay evt-A first/i);
+      expect(result.refused[0].reason).toMatch(/--all/);
+      expect(result.refused[0].reason).toMatch(/--force/);
+      expect(transaction).not.toHaveBeenCalled();
+    });
+
+    it('looks for an earlier dead KAFKA row of the same task that is not in this run', async () => {
+      const { prisma, findFirst } = makePrisma(rows);
+
+      await replayDeadLettered(prisma, { id: 'evt-B' }, opts());
+
+      const where = findFirst.mock.calls[0][0].where;
+      expect(where).toEqual({
+        aggregateId: 'task-1',
+        channel: 'KAFKA',
+        failedAt: { not: null },
+        seq: { lt: 2n },
+        id: { notIn: ['evt-B'] },
+      });
+    });
+
+    it('replays the row when no earlier dead-lettered row exists', async () => {
+      const { prisma } = makePrisma(rows);
+
+      const result = await replayDeadLettered(prisma, { id: 'evt-B' }, opts());
+
+      expect(result.replayedIds).toEqual(['evt-B']);
+      expect(result.refused).toEqual([]);
+    });
+
+    it('is not checked with --force', async () => {
+      const { prisma, findFirst, updateMany } = makePrisma(rows);
+      withEarlier(findFirst);
+
+      const result = await replayDeadLettered(prisma, { id: 'evt-B' }, opts({ force: true }));
+
+      expect(findFirst).not.toHaveBeenCalled();
+      expect(updateMany).toHaveBeenCalledTimes(1);
+      expect(result.replayedIds).toEqual(['evt-B']);
+    });
+
+    it('is not checked for a BULLMQ row', async () => {
+      const { prisma, findFirst } = makePrisma([dead('job-B', 'task-1', 2, 'BULLMQ')]);
+      withEarlier(findFirst);
+
+      const result = await replayDeadLettered(prisma, { id: 'job-B' }, opts());
+
+      expect(findFirst).not.toHaveBeenCalled();
+      expect(result.replayedIds).toEqual(['job-B']);
+    });
+
+    it('is not queried with --all, where every dead row is already in the run', async () => {
+      const { prisma, findFirst } = makePrisma([dead('evt-A', 'task-1', 1), dead('evt-B', 'task-1', 2)]);
+
+      await replayDeadLettered(prisma, { all: true }, opts());
+
+      expect(findFirst.mock.calls.filter((c) => c[0].where.seq?.lt !== undefined)).toEqual([]);
+    });
+
+    it('makes runReplay print the refusal and exit 1', async () => {
+      const { prisma, findFirst } = makePrisma(rows);
+      withEarlier(findFirst);
+      const io = { log: jest.fn(), error: jest.fn() };
+
+      const code = await runReplay(prisma, { id: 'evt-B', force: false }, io, SETTINGS);
+
+      expect(code).toBe(1);
+      expect(io.error).toHaveBeenCalledWith(expect.stringMatching(/Refused evt-B: .*evt-A/));
+    });
+
+    it('says in the help text that an earlier dead-lettered row of the task must be replayed first', () => {
+      expect(REPLAY_HELP).toMatch(/earlier\s+dead-lettered/i);
+      expect(REPLAY_HELP).toMatch(/replay\s+the\s+earlier\s+row\s+first/i);
     });
   });
 
