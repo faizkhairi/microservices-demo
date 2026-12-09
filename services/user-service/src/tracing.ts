@@ -690,6 +690,11 @@ type ShutdownSignal = (typeof SIGNALS)[number];
  *    for the connect to finish, close() can run into APP_CLOSE_TIMEOUT_MS and the
  *    exit code becomes 1 instead of 143. That was not tested against a real
  *    Kafka broker.
+ *
+ * The listeners stay installed (`on`, not `once`) and the `shuttingDown` guard
+ * ignores repeats. With `once`, a second identical signal (an impatient
+ * Ctrl+C, or an orchestrator that re-sends SIGTERM) would find no listener, hit
+ * Node's default action and kill the process before the close and the flush.
  */
 export function registerShutdown(
   sdk: { shutdown(): Promise<void> } | undefined,
