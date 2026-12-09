@@ -13,7 +13,7 @@ const PLACEHOLDER_FRAGMENTS = ['replace-me', 'change-me', 'changeme', 'your-secr
 const PLACEHOLDER_VALUES = ['secret'];
 
 function isPlaceholder(secret: string): boolean {
-  const value = secret.trim().toLowerCase();
+  const value = secret.toLowerCase();
   return (
     PLACEHOLDER_VALUES.includes(value) ||
     PLACEHOLDER_FRAGMENTS.some((fragment) => value.includes(fragment))
