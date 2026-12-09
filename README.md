@@ -259,8 +259,8 @@ npm run test:e2e
   sent only at commit, so a plain "was a later row sent?" query cannot see a later row that is in flight.
   The check therefore runs in one READ COMMITTED transaction: it first locks the task's later rows
   (`FOR UPDATE`, no `SKIP LOCKED`), which waits for an in-flight relay to commit, and then runs the
-  conditional `UPDATE` as a new statement with a fresh snapshot. A row that is not re-queued stays
-  dead-lettered and is reported as refused. Sent rows are purged after `OUTBOX_RETENTION_HOURS` (168 by
+  conditional `UPDATE` as a new statement with a fresh snapshot. A row that is not re-queued is reported
+  as refused; it stays dead-lettered unless someone else already changed it. Sent rows are purged after `OUTBOX_RETENTION_HOURS` (168 by
   default), so a KAFKA row created before that window is refused too, because its later events may already be
   gone and the check could not see them; `--force` replays it. `--all` replays the safe rows and lists the refused ones. Add
   `--force` to replay a refused row anyway. BULLMQ rows skip the check: notification jobs are independent, so
@@ -288,7 +288,7 @@ npm run test:e2e
   sending them first would leave the earlier row out of order. A failed row may be unchanged (a connection
   lost at commit leaves its state unknown), so check its state before re-running. A row that is refused only because it is no longer dead-lettered (someone else already re-queued, sent or
   deleted it) does not hold back the task's later rows. A row whose update changed nothing but which is still
-  dead-lettered, with the later event that blocked it no longer found (most likely purged by retention), does
+  dead-lettered, with the later event that blocked it no longer found (purged or deleted meanwhile), does
   hold them back: check it, then re-run or use `--force`. BULLMQ and `--force` rows
   are updated in one batch that reports a count only. When it changes fewer rows than it was given, a warning
   gives the count and the ids tried: the ids are the rows tried and the outcome per row is unknown. A row that
@@ -298,6 +298,10 @@ npm run test:e2e
   invisible to both statements, so the dead row can still be re-queued and delivered after it. The window is
   the gap between the two statements; closing it would need a lock that also blocks the relay's claim for
   the task, which the CLI does not take.
+  Known limit of the relay, not changed here: only rows that are still pending (not sent, not dead-lettered)
+  hold back a task's later rows. A dead row that is re-queued and dies again no longer holds back the later
+  rows of its task that were already re-queued, so they can be published ahead of it. Re-queue a task's dead
+  rows together (`--all`), or replay again after the earlier row's cause is fixed.
 
 - **Producer ordering.** The Kafka producer is idempotent with one request in flight and 5 retries
   (acks=all is forced). That orders sends that are in flight or queued on one producer, and makes a retry
