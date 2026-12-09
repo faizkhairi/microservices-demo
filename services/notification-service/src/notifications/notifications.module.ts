@@ -5,19 +5,23 @@ import { NotificationsController } from './notifications.controller';
 import { NotificationsService } from './notifications.service';
 import { EmailService } from '../email/email.service';
 import { JwtStrategy } from '../auth/jwt.strategy';
+import { ServiceJwtStrategy } from '../auth/service-jwt.strategy';
 import { KafkaConsumerController } from '../kafka/kafka-consumer.service';
 import { RealtimeModule } from '../realtime/realtime.module';
+import { getJwtSecret } from '../auth/jwt-secret';
 
 @Module({
   imports: [
     PassportModule,
     RealtimeModule,
     JwtModule.register({
-      secret: process.env.JWT_SECRET || 'your-secret-key',
+      secret: getJwtSecret(),
+      signOptions: { algorithm: 'HS256' },
+      verifyOptions: { algorithms: ['HS256'] },
     }),
   ],
   controllers: [NotificationsController, KafkaConsumerController],
-  providers: [NotificationsService, EmailService, JwtStrategy],
+  providers: [NotificationsService, EmailService, JwtStrategy, ServiceJwtStrategy],
   exports: [NotificationsService, EmailService],
 })
 export class NotificationsModule {}
