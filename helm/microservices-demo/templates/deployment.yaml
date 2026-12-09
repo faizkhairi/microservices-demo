@@ -24,6 +24,14 @@ spec:
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
           ports:
             - containerPort: {{ $svc.port }}
+          {{- if $svc.jwtSecret }}
+          env:
+            - name: JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "microservices-demo.fullname" $ }}-secrets
+                  key: JWT_SECRET
+          {{- end }}
           resources:
             requests:
               memory: "128Mi"

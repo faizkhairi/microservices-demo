@@ -14,18 +14,22 @@ services:
     name: auth-service
     port: 4001
     replicas: 2
+    jwtSecret: true
   userService:
     name: user-service
     port: 4002
     replicas: 2
+    jwtSecret: true
   taskService:
     name: task-service
     port: 4003
     replicas: 2
+    jwtSecret: true
   notificationService:
     name: notification-service
     port: 4004
     replicas: 1
+    jwtSecret: true
   searchService:
     name: search-service
     port: 4005
@@ -51,6 +55,9 @@ config:
   kafkaBrokers: "kafka:29092"
   elasticsearchNode: "http://elasticsearch:9200"
 
+# JWT_SECRET has no default: set it at install time, at least 32 characters:
+#   helm install microservices-demo ./helm/microservices-demo --set secrets.jwtSecret="$(openssl rand -hex 32)"
+# Services marked jwtSecret: true read it from the chart Secret and refuse to start without it.
 secrets:
   jwtSecret: ""
   authDatabaseUrl: ""
