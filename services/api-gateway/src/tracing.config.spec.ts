@@ -489,6 +489,41 @@ describe('redactSpan header attributes', () => {
     expect(span.attributes['http.request.header.content-type']).toBe('application/json');
   });
 
+  it.each([
+    'x-csrf-token',
+    'x-xsrf-token',
+    'x-amz-security-token',
+    'x-forwarded-authorization',
+    'x-forwarded-authorization-2',
+    'x-service-secret',
+    'x-vendor-key',
+    'idempotency-key',
+    'x-custom-auth',
+    'x_csrf_token',
+    'token',
+    'secret',
+  ])('redacts %s by its name pattern', (name) => {
+    const span = {
+      name: 'n',
+      attributes: { [`http.request.header.${name}`]: 'plain value' },
+    };
+
+    redactSpan(span as never);
+
+    expect(span.attributes[`http.request.header.${name}`]).toBe('REDACTED');
+  });
+
+  it.each(['x-request-id', 'content-length', 'user-agent', 'x-keepalive', 'www-authenticate', 'accept'])(
+    'keeps the %s header',
+    (name) => {
+      const span = { name: 'n', attributes: { [`http.request.header.${name}`]: 'plain value' } };
+
+      redactSpan(span as never);
+
+      expect(span.attributes[`http.request.header.${name}`]).toBe('plain value');
+    },
+  );
+
   it('replaces array values element by element', () => {
     const span = {
       name: 'GET /x',

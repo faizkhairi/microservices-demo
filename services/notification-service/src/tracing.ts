@@ -238,6 +238,13 @@ const SENSITIVE_HEADERS = new Set([
   'x-auth-token',
 ]);
 
+// A fixed set cannot list every custom header, so a name pattern backs it up:
+// any header that is or ends in `token`, `key`, `secret`, `auth`, `password` or
+// `passwd` (`x-csrf-token`, `x-amz-security-token`, `idempotency-key`), and any
+// name that contains `authorization` (`x-forwarded-authorization`). It errs
+// towards redacting; `www-authenticate` and `x-keepalive` are not matched.
+const SENSITIVE_HEADER_NAME = /(^|-)(token|key|secret|auth|password|passwd)$|authorization/;
+
 const HEADER_ATTRIBUTE = /^http\.(request|response)\.header\.(.+)$/;
 
 /**
@@ -247,7 +254,9 @@ const HEADER_ATTRIBUTE = /^http\.(request|response)\.header\.(.+)$/;
  */
 function isSensitiveHeaderAttribute(key: string): boolean {
   const match = HEADER_ATTRIBUTE.exec(key);
-  return !!match && SENSITIVE_HEADERS.has(match[2].toLowerCase().replace(/_/g, '-'));
+  if (!match) return false;
+  const name = match[2].toLowerCase().replace(/_/g, '-');
+  return SENSITIVE_HEADERS.has(name) || SENSITIVE_HEADER_NAME.test(name);
 }
 
 // Header attribute values are strings or arrays of strings (one per header line).
