@@ -338,6 +338,9 @@ services:
     container_name: prometheus
     volumes:
       - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml
+      # Uncomment when METRICS_TOKEN is set (see "Observability" in the README).
+      # Create the file first: compose would otherwise create a directory here.
+      # - ./prometheus/metrics_token:/etc/prometheus/metrics_token:ro
     ports:
       - "9090:9090"
     command:

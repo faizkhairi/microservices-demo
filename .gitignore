@@ -1,5 +1,7 @@
 # Environment variables
 .env
+# Prometheus scrape token (see README, Observability)
+prometheus/metrics_token
 .env.local
 .env.*.local
 

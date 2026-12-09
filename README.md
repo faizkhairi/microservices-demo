@@ -225,13 +225,20 @@ npm run test:e2e
 
 ### Observability
 - ✅ **Prometheus metrics** — `/metrics` endpoint on API Gateway (request rate, latency histograms)
-  - `/metrics` is open by default so the bundled Prometheus can scrape it. Set `METRICS_TOKEN` to require
-    `Authorization: Bearer <token>` (401 otherwise), and give Prometheus the same value:
-    ```yaml
-    # prometheus/prometheus.yml, under the api-gateway job
-    authorization:
-      credentials_file: /etc/prometheus/metrics_token
-    ```
+  - `/metrics` is open by default so the bundled Prometheus can scrape it. To require
+    `Authorization: Bearer <token>` (401 otherwise) and keep Prometheus scraping, do all three steps
+    (the compose file and `prometheus.yml` ship the needed lines commented out):
+    1. Set `METRICS_TOKEN=<secret>` in `.env`. Compose passes it to the gateway.
+    2. Write the same value to a file Prometheus can read, before starting the stack (compose would
+       create a directory if the file is missing). The file is git-ignored:
+       ```bash
+       printf '%s' '<secret>' > prometheus/metrics_token
+       ```
+    3. Uncomment the `metrics_token` volume line under `prometheus` in `docker-compose.yml`, and the
+       `authorization` block under the `api-gateway` job in `prometheus/prometheus.yml`.
+
+    Then recreate the `api-gateway` and `prometheus` containers. `curl localhost:4000/metrics` now
+    returns 401, and the Prometheus target `api-gateway` stays up.
 - ✅ **Grafana dashboards** — Auto-provisioned datasource + dashboard on container start
 - ✅ **Structured logging** — Correlation-friendly service-scoped loggers
 
