@@ -51,16 +51,42 @@ const isNotFound = (err: unknown): boolean => statusOf(err) === 404;
 const RETRYABLE_CLIENT_STATUSES = new Set([401, 403, 408, 429]);
 
 /**
- * True when Elasticsearch rejected the request itself and retrying the same
- * event cannot change that (400 mapping error, 413 too large, a 409 that is not
- * a version conflict, and so on). Everything else is worth a retry: no status
- * (network, timeout), 5xx, 429 (busy), 408, and 401 or 403 (a credentials or
- * configuration fault that a restart or a fix clears, where dropping every
- * event would be worse than stalling).
+ * Error types that report the state of the cluster, not the event: the index is
+ * missing (404) or closed (400). The same write succeeds once an operator
+ * creates or opens the index, so these are retried even though they are 4xx.
  */
-const isPermanentClientError = (err: unknown): boolean => {
+const CLUSTER_STATE_TYPES = new Set(['index_not_found_exception', 'index_closed_exception']);
+
+/**
+ * Names of the Elasticsearch client errors that mean the request never got an
+ * answer (no status): the connection failed, timed out, or no node is alive.
+ * Matched by name because the client's error classes are not part of the
+ * stable API surface this service imports.
+ */
+const TRANSPORT_ERROR_NAMES = new Set(['ConnectionError', 'TimeoutError', 'NoLivingConnectionsError']);
+
+/**
+ * True when a retry of the same event can succeed: a 5xx, 401 or 403 (a
+ * credentials or configuration fault that a restart or a fix clears, where
+ * dropping every event would be worse than stalling), 408, 429 (busy), a
+ * cluster-state type (missing or closed index), or a real transport error.
+ *
+ * An error with no status that is not a transport error is not retryable: it is
+ * raised on this side (a TypeError, a client SerializationError or
+ * ConfigurationError), and the same event would fail the same way for ever.
+ * Likewise a 4xx that rejects the request itself (400 mapping error, 413 too
+ * large, a 409 that is not a version conflict).
+ */
+const isRetryable = (err: unknown): boolean => {
   const status = statusOf(err);
-  return status !== undefined && status >= 400 && status < 500 && !RETRYABLE_CLIENT_STATUSES.has(status);
+  if (status === undefined) {
+    return TRANSPORT_ERROR_NAMES.has((err as { name?: string } | undefined)?.name ?? '');
+  }
+  if (status >= 500 || RETRYABLE_CLIENT_STATUSES.has(status)) {
+    return true;
+  }
+  const type = (err as EsError).meta?.body?.error?.type;
+  return type !== undefined && CLUSTER_STATE_TYPES.has(type);
 };
 
 @Injectable()
@@ -162,19 +188,23 @@ export class SearchService implements OnModuleInit {
    * no skip or dead-letter handling: a handler that throws makes kafkajs retry
    * the same offset, and a message that can never succeed would then stall its
    * partition for good. So a retryable failure is rethrown (the offset is not
-   * committed and the event comes back), and a permanent client error is logged
-   * at error, with the task id and seq, and dropped so the partition moves on.
+   * committed and the event comes back), and any other failure is logged at
+   * error, with the task id and seq, and dropped so the partition moves on.
    * A dropped event is not recovered by this service: it stays in the log only.
    */
   private skipOrRethrow(op: 'index' | 'delete', taskId: string, seq: number | undefined, err: unknown): void {
-    if (!isPermanentClientError(err)) {
+    if (isRetryable(err)) {
       throw err;
     }
-    const e = err as EsError;
+    const e = err as EsError & { name?: string; message?: string };
+    const status = statusOf(err);
+    const cause =
+      status === undefined
+        ? `${e?.name ?? 'Error'}: ${e?.message ?? 'no message'}`
+        : `${status} (${e?.meta?.body?.error?.type ?? 'unknown error type'})`;
     this.logger.error(
-      `Skipping ${op} of task ${taskId} (${seq === undefined ? 'no seq' : `seq ${seq}`}): Elasticsearch rejected it ` +
-        `with ${statusOf(err)} (${e?.meta?.body?.error?.type ?? 'unknown error type'}); retrying cannot succeed, ` +
-        'so the event is dropped.',
+      `Skipping ${op} of task ${taskId} (${seq === undefined ? 'no seq' : `seq ${seq}`}): failed with ${cause}; ` +
+        'retrying cannot succeed, so the event is dropped.',
     );
   }
 

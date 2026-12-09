@@ -46,10 +46,38 @@ describe('SearchService failure classification (retry or skip)', () => {
       expect(errorSpy).not.toHaveBeenCalled();
     });
 
-    it('rethrows a network error with no status, so the event is retried', async () => {
-      failWith(new Error('connect ECONNREFUSED 127.0.0.1:9200'));
+    it.each([['ConnectionError'], ['TimeoutError'], ['NoLivingConnectionsError']])(
+      'rethrows a %s (no status, a real transport fault), so the event is retried',
+      async (name) => {
+        failWith(Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:9200'), { name }));
 
-      await expect(operations[op](7)).rejects.toThrow('ECONNREFUSED');
+        await expect(operations[op](7)).rejects.toThrow('ECONNREFUSED');
+        expect(errorSpy).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
+      ['a TypeError', new TypeError("Cannot read properties of undefined (reading 'taskId')")],
+      ['a SerializationError', Object.assign(new Error('Converting circular structure to JSON'), { name: 'SerializationError' })],
+      ['a ConfigurationError', Object.assign(new Error('Missing node(s) option'), { name: 'ConfigurationError' })],
+      ['a plain Error', new Error('something unexpected')],
+    ])('skips %s (no status, not a transport fault): logs at error and resolves', async (_label, err) => {
+      failWith(err);
+
+      await expect(operations[op](7)).resolves.toBeUndefined();
+
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+      const line = String(errorSpy.mock.calls[0][0]);
+      expect(line).toContain('task-1');
+      expect(line).toContain('seq 7');
+      expect(line).toContain((err as Error).name);
+    });
+
+    it('retries a 400 index_closed_exception (a cluster-state fault, not a bad event)', async () => {
+      failWith(esError(400, 'index_closed_exception'));
+
+      await expect(operations[op](7)).rejects.toThrow('es failure');
+      expect(errorSpy).not.toHaveBeenCalled();
     });
 
     it.each([[401], [403], [408]])(
@@ -91,6 +119,29 @@ describe('SearchService failure classification (retry or skip)', () => {
       await expect(operations[op](undefined)).resolves.toBeUndefined();
 
       expect(String(errorSpy.mock.calls[0][0])).toContain('no seq');
+    });
+  });
+
+  describe('a 404 on an index write', () => {
+    it('is retried on an index write: the index is missing, so the write can succeed once it exists', async () => {
+      es.index.mockRejectedValueOnce(esError(404, 'index_not_found_exception'));
+
+      await expect(operations.index(7)).rejects.toThrow('es failure');
+      expect(errorSpy).not.toHaveBeenCalled();
+    });
+
+    it('is permanent when the 404 is not about the index (another type)', async () => {
+      es.index.mockRejectedValueOnce(esError(404, 'resource_not_found_exception'));
+
+      await expect(operations.index(7)).resolves.toBeUndefined();
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('is still a success on a delete: there is nothing to delete', async () => {
+      es.delete.mockRejectedValueOnce(esError(404, 'index_not_found_exception'));
+
+      await expect(operations.delete(7)).resolves.toBeUndefined();
+      expect(errorSpy).not.toHaveBeenCalled();
     });
   });
 });

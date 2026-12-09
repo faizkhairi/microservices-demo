@@ -85,7 +85,7 @@ describe('SearchService', () => {
     });
 
     it('rethrows an error with no status, such as a connection failure', async () => {
-      esService.delete.mockRejectedValue(new Error('connect ECONNREFUSED'));
+      esService.delete.mockRejectedValue(Object.assign(new Error('connect ECONNREFUSED'), { name: 'ConnectionError' }));
 
       await expect(service.deleteTask('task-1')).rejects.toThrow('ECONNREFUSED');
     });
