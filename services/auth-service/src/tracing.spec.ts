@@ -392,6 +392,79 @@ describe('redactText', () => {
   });
 });
 
+describe('redactText with known secret shapes', () => {
+  const GH = 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8';
+
+  it.each([
+    ['key AKIAIOSFODNN7EXAMPLE used', 'key REDACTED used'],
+    ['key ASIAIOSFODNN7EXAMPLE used', 'key REDACTED used'],
+    [`token ghp_${GH} used`, 'token REDACTED used'],
+    [`token gho_${GH} used`, 'token REDACTED used'],
+    [`token ghs_${GH} used`, 'token REDACTED used'],
+    [`token ghu_${GH} used`, 'token REDACTED used'],
+    [`token github_pat_11ABCDEFG0${GH}_xyz used`, 'token REDACTED used'],
+    ['pay sk_live_' + '4eC39HqLyjWDarjtT1zdp7dc ok', 'pay REDACTED ok'],
+    ['pay sk_test_' + '4eC39HqLyjWDarjtT1zdp7dc ok', 'pay REDACTED ok'],
+    ['pay rk_live_' + '4eC39HqLyjWDarjtT1zdp7dc ok', 'pay REDACTED ok'],
+    ['slack xoxb-1234567890-abcdefABCDEF end', 'slack REDACTED end'],
+    ['slack xoxa-1234567890-abcdefABCDEF end', 'slack REDACTED end'],
+    ['slack xoxp-1234567890-abcdefABCDEF end', 'slack REDACTED end'],
+    ['slack xoxr-1234567890-abcdefABCDEF end', 'slack REDACTED end'],
+    ['slack xoxs-1234567890-abcdefABCDEF end', 'slack REDACTED end'],
+    [`("AKIAIOSFODNN7EXAMPLE")`, '("REDACTED")'],
+  ])('redacts the shape in %s', (text, expected) => {
+    expect(redactFull(text)).toBe(expected);
+  });
+
+  it.each([
+    '-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBg\nabc\n-----END PRIVATE KEY-----',
+    '-----BEGIN RSA PRIVATE KEY-----\nMIIEvQIBADANBg\n-----END RSA PRIVATE KEY-----',
+    '-----BEGIN EC PRIVATE KEY-----\\nMIIEvQ\\n-----END EC PRIVATE KEY-----',
+    '-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXk\n-----END OPENSSH PRIVATE KEY-----',
+  ])('redacts the PEM block %#', (pem) => {
+    expect(redactFull(`failed to load ${pem} (bad)`)).toBe('failed to load REDACTED (bad)');
+  });
+
+  it('redacts a PEM block that is never closed through the end of the text', () => {
+    expect(redactFull('x -----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBg and more')).toBe('x REDACTED');
+  });
+
+  it('keeps a public key and a certificate', () => {
+    const text = '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----';
+    expect(redactFull(text)).toBe(text);
+  });
+
+  it.each([
+    'AKIAIOSFODNN7EXAMPL',
+    'AKIAIOSFODNN7EXAMPLEX',
+    'xAKIAIOSFODNN7EXAMPLE',
+    'ghp_short',
+    'sk_live_short',
+    'xoxb-short',
+    'xoxz-1234567890-abcdef',
+    'task_ghp_ok',
+  ])('keeps near misses: %s', (text) => {
+    expect(redactFull(text)).toBe(text);
+  });
+
+  it.each([
+    ['AKIA repeated', 'AKIA'.repeat(4096)],
+    ['ghp_ repeated', 'ghp_'.repeat(4096)],
+    ['xoxb- repeated', 'xoxb-'.repeat(3300)],
+    ['PEM headers repeated', '-----BEGIN PRIVATE KEY-----'.repeat(620)],
+    ['PEM headers with ends missing', '-----BEGIN PRIVATE KEY-----\n'.repeat(600)],
+    ['dashes', '-'.repeat(16 * 1024)],
+  ])('finishes in linear time on %s', (_name, text) => {
+    let best = Infinity;
+    for (let i = 0; i < 3; i++) {
+      const start = process.hrtime.bigint();
+      redactFull(text);
+      best = Math.min(best, Number(process.hrtime.bigint() - start) / 1e6);
+    }
+    expect(best).toBeLessThan(50);
+  });
+});
+
 describe('redactText with URLs inside free text', () => {
   it.each([
     [

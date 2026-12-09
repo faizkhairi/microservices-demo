@@ -258,8 +258,46 @@ function redactEncodedAuthScheme(
   return `${scheme}${separator}${REDACTED}`;
 }
 
+// Secrets that have a fixed shape are found wherever they stand, whatever name
+// they sit under: AWS access key ids, GitHub tokens, Stripe keys, Slack tokens.
+// A prefix and a minimum length keep ordinary words out.
+const SECRET_SHAPES = [
+  /(?<![A-Za-z0-9])(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Za-z0-9])/g,
+  /(?<![A-Za-z0-9_])(?:gh[opsu]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/g,
+  /(?<![A-Za-z0-9_])(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{8,}/g,
+  /(?<![A-Za-z0-9])xox[baprs]-[A-Za-z0-9-]{8,}/g,
+];
+
+const PEM_BEGIN = /-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----/g;
+
+// A PEM private key block, from its BEGIN line to its END line. A block that is
+// never closed runs to the end of the text (it may have been cut off). Each
+// block is found with indexOf, and the text after a block is not scanned twice.
+function redactPem(text: string): string {
+  if (!text.includes('-----BEGIN ')) return text;
+  let out = '';
+  let last = 0;
+  for (const match of text.matchAll(PEM_BEGIN)) {
+    const start = match.index ?? 0;
+    if (start < last) continue;
+    let end = text.length;
+    const endMarker = text.indexOf('-----END ', start + match[0].length);
+    if (endMarker !== -1) {
+      const close = text.indexOf('-----', endMarker + '-----END '.length);
+      if (close !== -1) end = close + '-----'.length;
+    }
+    out += text.slice(last, start) + REDACTED;
+    last = end;
+  }
+  return last === 0 ? text : out + text.slice(last);
+}
+
 function redactDirect(text: string, withSchemes = true): string {
-  const out = text.replace(URL_USERINFO, `$1${REDACTED}:${REDACTED}@`);
+  const shaped = SECRET_SHAPES.reduce(
+    (current, shape) => current.replace(shape, REDACTED),
+    redactPem(text),
+  );
+  const out = shaped.replace(URL_USERINFO, `$1${REDACTED}:${REDACTED}@`);
   const schemed = withSchemes
     ? out
         .replace(AUTH_SCHEME_CREDENTIAL, `$1$2${REDACTED}`)
