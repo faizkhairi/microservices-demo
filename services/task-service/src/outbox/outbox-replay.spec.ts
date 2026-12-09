@@ -399,6 +399,20 @@ describe('replayDeadLettered', () => {
       expect(executeRaw).not.toHaveBeenCalled();
     });
 
+    it('reports the retention refusal, not the earlier-row refusal, when both apply', async () => {
+      // Order: blocked check, then the retention window, then the earlier-row
+      // lookup. A row past the window is refused for age without any lookup.
+      const { prisma, findFirst } = makePrisma([aged('evt-B', 200)]);
+      findFirst.mockImplementation(async ({ where }: any) => (where.seq?.lt !== undefined ? { id: 'evt-A' } : null));
+
+      const result = await replayDeadLettered(prisma, { id: 'evt-B' }, opts({ retentionHours: 168, now: NOW }));
+
+      expect(result.refused).toHaveLength(1);
+      expect(result.refused[0].reason).toMatch(/older than the retention window of 168 h/);
+      expect(result.refused[0].reason).not.toMatch(/earlier dead-lettered/);
+      expect(findFirst).not.toHaveBeenCalled();
+    });
+
     it('selects createdAt so the age can be checked', async () => {
       const { prisma, findMany } = makePrisma([aged('evt-1', 1)]);
 
@@ -705,6 +719,25 @@ describe('replayDeadLettered', () => {
 
       expect(result.replayedIds).toEqual(['evt-B']);
       expect(result.refused).toEqual([]);
+    });
+
+    it('records a failure of the lookup itself as a failed row, and replays nothing', async () => {
+      // The lookup runs inside the per-row try, so a database error is a failed
+      // row (exit 1), not a crash. In a single-id run there is no later row to
+      // block, so the blocker itself is not observable here.
+      const { prisma, findFirst, transaction } = makePrisma(rows);
+      findFirst.mockRejectedValue(new Error('connection reset'));
+      const io = { log: jest.fn(), error: jest.fn() };
+
+      const result = await replayDeadLettered(prisma, { id: 'evt-B' }, opts());
+      const code = await runReplay(prisma, { id: 'evt-B', force: false }, io, SETTINGS);
+
+      expect(result.failed).toEqual([expect.objectContaining({ id: 'evt-B', error: 'connection reset' })]);
+      expect(result.refused).toEqual([]);
+      expect(result.replayedIds).toEqual([]);
+      expect(transaction).not.toHaveBeenCalled();
+      expect(code).toBe(1);
+      expect(io.error).toHaveBeenCalledWith(expect.stringMatching(/Failed evt-B: connection reset/));
     });
 
     it('is not checked with --force', async () => {
