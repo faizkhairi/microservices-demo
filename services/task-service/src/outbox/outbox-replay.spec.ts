@@ -7,16 +7,16 @@ const opts = (o: Partial<ReplayOptions> = {}): ReplayOptions => ({ force: false,
 
 describe('parseReplayArgs', () => {
   it('accepts one row id', () => {
-    expect(parseReplayArgs(['evt-1'])).toEqual({ id: 'evt-1', force: false });
+    expect(parseReplayArgs(['evt-1'])).toEqual({ id: 'evt-1', force: false, skipRetention: false });
   });
 
   it('accepts --all', () => {
-    expect(parseReplayArgs(['--all'])).toEqual({ all: true, force: false });
+    expect(parseReplayArgs(['--all'])).toEqual({ all: true, force: false, skipRetention: false });
   });
 
   it('accepts --force with either target', () => {
-    expect(parseReplayArgs(['evt-1', '--force'])).toEqual({ id: 'evt-1', force: true });
-    expect(parseReplayArgs(['--force', '--all'])).toEqual({ all: true, force: true });
+    expect(parseReplayArgs(['evt-1', '--force'])).toEqual({ id: 'evt-1', force: true, skipRetention: false });
+    expect(parseReplayArgs(['--force', '--all'])).toEqual({ all: true, force: true, skipRetention: false });
   });
 
   it.each([[[]], [['--all', 'evt-1']], [['a', 'b']], [['--force']], [['--frce', 'evt-1']]])(
@@ -25,6 +25,12 @@ describe('parseReplayArgs', () => {
       expect(() => parseReplayArgs(argv as string[])).toThrow();
     },
   );
+
+  it('accepts --skip-retention with either target, and rejects it alone', () => {
+    expect(parseReplayArgs(['evt-1', '--skip-retention'])).toEqual({ id: 'evt-1', force: false, skipRetention: true });
+    expect(parseReplayArgs(['--all', '--skip-retention', '--force'])).toEqual({ all: true, force: true, skipRetention: true });
+    expect(() => parseReplayArgs(['--skip-retention'])).toThrow();
+  });
 
   it('documents the ordering guard and --force in the help text', () => {
     expect(REPLAY_HELP).toContain('--force');

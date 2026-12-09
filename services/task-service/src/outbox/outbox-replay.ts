@@ -1,5 +1,5 @@
 import { Prisma, PrismaClient } from '@prisma/client';
-import { loadOutboxConfig, replayTransactionTimeoutMs } from './outbox-config';
+import { loadReplayConfig, replayTransactionTimeoutMs } from './outbox-config';
 
 type ReplayDb = Pick<PrismaClient, 'outboxEvent' | '$transaction'>;
 
@@ -8,6 +8,7 @@ export const REPLAY_HELP = `Put dead-lettered outbox rows back in the queue.
 Usage (inside the running container, or any shell with DATABASE_URL set):
   node dist/outbox/outbox-replay.js <row id> [--force]
   node dist/outbox/outbox-replay.js --all [--force]
+  node dist/outbox/outbox-replay.js <row id> | --all --skip-retention
   node dist/outbox/outbox-replay.js --help
 
 From a source checkout the same thing runs through ts-node:
@@ -34,13 +35,20 @@ take it out of order. BULLMQ rows skip the check: notification jobs are
 independent, so late delivery is harmless. A replayed row whose job was
 already enqueued is ignored by BullMQ through the job id, but only while
 BullMQ still holds that job. No removeOnComplete or removeOnFail is set
-today; setting one would let a replay enqueue a duplicate. The exit code is 1
+today; setting one would let a replay enqueue a duplicate. Run the command with the same environment as the relay: the retention
+window (OUTBOX_RETENTION_HOURS) and the transaction timeout (derived from
+OUTBOX_PUBLISH_TIMEOUT_MS) are read from it, and a shell with other values
+judges the rows against the wrong window. Only those two settings are read;
+other bad OUTBOX_* variables do not stop the command. --skip-retention
+turns off the retention refusal only, and keeps the ordering check: use it
+when this shell cannot carry the relay's OUTBOX_RETENTION_HOURS and you know
+the later events of the row were not purged. --force skips both checks. The exit code is 1
 when any row was refused or failed, or the arguments are wrong. A row that fails (for example a
 timeout) does not stop the run: the others are replayed, and the failures are listed.
 `;
 
 export type ReplayTarget = { id: string } | { all: true };
-export type ReplayArgs = ReplayTarget & { force: boolean };
+export type ReplayArgs = ReplayTarget & { force: boolean; skipRetention: boolean };
 
 export interface ReplayOptions {
   force: boolean;
@@ -87,21 +95,22 @@ export interface ReplayResult {
 
 export function parseReplayArgs(argv: string[]): ReplayArgs {
   const flags = argv.filter((arg) => arg.startsWith('--'));
-  const unknown = flags.filter((flag) => flag !== '--all' && flag !== '--force');
+  const unknown = flags.filter((flag) => flag !== '--all' && flag !== '--force' && flag !== '--skip-retention');
   if (unknown.length > 0) {
     throw new Error(`Unknown option ${unknown.join(', ')}. Use --help for usage.`);
   }
 
   const all = flags.includes('--all');
   const force = flags.includes('--force');
+  const skipRetention = flags.includes('--skip-retention');
   const ids = argv.filter((arg) => !arg.startsWith('--'));
 
   if (all && ids.length > 0) {
     throw new Error('Pass either a row id or --all, not both');
   }
-  if (all) return { all: true, force };
-  if (ids.length === 1) return { id: ids[0], force };
-  throw new Error('Usage: outbox-replay <row id> | --all [--force]. Use --help for details.');
+  if (all) return { all: true, force, skipRetention };
+  if (ids.length === 1) return { id: ids[0], force, skipRetention };
+  throw new Error('Usage: outbox-replay <row id> | --all [--force] [--skip-retention]. Use --help for details.');
 }
 
 /**
@@ -296,7 +305,7 @@ export async function replayDeadLettered(
 /** Runs a replay, prints the outcome, and returns the process exit code. */
 export async function runReplay(
   prisma: ReplayDb,
-  args: ReplayArgs,
+  args: ReplayTarget & { force: boolean },
   out: Pick<Console, 'log' | 'error'> = console,
   settings: { retentionHours: number | null; publishTimeoutMs: number; now?: Date },
 ): Promise<number> {
@@ -330,7 +339,8 @@ export interface ReplayCliDeps {
  * Run it with the relay's environment (the same OUTBOX_RETENTION_HOURS and
  * OUTBOX_PUBLISH_TIMEOUT_MS): the retention refusal and the transaction
  * timeout are derived from them, and a shell with different values would
- * judge the rows against the wrong window.
+ * judge the rows against the wrong window. Only those two settings are read
+ * (loadReplayConfig), so an unrelated bad variable does not stop a replay.
  */
 export async function runReplayCli(argv: string[], deps: ReplayCliDeps): Promise<number> {
   const out = deps.out ?? console;
@@ -340,7 +350,7 @@ export async function runReplayCli(argv: string[], deps: ReplayCliDeps): Promise
   }
 
   const args = parseReplayArgs(argv);
-  const config = loadOutboxConfig(deps.env ?? process.env);
+  const config = loadReplayConfig(deps.env ?? process.env, { skipRetention: args.skipRetention });
   const prisma = deps.createPrisma();
   try {
     return await runReplay(prisma, args, out, {

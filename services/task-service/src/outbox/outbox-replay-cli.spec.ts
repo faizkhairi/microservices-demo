@@ -80,4 +80,64 @@ describe('runReplayCli', () => {
     await expect(runReplayCli(['evt-1'], broken.deps)).rejects.toThrow('db down');
     expect(broken.prisma.$disconnect).toHaveBeenCalledTimes(1);
   });
+
+  describe('only the settings the replay needs', () => {
+    it('is not aborted by an unrelated bad relay setting', async () => {
+      const { deps, tx } = makeDeps({ OUTBOX_BATCH_SIZE: '0', OUTBOX_MAX_ATTEMPTS: 'abc', OUTBOX_POLL_INTERVAL_MS: '5' }, 1);
+
+      await expect(runReplayCli(['evt-1'], deps)).resolves.toBe(0);
+      expect(tx.$executeRaw).toHaveBeenCalledTimes(1);
+    });
+
+    it('still rejects a bad OUTBOX_RETENTION_HOURS, naming only that variable', async () => {
+      const { deps, createPrisma } = makeDeps({ OUTBOX_RETENTION_HOURS: 'soon', OUTBOX_BATCH_SIZE: '0' });
+
+      const error = await runReplayCli(['evt-1'], deps).catch((e: Error) => e);
+
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toContain('OUTBOX_RETENTION_HOURS');
+      expect((error as Error).message).not.toContain('OUTBOX_BATCH_SIZE');
+      expect(createPrisma).not.toHaveBeenCalled();
+    });
+
+    it('still rejects a bad OUTBOX_PUBLISH_TIMEOUT_MS', async () => {
+      const { deps } = makeDeps({ OUTBOX_PUBLISH_TIMEOUT_MS: '0' });
+
+      await expect(runReplayCli(['evt-1'], deps)).rejects.toThrow('OUTBOX_PUBLISH_TIMEOUT_MS');
+    });
+  });
+
+  describe('--skip-retention', () => {
+    it('replays a row older than the window, keeping the ordering check', async () => {
+      const { deps, tx, out } = makeDeps({ OUTBOX_RETENTION_HOURS: '24' }, 25);
+
+      const code = await runReplayCli(['evt-1', '--skip-retention'], deps);
+
+      expect(code).toBe(0);
+      expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+      expect(tx.$executeRaw).toHaveBeenCalledTimes(1);
+      expect(out.error).not.toHaveBeenCalled();
+    });
+
+    it('still refuses a row that has a later sent row', async () => {
+      const { deps, tx, out } = makeDeps({ OUTBOX_RETENTION_HOURS: '24' }, 25);
+      tx.$executeRaw.mockResolvedValueOnce(0);
+
+      const code = await runReplayCli(['evt-1', '--skip-retention'], deps);
+
+      expect(code).toBe(1);
+      expect(out.error).toHaveBeenCalledWith(expect.stringContaining('Refused evt-1'));
+    });
+
+    it('does not read OUTBOX_RETENTION_HOURS, so a bad value does not abort it', async () => {
+      const { deps } = makeDeps({ OUTBOX_RETENTION_HOURS: 'soon' }, 25);
+
+      await expect(runReplayCli(['evt-1', '--skip-retention'], deps)).resolves.toBe(0);
+    });
+
+    it('is documented in the help, with the relay environment note', () => {
+      expect(REPLAY_HELP).toContain('--skip-retention');
+      expect(REPLAY_HELP).toMatch(/same environment as the relay|relay's environment/i);
+    });
+  });
 });
