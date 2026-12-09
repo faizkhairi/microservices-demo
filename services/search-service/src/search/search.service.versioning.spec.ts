@@ -115,7 +115,7 @@ describe('SearchService external versioning (seq)', () => {
       expect((live('task-1')?.source as any).title).toBe('v2');
     });
 
-    it('does not resurrect a deleted task when a late create arrives with a lower seq', async () => {
+    it('models the documented tombstone: a late create with a lower seq does not resurrect a deleted task', async () => {
       await service.indexTask('task-1', 'user-1', 'title', 'PENDING', 5);
       await service.deleteTask('task-1', 12);
 
@@ -124,7 +124,7 @@ describe('SearchService external versioning (seq)', () => {
       expect(live('task-1')).toEqual({ version: 12, deleted: true });
     });
 
-    it('does not resurrect a task that was deleted before it was ever indexed here', async () => {
+    it('models the documented tombstone for a task deleted before it was indexed here: a lower-seq create is rejected', async () => {
       await service.deleteTask('task-2', 20);
 
       await service.indexTask('task-2', 'user-1', 'title', 'PENDING', 15);
