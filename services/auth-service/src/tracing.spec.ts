@@ -664,6 +664,27 @@ describe('redactText with known secret shapes', () => {
     expect(redactFull('x -----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBg and more')).toBe('x REDACTED');
   });
 
+  it.each([
+    '"token"::text = $1',
+    'WHERE "password"::varchar IS NULL',
+    'SELECT secret::text, api_key::bytea FROM t',
+    'authorization::text',
+  ])('does not read a :: cast as a name: value pair in %s', (text) => {
+    expect(redactFull(text)).toBe(text);
+    const span = { name: 'n', attributes: { 'db.statement': `SELECT 1 FROM t WHERE ${text}` } };
+    redactSpan(span as never);
+    expect(span.attributes['db.statement']).toBe(`SELECT ? FROM t WHERE ${text}`);
+  });
+
+  it.each([
+    ['token: abc123', 'token: REDACTED'],
+    ['{"token": "abc123"}', '{"token": "REDACTED"}'],
+    ['x "token" : abc123', 'x "token" : REDACTED'],
+    ['authorization: abc123', 'authorization: REDACTED'],
+  ])('still redacts a single colon in %s', (text, expected) => {
+    expect(redactFull(text)).toBe(expected);
+  });
+
   it('keeps a public key and a certificate', () => {
     const text = '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----';
     expect(redactFull(text)).toBe(text);
@@ -1384,6 +1405,27 @@ describe('redactSpan URL attributes', () => {
     ).toBe('https://h/x?page=2&limit=50&offset=100&per_page=25&page_size=10&sort=-createdAt&order=asc,name');
     expect(redactAttribute('http.target', '/x?PAGE=3&q=abc')).toBe('/x?PAGE=3&q=REDACTED');
     expect(redactAttribute('url.query', 'page=2&token=abc')).toBe('page=2&token=REDACTED');
+  });
+
+  it('keeps the value of skip, take, size, pageSize, page_size and orderBy as well', () => {
+    expect(
+      redactAttribute('url.query', 'skip=5&take=10&size=20&pageSize=3&page_size=4&orderBy=name,-createdAt'),
+    ).toBe('skip=5&take=10&size=20&pageSize=3&page_size=4&orderBy=name,-createdAt');
+    expect(redactAttribute('url.query', 'skip=abc&take=1e9&size=-1&pageSize=x1&orderBy=9f86d081')).toBe(
+      'skip=REDACTED&take=REDACTED&size=REDACTED&pageSize=REDACTED&orderBy=REDACTED',
+    );
+  });
+
+  // http.route is the route template (`/files/:name?/x`), not a URL: its `?` marks
+  // an optional parameter.
+  it.each(['http.route', 'url.template'])('does not read %s as a URL', (key) => {
+    expect(redactAttribute(key, '/files/:name?/x')).toBe('/files/:name?/x');
+    expect(redactAttribute(key, '/users/:id')).toBe('/users/:id');
+    expect(redactAttribute('app.route', '/files/:name?/x')).toBe('/files/:name?REDACTED');
+  });
+
+  it('still runs the credential rules on a route template', () => {
+    expect(redactAttribute('http.route', '/cb?token=abc123')).toBe('/cb?token=REDACTED');
   });
 
   it('keeps such a value only when it is a number, or a short plain word for sort and order', () => {

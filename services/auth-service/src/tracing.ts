@@ -150,7 +150,9 @@ const STRONG_PARAM_NAMES = `(${SUFFIX_NAME})`;
 // (`password://host`), not a value. An unquoted value that holds a space
 // (`password: my secret`) loses only its first word to the match; the rest of
 // it stays in the text, because a space also ends an ordinary value.
-const COLON_VALUE = `(\\s*:\\s*)(?!//)(${QUOTED_VALUE}|[^\\s,;}\\])"']+)`;
+// A second colon right after the first (`"token"::text`, a SQL cast) is not a
+// separator either.
+const COLON_VALUE = `(\\s*:(?!:)\\s*)(?!//)(${QUOTED_VALUE}|[^\\s,;}\\])"']+)`;
 const PARAM_COLON = new RegExp(`${PARAM_START}${STRONG_PARAM_NAMES}((?:${KEY_QUOTE})?)${COLON_VALUE}`, 'gi');
 
 // `"name": value` with the closing quote of the key present (JSON, a quoted
@@ -169,7 +171,7 @@ const AUTHORIZATION_EQUALS = new RegExp(
   'gi',
 );
 const AUTHORIZATION_COLON = new RegExp(
-  `${PARAM_START}(${AUTHORIZATION_NAME})((?:${KEY_QUOTE})?)([ \\t]*:[ \\t]*)(?!//)(${QUOTED_VALUE}|[^\\s][^\\r\\n]*)`,
+  `${PARAM_START}(${AUTHORIZATION_NAME})((?:${KEY_QUOTE})?)([ \\t]*:(?!:)[ \\t]*)(?!//)(${QUOTED_VALUE}|[^\\s][^\\r\\n]*)`,
   'gi',
 );
 
@@ -664,8 +666,22 @@ const URL_AUTHORITY_START = /^(?:([a-z][a-z0-9+.-]*):)?\/\//i;
 // Query names whose value is paging or sorting, not data. The value is kept only
 // when it has the expected shape (digits, or a short plain word), so a secret
 // sent under one of these names is still replaced.
-const NUMERIC_QUERY_NAMES = new Set(['page', 'limit', 'offset', 'per_page', 'page_size']);
-const WORD_QUERY_NAMES = new Set(['sort', 'order']);
+const NUMERIC_QUERY_NAMES = new Set([
+  'page',
+  'limit',
+  'offset',
+  'per_page',
+  'page_size',
+  'pagesize',
+  'skip',
+  'take',
+  'size',
+]);
+const WORD_QUERY_NAMES = new Set(['sort', 'order', 'orderby']);
+
+// A route template (`/files/:name?/x`) is not a URL: its `?` marks an optional
+// parameter. It gets the credential rules but not the URL rule.
+const TEMPLATE_ATTRIBUTES = new Set(['http.route', 'url.template']);
 
 function keepsQueryValue(name: string, value: string): boolean {
   const lower = name.toLowerCase();
@@ -739,6 +755,7 @@ function redactAttributeString(key: string, input: string): string {
     return redactText(marked(`${lead}${redactQueryString(value.slice(lead.length))}`));
   }
   if (FRAGMENT_ATTRIBUTES.has(key)) return value === '' ? value : REDACTED;
+  if (TEMPLATE_ATTRIBUTES.has(key)) return redactPatterns(marked(value));
   if (URL_ATTRIBUTES.has(key) || URL_WITH_QUERY.test(value)) return redactText(marked(redactUrl(value)));
   return redactText(marked(value));
 }
