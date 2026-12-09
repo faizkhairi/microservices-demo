@@ -159,6 +159,10 @@ export class ProxyController {
         url: request.url,
         headers: request.headers,
         data: request.body,
+        // `timeout` is a socket idle timeout in the Node adapter, so a
+        // downstream that keeps dripping bytes never trips it. The signal is an
+        // absolute deadline for the whole call; `timeout` stays as a backstop.
+        signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
         timeout: UPSTREAM_TIMEOUT_MS,
         validateStatus: () => true, // pass all status codes through
       }),

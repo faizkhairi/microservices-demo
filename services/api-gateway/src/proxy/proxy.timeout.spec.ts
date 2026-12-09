@@ -109,4 +109,29 @@ describe('ProxyController downstream timeout', () => {
       await expectSocketClosedByUpstreamDeadline(harness);
     }, 15_000);
   });
+
+  describe('downstream that sends headers and then drips one byte every 500 ms forever', () => {
+    let harness: Harness;
+    let drips: NodeJS.Timeout[];
+    beforeAll(async () => {
+      drips = [];
+      harness = await startHarness((req, res) => {
+        res.writeHead(200, { 'content-type': 'text/plain' });
+        res.flushHeaders();
+        const drip = setInterval(() => res.write('x'), 500);
+        drips.push(drip);
+        res.on('close', () => clearInterval(drip));
+      });
+    });
+    afterAll(async () => {
+      drips.forEach(clearInterval);
+      await harness.close();
+    });
+
+    // The client's idle timeout never fires here, because bytes keep arriving.
+    // Only an absolute deadline on the whole call can close the socket.
+    it('answers 503 and closes the downstream socket before the breaker timeout', async () => {
+      await expectSocketClosedByUpstreamDeadline(harness);
+    }, 15_000);
+  });
 });

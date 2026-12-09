@@ -92,6 +92,19 @@ describe('ProxyController circuit breaking', () => {
     expect(request.mock.calls[0][0].timeout).toBe(4500);
   });
 
+  it('gives each downstream request its own absolute deadline signal', async () => {
+    request.mockReturnValue(reply(200));
+
+    await call('proxyTasks');
+    await call('proxyTasks');
+
+    const [first, second] = request.mock.calls.map((c) => c[0].signal);
+    expect(first).toBeInstanceOf(AbortSignal);
+    expect(second).toBeInstanceOf(AbortSignal);
+    expect(first).not.toBe(second);
+    expect(first!.aborted).toBe(false);
+  });
+
   it('does not forward hop-by-hop headers or the client content-length', async () => {
     request.mockReturnValue(reply(200));
     const res = makeRes();
