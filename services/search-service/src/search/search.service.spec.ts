@@ -98,4 +98,23 @@ describe('SearchService', () => {
       expect(esService.indices.create).not.toHaveBeenCalled();
     });
   });
+
+  describe('replayed events (at-least-once delivery)', () => {
+    it('indexes by task id, so delivering the same event twice overwrites one document', async () => {
+      await service.indexTask('task-1', 'user-1', 'Write tests', 'PENDING');
+      await service.indexTask('task-1', 'user-1', 'Write tests', 'PENDING');
+
+      const ids = esService.index.mock.calls.map((c) => c[0].id);
+      expect(ids).toEqual(['task-1', 'task-1']);
+      expect(esService.index.mock.calls[0][0].document).toEqual(
+        expect.objectContaining({ taskId: 'task-1', title: 'Write tests', status: 'PENDING' }),
+      );
+    });
+
+    it('treats a replayed delete as a no-op instead of failing', async () => {
+      esService.delete.mockRejectedValue({ meta: { statusCode: 404 } });
+
+      await expect(service.deleteTask('task-1')).resolves.toBeUndefined();
+    });
+  });
 });
