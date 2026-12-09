@@ -177,21 +177,115 @@ function redactAttributes(attributes: Record<string, unknown> | undefined): void
   }
 }
 
+// What a span shows when its redaction failed.
+export const REDACTION_FAILED = 'redaction-failed';
+
+// ExportResultCode values from @opentelemetry/core, which is not a direct
+// dependency of this service.
+const EXPORT_SUCCESS = 0;
+const EXPORT_FAILED = 1;
+
+const COMMAND_ATTRIBUTES = ['process.command_args', 'process.command_line'];
+
+const normaliseFlagName = (flag: string) => flag.replace(/^-+/, '').replace(/-/g, '_').toLowerCase();
+
+const SENSITIVE_FLAG_NAMES = new Set(REDACTED_QUERY_PARAMS.map(normaliseFlagName));
+
+/**
+ * Scrubs the tokens of a command line: `--token=abc` and `--token abc` (the
+ * name matches the same list as the query parameters, with `-` or `_`), plus
+ * credentials inside any other token (a URL with userinfo, `Bearer x`).
+ */
+function redactCommandTokens(tokens: unknown[]): unknown[] {
+  let redactNext = false;
+  return tokens.map((token) => {
+    if (typeof token !== 'string') return token;
+    if (redactNext && !token.startsWith('-')) {
+      redactNext = false;
+      return REDACTED;
+    }
+    redactNext = false;
+
+    const withValue = /^(--?[^=\s]+)=/.exec(token);
+    if (withValue) {
+      return SENSITIVE_FLAG_NAMES.has(normaliseFlagName(withValue[1]))
+        ? `${withValue[1]}=${REDACTED}`
+        : redactText(token);
+    }
+    if (/^--?[^=\s]+$/.test(token) && SENSITIVE_FLAG_NAMES.has(normaliseFlagName(token))) {
+      redactNext = true;
+      return token;
+    }
+    return redactText(token);
+  });
+}
+
+function redactCommandAttribute(value: unknown): unknown {
+  if (Array.isArray(value)) return redactCommandTokens(value);
+  if (typeof value === 'string') return redactCommandTokens(value.split(/\s+/)).join(' ');
+  return value;
+}
+
+type ResourceLike = { attributes: Record<string, unknown> };
+
+// One scrubbed view per resource: all spans of a process share one resource, and
+// the OTLP encoder groups spans by resource identity.
+const resourceViews = new WeakMap<object, ResourceLike>();
+
+/**
+ * Returns `resource`, or a view of it whose process.command_args and
+ * process.command_line are scrubbed. The SDK's Resource exposes `attributes`
+ * as a getter with no setter, and its raw list is private, so the original
+ * cannot be edited in place. The view inherits everything from the original
+ * (Object.create) and only shadows `attributes` and `getRawAttributes`; the
+ * span's own `resource` field is a plain property and can be pointed at it.
+ */
+function scrubbedResource<T extends ResourceLike>(resource: T): T {
+  if (!resource || typeof resource !== 'object') return resource;
+  const cached = resourceViews.get(resource);
+  if (cached) return cached as T;
+
+  const original = resource.attributes ?? {};
+  const scrubbed: Record<string, unknown> = { ...original };
+  let changed = false;
+  for (const key of COMMAND_ATTRIBUTES) {
+    if (!(key in scrubbed)) continue;
+    const next = redactCommandAttribute(scrubbed[key]);
+    if (JSON.stringify(next) !== JSON.stringify(scrubbed[key])) {
+      scrubbed[key] = next;
+      changed = true;
+    }
+  }
+
+  const view = changed
+    ? (Object.create(resource, {
+        attributes: { value: scrubbed, enumerable: true },
+        getRawAttributes: { value: () => Object.entries(scrubbed) },
+      }) as T)
+    : resource;
+  resourceViews.set(resource, view);
+  return view;
+}
+
+type MutableSpan = {
+  name: string;
+  attributes?: Record<string, unknown>;
+  events?: { name: string; attributes?: Record<string, unknown> }[];
+  links?: { attributes?: Record<string, unknown> }[];
+  status?: { message?: string };
+  resource?: ResourceLike;
+};
+
 /**
  * Scrubs one finished span in place: its name, every string attribute, event
  * names and attributes (exception messages and stack traces live there), link
- * attributes and the status message. The http instrumentation redacts only its
- * own attributes; other instrumentations (nestjs-core request spans, undici)
- * copy the raw URL, so this runs on everything that leaves the process.
+ * attributes, the status message and the resource's command line. The http
+ * instrumentation redacts only its own attributes; other instrumentations
+ * (nestjs-core request spans, undici) copy the raw URL, so this runs on
+ * everything that leaves the process.
  */
 export function redactSpan(span: ReadableSpanLike): void {
-  const mutable = span as unknown as {
-    name: string;
-    attributes?: Record<string, unknown>;
-    events?: { name: string; attributes?: Record<string, unknown> }[];
-    links?: { attributes?: Record<string, unknown> }[];
-    status?: { message?: string };
-  };
+  const mutable = span as unknown as MutableSpan;
 
   mutable.name = redactText(mutable.name);
   redactAttributes(mutable.attributes);
@@ -205,11 +299,66 @@ export function redactSpan(span: ReadableSpanLike): void {
   if (mutable.status?.message) {
     mutable.status.message = redactText(mutable.status.message);
   }
+  if (mutable.resource) {
+    mutable.resource = scrubbedResource(mutable.resource);
+  }
+}
+
+/** Overwrites every attribute value; falls back to deleting the key. */
+function blankAttributes(attributes: Record<string, unknown> | undefined): boolean {
+  if (!attributes) return true;
+  try {
+    for (const key of Object.keys(attributes)) {
+      try {
+        attributes[key] = REDACTION_FAILED;
+      } catch {
+        delete attributes[key];
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Last resort for a span whose redaction threw: the name, every attribute (also
+ * on events and links), the status message and the resource attributes become
+ * `redaction-failed`. Returns false when even that failed, so the caller drops
+ * the span rather than export something unscrubbed.
+ */
+function blankSpan(span: ReadableSpanLike): boolean {
+  try {
+    const mutable = span as unknown as MutableSpan;
+    mutable.name = REDACTION_FAILED;
+    let ok = blankAttributes(mutable.attributes);
+    for (const event of mutable.events ?? []) {
+      event.name = REDACTION_FAILED;
+      ok = blankAttributes(event.attributes) && ok;
+    }
+    for (const link of mutable.links ?? []) {
+      ok = blankAttributes(link.attributes) && ok;
+    }
+    if (mutable.status?.message) mutable.status.message = REDACTION_FAILED;
+    if (mutable.resource) {
+      mutable.resource = Object.create(mutable.resource, {
+        attributes: { value: {}, enumerable: true },
+        getRawAttributes: { value: () => [] },
+      });
+    }
+    return ok;
+  } catch {
+    return false;
+  }
 }
 
 /**
  * Wraps the real exporter so every span is scrubbed on its way out. It is the
  * last step before the network, so no instrumentation can bypass it.
+ *
+ * A span whose redaction throws is blanked (see blankSpan) and the rest of the
+ * batch is still exported; if it cannot even be blanked it is dropped.
+ * `resultCallback` is always called, exactly once.
  */
 export class RedactingSpanExporter implements SpanExporterLike {
   constructor(private readonly inner: SpanExporterLike) {}
@@ -218,8 +367,45 @@ export class RedactingSpanExporter implements SpanExporterLike {
     spans: Parameters<SpanExporterLike['export']>[0],
     resultCallback: Parameters<SpanExporterLike['export']>[1],
   ): void {
-    for (const span of spans) redactSpan(span);
-    this.inner.export(spans, resultCallback);
+    let called = false;
+    const done: typeof resultCallback = (result) => {
+      if (called) return;
+      called = true;
+      resultCallback(result);
+    };
+
+    const kept: typeof spans = [];
+    let blanked = 0;
+    let dropped = 0;
+    for (const span of spans) {
+      try {
+        redactSpan(span);
+        kept.push(span);
+      } catch {
+        if (blankSpan(span)) {
+          blanked++;
+          kept.push(span);
+        } else {
+          dropped++;
+        }
+      }
+    }
+    if (blanked || dropped) {
+      // Counts only: the failed span's content is what we could not scrub.
+      console.error(
+        `Span redaction failed: ${blanked} span(s) blanked, ${dropped} dropped`,
+      );
+    }
+
+    if (spans.length > 0 && kept.length === 0) {
+      done({ code: EXPORT_SUCCESS });
+      return;
+    }
+    try {
+      this.inner.export(kept, done);
+    } catch (error) {
+      done({ code: EXPORT_FAILED, error: error as Error });
+    }
   }
 
   shutdown(): Promise<void> {

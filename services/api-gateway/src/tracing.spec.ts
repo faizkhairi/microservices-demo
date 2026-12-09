@@ -52,6 +52,7 @@ describe('Trace context through a proxied request', () => {
   let collector: http.Server;
   let downstream: http.Server;
   const exported: OtlpSpan[] = [];
+  const exportedResources: unknown[] = [];
   const downstreamHeaders: http.IncomingHttpHeaders[] = [];
   let fixtureStdout = '';
   let fixtureExitCode: number | null = null;
@@ -73,6 +74,7 @@ describe('Trace context through a proxied request', () => {
         }
         const payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
         for (const rs of payload.resourceSpans ?? []) {
+          exportedResources.push(rs.resource);
           for (const ss of rs.scopeSpans ?? []) exported.push(...ss.spans);
         }
         res.end('{}');
@@ -89,7 +91,13 @@ describe('Trace context through a proxied request', () => {
     await new Promise<void>((resolve, reject) => {
       const child = spawn(
         process.execPath,
-        ['-r', 'ts-node/register', path.join(__dirname, 'tracing.fixture.ts')],
+        [
+          '-r',
+          'ts-node/register',
+          path.join(__dirname, 'tracing.fixture.ts'),
+          // Lands in the resource's process.command_args, which must be scrubbed.
+          `--token=${SECRET}`,
+        ],
         {
           cwd: path.join(__dirname, '..'),
           env: {
@@ -161,6 +169,15 @@ describe('Trace context through a proxied request', () => {
   it('closes the Nest app on a signal and exits 128 + signal number', () => {
     expect(fixtureStdout).toContain('MODULE_DESTROYED');
     expect(fixtureExitCode).toBe(143);
+  });
+
+  it('scrubs secrets from the command line in the exported resource', () => {
+    const resources = JSON.stringify(exportedResources);
+
+    // Positive check first: the resource was exported and carries the arguments.
+    expect(resources).toContain('process.command_args');
+    expect(resources).toContain('--token=REDACTED');
+    expect(resources).not.toContain(SECRET);
   });
 
   it('redacts the token query parameter on server and client spans', () => {

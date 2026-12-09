@@ -383,6 +383,243 @@ describe('redactSpan header attributes', () => {
   });
 });
 
+describe('redactSpan resource attributes', () => {
+  // The SDK's Resource has a getter-only `attributes` and a private raw list,
+  // so the span gets a view that shadows `attributes`.
+  class FakeResource {
+    constructor(private readonly raw: Record<string, unknown>) {}
+    get attributes() {
+      return this.raw;
+    }
+    tag() {
+      return 'inherited';
+    }
+  }
+  const resourceOf = (span: unknown) =>
+    (span as { resource: FakeResource }).resource;
+
+  const ARGS = [
+    '/usr/bin/node',
+    '--token=abc123',
+    '--api-key',
+    'k-999',
+    '--db=postgres://u:p4ss@db/x',
+    '--port=3000',
+    'dist/main',
+    '--password',
+  ];
+
+  it('scrubs process.command_args', () => {
+    const span = {
+      name: 'n',
+      resource: new FakeResource({ 'service.name': 'svc', 'process.command_args': ARGS }),
+    };
+
+    redactSpan(span as never);
+
+    expect(resourceOf(span).attributes['process.command_args']).toEqual([
+      '/usr/bin/node',
+      '--token=REDACTED',
+      '--api-key',
+      'REDACTED',
+      '--db=postgres://REDACTED:REDACTED@db/x',
+      '--port=3000',
+      'dist/main',
+      '--password',
+    ]);
+    expect(resourceOf(span).attributes['service.name']).toBe('svc');
+  });
+
+  it('scrubs process.command_line', () => {
+    const span = {
+      name: 'n',
+      resource: new FakeResource({
+        'process.command_line': 'node dist/main --token=abc123 --client-secret s3 --port=3000',
+      }),
+    };
+
+    redactSpan(span as never);
+
+    expect(resourceOf(span).attributes['process.command_line']).toBe(
+      'node dist/main --token=REDACTED --client-secret REDACTED --port=3000',
+    );
+  });
+
+  it('leaves the SDK resource itself untouched and keeps its other members', () => {
+    const original = new FakeResource({ 'process.command_args': ARGS });
+    const span = { name: 'n', resource: original };
+
+    redactSpan(span as never);
+
+    expect(original.attributes['process.command_args']).toEqual(ARGS);
+    expect(span.resource).not.toBe(original);
+    expect(span.resource.tag()).toBe('inherited');
+  });
+
+  it('gives every span of one resource the same view', () => {
+    const shared = new FakeResource({ 'process.command_args': ARGS });
+    const first = { name: 'a', resource: shared };
+    const second = { name: 'b', resource: shared };
+
+    redactSpan(first as never);
+    redactSpan(second as never);
+
+    expect(first.resource).toBe(second.resource);
+  });
+
+  it('keeps the original resource when nothing in it needs scrubbing', () => {
+    const clean = new FakeResource({
+      'service.name': 'svc',
+      'process.command_args': ['node', 'dist/main'],
+    });
+    const span = { name: 'n', resource: clean };
+
+    redactSpan(span as never);
+
+    expect(span.resource).toBe(clean);
+  });
+
+  it('copes with a resource that has no command attributes or no attributes', () => {
+    const none = { name: 'n', resource: new FakeResource({ 'service.name': 'svc' }) };
+    expect(() => redactSpan(none as never)).not.toThrow();
+    expect(() => redactSpan({ name: 'n', resource: {} } as never)).not.toThrow();
+  });
+});
+
+describe('RedactingSpanExporter failure handling', () => {
+  const makeInner = () => ({
+    export: jest.fn((_spans: unknown, done: (r: { code: number }) => void) => done({ code: 0 })),
+    shutdown: jest.fn().mockResolvedValue(undefined),
+    forceFlush: jest.fn().mockResolvedValue(undefined),
+  });
+
+  // Redacting this span throws halfway: one attribute getter throws.
+  const throwingSpan = (name: string) => {
+    const attributes: Record<string, unknown> = { 'url.full': '/x?token=s3cret' };
+    Object.defineProperty(attributes, 'bad', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        throw new Error('boom');
+      },
+    });
+    return {
+      name,
+      attributes,
+      events: [{ name: 'e?token=s3cret', attributes: { 'exception.message': 'x?token=s3cret' } }],
+      status: { code: 2, message: 'bad ?token=s3cret' },
+    };
+  };
+
+  // Neither redacting nor blanking this span can work: listing its keys throws.
+  const unfixableSpan = () => ({
+    name: 'n?token=s3cret',
+    attributes: new Proxy(
+      {},
+      {
+        ownKeys() {
+          throw new Error('boom');
+        },
+      },
+    ),
+  });
+
+  let errorSpy: jest.SpyInstance;
+  beforeEach(() => {
+    errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+  });
+  afterEach(() => errorSpy.mockRestore());
+
+  it('blanks a span whose redaction throws and still exports the rest of the batch', () => {
+    const inner = makeInner();
+    const exporter = new RedactingSpanExporter(inner as never);
+    const good = { name: 'GET /y?token=s3cret', attributes: { 'url.full': '/y?token=s3cret' } };
+    const bad = throwingSpan('GET /x?token=s3cret');
+    const done = jest.fn();
+
+    exporter.export([good, bad, { name: 'plain' }] as never, done);
+
+    expect(inner.export).toHaveBeenCalledTimes(1);
+    const sent = inner.export.mock.calls[0][0] as unknown as Array<Record<string, any>>;
+    expect(sent).toHaveLength(3);
+    expect(sent[0].name).toBe('GET /y?token=REDACTED');
+    expect(sent[1].name).toBe('redaction-failed');
+    expect(sent[1].attributes['url.full']).toBe('redaction-failed');
+    expect(sent[1].events[0].name).toBe('redaction-failed');
+    expect(sent[1].events[0].attributes['exception.message']).toBe('redaction-failed');
+    expect(sent[1].status.message).toBe('redaction-failed');
+    expect(sent[2].name).toBe('plain');
+    expect(JSON.stringify(sent)).not.toContain('s3cret');
+    expect(done).toHaveBeenCalledTimes(1);
+    expect(done).toHaveBeenCalledWith({ code: 0 });
+  });
+
+  it('drops a span that cannot be blanked and exports the others', () => {
+    const inner = makeInner();
+    const exporter = new RedactingSpanExporter(inner as never);
+    const done = jest.fn();
+
+    exporter.export([unfixableSpan(), { name: 'GET /y?token=s3cret' }] as never, done);
+
+    const sent = inner.export.mock.calls[0][0] as unknown as Array<Record<string, any>>;
+    expect(sent).toHaveLength(1);
+    expect(sent[0].name).toBe('GET /y?token=REDACTED');
+    expect(done).toHaveBeenCalledTimes(1);
+  });
+
+  it('still calls the result callback when every span was dropped', () => {
+    const inner = makeInner();
+    const exporter = new RedactingSpanExporter(inner as never);
+    const done = jest.fn();
+
+    exporter.export([unfixableSpan()] as never, done);
+
+    expect(inner.export).not.toHaveBeenCalled();
+    expect(done).toHaveBeenCalledTimes(1);
+    expect(done).toHaveBeenCalledWith({ code: 0 });
+  });
+
+  it('reports a failure, once, when the wrapped exporter throws', () => {
+    const inner = makeInner();
+    inner.export.mockImplementation(() => {
+      throw new Error('network down');
+    });
+    const exporter = new RedactingSpanExporter(inner as never);
+    const done = jest.fn();
+
+    expect(() => exporter.export([{ name: 'n' }] as never, done)).not.toThrow();
+
+    expect(done).toHaveBeenCalledTimes(1);
+    expect(done.mock.calls[0][0].code).toBe(1);
+  });
+
+  it('does not call the result callback twice when the exporter calls it, then throws', () => {
+    const inner = makeInner();
+    inner.export.mockImplementation((_spans: unknown, cb: (r: { code: number }) => void) => {
+      cb({ code: 0 });
+      throw new Error('late');
+    });
+    const exporter = new RedactingSpanExporter(inner as never);
+    const done = jest.fn();
+
+    exporter.export([{ name: 'n' }] as never, done);
+
+    expect(done).toHaveBeenCalledTimes(1);
+    expect(done).toHaveBeenCalledWith({ code: 0 });
+  });
+
+  it('passes an empty batch straight through', () => {
+    const inner = makeInner();
+    const exporter = new RedactingSpanExporter(inner as never);
+    const done = jest.fn();
+
+    exporter.export([] as never, done);
+
+    expect(inner.export).toHaveBeenCalledWith([], expect.any(Function));
+    expect(done).toHaveBeenCalledWith({ code: 0 });
+  });
+});
+
 describe('RedactingSpanExporter', () => {
   it('scrubs spans before the wrapped exporter sees them', () => {
     const exported: unknown[] = [];
