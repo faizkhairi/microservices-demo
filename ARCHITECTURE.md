@@ -798,11 +798,11 @@ docker compose up
 
 ### Logging
 - **Structured logging** with Winston or Pino
-- **Correlation IDs** across services (via request headers)
+- **Correlation across services** by trace context (see [ADR 006](./docs/adr/006-opentelemetry-tracing.md)); no separate correlation-ID header is generated
 - **Log aggregation** with CloudWatch or ELK stack
 
 ### Metrics
-- **Prometheus** for service metrics (request count, latency, error rate)
+- **Prometheus** scrapes the API Gateway `/metrics` endpoint; other services do not expose metrics yet
 - **Grafana** dashboards for visualization
 
 ### Health Checks
@@ -811,7 +811,7 @@ docker compose up
 - Kubernetes liveness/readiness probes
 
 ### Tracing
-- OpenTelemetry for distributed tracing (future enhancement)
+- OpenTelemetry distributed tracing, enabled by setting `OTEL_EXPORTER_OTLP_ENDPOINT` (decision recorded in [ADR 006](./docs/adr/006-opentelemetry-tracing.md))
 
 ---
 

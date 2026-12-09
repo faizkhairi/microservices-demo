@@ -168,10 +168,14 @@ DATABASE_URL="postgresql://postgres:postgres@localhost:5435/notification_db" npx
 ## 🧪 Testing
 
 ```bash
-# Run all tests
-npm test
+# Each service is its own npm package; there is no root package.json.
+# Run the tests of every service:
+for s in api-gateway auth-service user-service task-service \
+         notification-service search-service queue-worker; do
+  (cd services/$s && npm install && npm test) || break
+done
 
-# Run tests for specific service
+# Run tests for a specific service
 cd services/auth-service
 npm test
 
@@ -185,13 +189,14 @@ npm run test:e2e
 ## 📖 Documentation
 
 - [Architecture Design](./ARCHITECTURE.md) — Detailed system design
-- [API Gateway](./services/api-gateway/README.md) — Routing, auth, circuit breaker
-- [Auth Service](./services/auth-service/README.md) — JWT authentication
-- [User Service](./services/user-service/README.md) — Profile management + Redis cache
-- [Task Service](./services/task-service/README.md) — Task CRUD + BullMQ + Kafka events
-- [Notification Service](./services/notification-service/README.md) — Email + in-app + Kafka consumer
-- [Search Service](./services/search-service/README.md) — Elasticsearch full-text search
-- [Queue Worker](./services/queue-worker/README.md) — Background jobs
+- [Architecture Decision Records](./docs/adr/README.md): why the system is built this way
+- [API Gateway](./services/api-gateway) — Routing, circuit breaker
+- [Auth Service](./services/auth-service) — JWT authentication
+- [User Service](./services/user-service) — Profile management + Redis cache
+- [Task Service](./services/task-service) — Task CRUD + BullMQ + Kafka events
+- [Notification Service](./services/notification-service) — Email + in-app + Kafka consumer
+- [Search Service](./services/search-service) — Elasticsearch full-text search
+- [Queue Worker](./services/queue-worker) — Background jobs
 
 ---
 
@@ -224,7 +229,7 @@ npm run test:e2e
 - ✅ **Owner-only access** — Users can only access their own data
 
 ### Observability
-- ✅ **Prometheus metrics** — `/metrics` endpoint on API Gateway (request rate, latency histograms)
+- ✅ **Prometheus metrics** — `/metrics` endpoint on API Gateway in Prometheus format; Prometheus scrapes only that service
 - ✅ **Grafana dashboards** — Auto-provisioned datasource + dashboard on container start
 - ✅ **Structured logging** — Correlation-friendly service-scoped loggers
 
