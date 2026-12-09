@@ -351,16 +351,20 @@ describe('rawBody middleware timers', () => {
     expect(jest.getTimerCount()).toBe(2);
   });
 
-  const paths: [string, Record<string, string>, (req: any) => void][] = [
+  const paths: [string, Record<string, string>, (req: any, res: any) => void][] = [
     ['a complete body', { 'content-length': '2' }, (req) => (req.emit('data', Buffer.from('ab')), req.emit('end'))],
     ['an idle timeout', { 'content-length': '2' }, () => jest.advanceTimersByTime(200)],
-    ['the absolute deadline', { 'content-length': '2' }, (req) => {
-      // Progress inside the idle window, so only the deadline can fire.
-      for (let i = 0; i < 9; i++) {
+    ['the absolute deadline', { 'content-length': '2' }, (req, res) => {
+      // A byte every 90 ms keeps the 100 ms idle timer from ever firing.
+      for (let i = 0; i < 5; i++) {
         jest.advanceTimersByTime(90);
         req.emit('data', Buffer.from('x'));
       }
-      jest.advanceTimersByTime(200);
+      expect(res.writeHead).not.toHaveBeenCalled();
+      // 510 ms: past the 500 ms deadline, but only 60 ms since the last byte,
+      // so the idle timer cannot be what answered.
+      jest.advanceTimersByTime(60);
+      expect(res.writeHead).toHaveBeenCalledWith(408, expect.anything());
     }],
     ['a stream error', { 'content-length': '2' }, (req) => req.emit('error', new Error('boom'))],
     ['a client that left', { 'content-length': '2' }, (req) => req.emit('close')],
@@ -371,10 +375,30 @@ describe('rawBody middleware timers', () => {
 
   it.each(paths)('leaves no timer behind after %s', (_name, headers, act) => {
     const req = makeReq(headers);
-    rawBody({ limit: 10, idleTimeoutMs: 100, deadlineMs: 500 })(req, makeRes(), jest.fn());
+    const res = makeRes();
+    rawBody({ limit: 10, idleTimeoutMs: 100, deadlineMs: 500 })(req, res, jest.fn());
 
-    act(req);
+    act(req, res);
 
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it('closes the socket at the deadline of an oversized upload that keeps trickling during the drain', () => {
+    // 15 bytes announced against a limit of 10: answered 413, then drained.
+    const req = makeReq({ 'content-length': '15' });
+    const res = makeRes();
+    rawBody({ limit: 10, idleTimeoutMs: 100, deadlineMs: 500 })(req, res, jest.fn());
+    expect(res.writeHead).toHaveBeenCalledWith(413, expect.anything());
+
+    for (let i = 0; i < 5; i++) {
+      jest.advanceTimersByTime(90);
+      req.emit('data', Buffer.from('x')); // 5 bytes in 450 ms, never idle
+    }
+    expect(req.destroy).not.toHaveBeenCalled();
+    jest.advanceTimersByTime(60);
+
+    expect(req.destroy).toHaveBeenCalledTimes(1);
+    expect(res.writeHead).toHaveBeenCalledTimes(1); // no second response
     expect(jest.getTimerCount()).toBe(0);
   });
 });
