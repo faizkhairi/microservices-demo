@@ -53,6 +53,7 @@ model OutboxEvent {
   lastError   String?
   createdAt   DateTime      @default(now())
   sentAt      DateTime? // null until the event has been published
+  failedAt    DateTime? // set when the row is dead-lettered after max attempts
 
   @@index([sentAt, createdAt])
   @@map("outbox_events")
