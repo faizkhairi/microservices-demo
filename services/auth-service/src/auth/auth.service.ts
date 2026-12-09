@@ -101,11 +101,13 @@ export class AuthService {
   /**
    * Refresh access token using refresh token.
    *
-   * Reuse is detected and logged, not contained. A genuine refresh token with
-   * no row gets a 401 and a warning with the user id, and no other session is
-   * revoked. The trade-off: if a thief rotates a stolen token before the
-   * owner does, the thief keeps a valid chain until it expires or is logged
-   * out, and the owner's later attempt is only a 401 and a warning. Revoking
+   * A missing row is logged, cause unknown. A genuine refresh token with no
+   * row (a logout, a double submit or a replay look the same) gets a 401 and
+   * a warning with the user id, and no other session is revoked. Reuse is not
+   * told apart from those, so it is not contained. The trade-off: if a thief
+   * rotates a stolen token before the owner does, the thief keeps a valid
+   * chain until it expires or is logged out, and the owner's later attempt is
+   * only a 401 and a warning. Revoking
    * the whole family on reuse (OAuth 2.0 Security BCP) needs a `familyId` or
    * `rotatedFromId` column, which the schema does not have; that change is
    * pending a decision and is not done.

@@ -235,7 +235,7 @@ npm run test:e2e
 ### Security
 - ✅ **JWT authentication** — Stateless auth with 15-minute access tokens
 - ✅ **Refresh tokens** — 7-day expiration for secure re-authentication
-- ✅ **Refresh rotation** — each refresh token works once. A token with a valid signature but no stored row (already rotated, logged out, or a double submit) gets a 401 and a warning with the user id, and nothing else is revoked
+- ✅ **Refresh rotation** — each refresh token works once. A token with a valid signature but no stored row gets a 401 and a warning with the user id, and nothing else is revoked. The cause is unknown: it could be a logout, a double submit or a replay
 - ✅ **Bcrypt password hashing** — Industry-standard (salt rounds: 10)
 - ✅ **Rate limiting** — 100 req/min per IP at API Gateway
 - ✅ **Owner-only access** — Users can only access their own data
@@ -418,10 +418,12 @@ tested.
   reaches only queue-worker and notification-service, so a service that
   verifies user tokens cannot mint service tokens. There is no vault/KMS
   integration.
-- Refresh token reuse is detected and logged, not contained. There is no
-  token family, so if a thief rotates a stolen refresh token before the
-  owner does, the thief holds a valid chain until it expires or is logged
-  out, and the owner's later attempt only produces a 401 and a warning.
+- Refresh token reuse is not detected or contained. A refresh token with no
+  stored row is logged, cause unknown (a logout, a double submit or a
+  replay look the same). There is no token family, so if a thief rotates a
+  stolen refresh token before the owner does, the thief holds a valid chain
+  until it expires or is logged out, and the owner's later attempt only
+  produces a 401 and a warning.
   Revoking the whole family on reuse (the OAuth 2.0 Security BCP approach)
   needs a `familyId` or `rotatedFromId` column on the refresh token table.
   That schema change is pending a decision and is not done.
