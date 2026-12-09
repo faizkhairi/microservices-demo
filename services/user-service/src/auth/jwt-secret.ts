@@ -1,7 +1,11 @@
 /** Shortest secret accepted: 32 characters, so a short guessable value fails at startup. */
 export const MIN_JWT_SECRET_LENGTH = 32;
 
-/** Fewest different characters a secret must contain, so 32 copies of a few characters fail at startup. */
+/**
+ * Fewest different characters a secret must contain, so 32 copies of a few characters fail at startup.
+ * This and the placeholder and repeated-pattern checks are a heuristic: they catch obvious
+ * placeholders only. Generate real secrets with `openssl rand -base64 48`.
+ */
 export const MIN_JWT_SECRET_DISTINCT_CHARS = 10;
 
 type SecretName = 'JWT_SECRET' | 'SERVICE_JWT_SECRET';
@@ -31,6 +35,17 @@ function isPlaceholder(secret: string): boolean {
   );
 }
 
+/** True when the value is one block of up to 16 characters repeated, the last copy possibly cut short. */
+function isRepeatedUnit(secret: string): boolean {
+  for (let unit = 1; unit <= 16; unit++) {
+    const repeated = secret.slice(0, unit).repeat(Math.ceil(secret.length / unit));
+    if (repeated.slice(0, secret.length) === secret) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function readSecret(name: SecretName): string {
   const secret = process.env[name];
   if (!secret) {
@@ -56,6 +71,11 @@ function readSecret(name: SecretName): string {
   if (new Set(secret).size < MIN_JWT_SECRET_DISTINCT_CHARS) {
     throw new Error(
       `${name} has too few distinct characters (${new Set(secret).size}). Use at least ${MIN_JWT_SECRET_DISTINCT_CHARS} different characters, for example the output of openssl rand -base64 48.`,
+    );
+  }
+  if (isRepeatedUnit(secret)) {
+    throw new Error(
+      `${name} is one short pattern repeated. Use a generated value, for example the output of openssl rand -base64 48.`,
     );
   }
   return secret;

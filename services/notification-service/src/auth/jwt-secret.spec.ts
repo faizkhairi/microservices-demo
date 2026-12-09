@@ -1,4 +1,8 @@
 import { getJwtSecret, getServiceJwtSecret, MIN_JWT_SECRET_LENGTH } from './jwt-secret';
+
+const GOOD = 'alpha-bravo-charlie-delta-echo-foxtrot';
+const TEN_DISTINCT = 'abcdefghij' + 'jihgfedcba' + 'acegibdfhj' + 'aebfcgdh';
+const TEN_DISTINCT_SERVICE = 'qrstuvwxyz' + 'zyxwvutsrq' + 'qsuwyrtvxz' + 'qtrusvwy';
 import { JwtStrategy } from './jwt.strategy';
 import { ServiceJwtStrategy } from './service-jwt.strategy';
 
@@ -16,13 +20,13 @@ describe('JWT secret', () => {
   });
 
   it('refuses a secret shorter than the minimum', () => {
-    process.env.JWT_SECRET = 'abcdefghij'.repeat(4).slice(0, MIN_JWT_SECRET_LENGTH - 1);
+    process.env.JWT_SECRET = GOOD.slice(0, MIN_JWT_SECRET_LENGTH - 1);
 
     expect(() => getJwtSecret()).toThrow(/too short/);
   });
 
   it('returns a secret of the minimum length', () => {
-    process.env.JWT_SECRET = 'abcdefghij'.repeat(4).slice(0, MIN_JWT_SECRET_LENGTH);
+    process.env.JWT_SECRET = GOOD.slice(0, MIN_JWT_SECRET_LENGTH);
 
     expect(getJwtSecret()).toBe(process.env.JWT_SECRET);
   });
@@ -34,7 +38,7 @@ describe('JWT secret', () => {
   });
 
   it('builds the JWT strategy when the secret is set', () => {
-    process.env.JWT_SECRET = 'abcdefghij'.repeat(4).slice(0, MIN_JWT_SECRET_LENGTH);
+    process.env.JWT_SECRET = GOOD.slice(0, MIN_JWT_SECRET_LENGTH);
 
     expect(() => new JwtStrategy()).not.toThrow();
   });
@@ -54,13 +58,13 @@ describe('service JWT secret', () => {
   });
 
   it('refuses a service secret shorter than the minimum', () => {
-    process.env.SERVICE_JWT_SECRET = 'abcdefghij'.repeat(4).slice(0, MIN_JWT_SECRET_LENGTH - 1);
+    process.env.SERVICE_JWT_SECRET = GOOD.slice(0, MIN_JWT_SECRET_LENGTH - 1);
 
     expect(() => getServiceJwtSecret()).toThrow(/SERVICE_JWT_SECRET is too short/);
   });
 
   it('returns a service secret of the minimum length', () => {
-    process.env.SERVICE_JWT_SECRET = 'abcdefghij'.repeat(4).slice(0, MIN_JWT_SECRET_LENGTH);
+    process.env.SERVICE_JWT_SECRET = GOOD.slice(0, MIN_JWT_SECRET_LENGTH);
 
     expect(getServiceJwtSecret()).toBe(process.env.SERVICE_JWT_SECRET);
   });
@@ -87,7 +91,7 @@ describe('service JWT strategy secret', () => {
   });
 
   it('builds when SERVICE_JWT_SECRET is set', () => {
-    process.env.SERVICE_JWT_SECRET = 'abcdefghij'.repeat(5);
+    process.env.SERVICE_JWT_SECRET = GOOD;
 
     expect(() => new ServiceJwtStrategy()).not.toThrow();
   });
@@ -122,17 +126,17 @@ describe('secret variety', () => {
   });
 
   it('accepts a secret with exactly ten distinct characters', () => {
-    process.env.JWT_SECRET = 'abcdefghij'.repeat(5);
-    process.env.SERVICE_JWT_SECRET = 'qrstuvwxyz'.repeat(5);
+    process.env.JWT_SECRET = TEN_DISTINCT;
+    process.env.SERVICE_JWT_SECRET = TEN_DISTINCT_SERVICE;
 
-    expect(getJwtSecret()).toBe('abcdefghij'.repeat(5));
-    expect(getServiceJwtSecret()).toBe('qrstuvwxyz'.repeat(5));
+    expect(getJwtSecret()).toBe(TEN_DISTINCT);
+    expect(getServiceJwtSecret()).toBe(TEN_DISTINCT_SERVICE);
   });
 });
 
 describe('secret hygiene', () => {
   const saved = { jwt: process.env.JWT_SECRET, service: process.env.SERVICE_JWT_SECRET };
-  const good = 'abcdefghij'.repeat(4);
+  const good = GOOD;
 
   afterEach(() => {
     process.env.JWT_SECRET = saved.jwt;
@@ -165,6 +169,13 @@ describe('secret hygiene', () => {
     'prefix-' + 'abcdefghij'.repeat(2) + '-CHANGEIT',
   ];
 
+  const repeated: Array<[string, string]> = [
+    ['a 10 character unit repeated', 'abcdefghij'.repeat(4)],
+    ['a 16 character unit repeated', 'abcdefghijklmnop'.repeat(3)],
+    ['a unit repeated with a cut-short last copy', 'abcdefghij'.repeat(3) + 'abcd'],
+    ['a word repeated', 'quick-brown-fox-'.repeat(3)],
+  ];
+
   const padded: Array<[string, string]> = [
     ['a leading space', ' ' + good],
     ['a trailing space', good + ' '],
@@ -184,6 +195,13 @@ describe('secret hygiene', () => {
     expect(() => getJwtSecret()).toThrow(/whitespace/);
   });
 
+  it.each(repeated)('refuses JWT_SECRET made of %s', (_label, secret) => {
+    process.env.JWT_SECRET = secret;
+
+    expect(secret.length).toBeGreaterThanOrEqual(MIN_JWT_SECRET_LENGTH);
+    expect(() => getJwtSecret()).toThrow(/one short pattern repeated/);
+  });
+
   it('accepts a generated JWT_SECRET with no placeholder and no padding', () => {
     process.env.JWT_SECRET = good;
 
@@ -200,6 +218,13 @@ describe('secret hygiene', () => {
     process.env.SERVICE_JWT_SECRET = secret;
 
     expect(() => getServiceJwtSecret()).toThrow(/whitespace/);
+  });
+
+  it.each(repeated)('refuses SERVICE_JWT_SECRET made of %s', (_label, secret) => {
+    process.env.SERVICE_JWT_SECRET = secret;
+
+    expect(secret.length).toBeGreaterThanOrEqual(MIN_JWT_SECRET_LENGTH);
+    expect(() => getServiceJwtSecret()).toThrow(/one short pattern repeated/);
   });
 
   it('accepts a generated SERVICE_JWT_SECRET with no placeholder and no padding', () => {

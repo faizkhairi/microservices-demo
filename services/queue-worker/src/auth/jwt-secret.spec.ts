@@ -1,5 +1,8 @@
 import { getServiceJwtSecret, MIN_JWT_SECRET_LENGTH } from './jwt-secret';
 
+const GOOD = 'alpha-bravo-charlie-delta-echo-foxtrot';
+const TEN_DISTINCT_SERVICE = 'qrstuvwxyz' + 'zyxwvutsrq' + 'qsuwyrtvxz' + 'qtrusvwy';
+
 describe('service JWT secret', () => {
   const saved = process.env.SERVICE_JWT_SECRET;
 
@@ -14,13 +17,13 @@ describe('service JWT secret', () => {
   });
 
   it('refuses a service secret shorter than the minimum', () => {
-    process.env.SERVICE_JWT_SECRET = 'abcdefghij'.repeat(4).slice(0, MIN_JWT_SECRET_LENGTH - 1);
+    process.env.SERVICE_JWT_SECRET = GOOD.slice(0, MIN_JWT_SECRET_LENGTH - 1);
 
     expect(() => getServiceJwtSecret()).toThrow(/SERVICE_JWT_SECRET is too short/);
   });
 
   it('returns a service secret of the minimum length', () => {
-    process.env.SERVICE_JWT_SECRET = 'abcdefghij'.repeat(4).slice(0, MIN_JWT_SECRET_LENGTH);
+    process.env.SERVICE_JWT_SECRET = GOOD.slice(0, MIN_JWT_SECRET_LENGTH);
 
     expect(getServiceJwtSecret()).toBe(process.env.SERVICE_JWT_SECRET);
   });
@@ -55,15 +58,15 @@ describe('secret variety', () => {
   });
 
   it('accepts a secret with exactly ten distinct characters', () => {
-    process.env.SERVICE_JWT_SECRET = 'qrstuvwxyz'.repeat(5);
+    process.env.SERVICE_JWT_SECRET = TEN_DISTINCT_SERVICE;
 
-    expect(getServiceJwtSecret()).toBe('qrstuvwxyz'.repeat(5));
+    expect(getServiceJwtSecret()).toBe(TEN_DISTINCT_SERVICE);
   });
 });
 
 describe('secret hygiene', () => {
   const saved = { service: process.env.SERVICE_JWT_SECRET };
-  const good = 'abcdefghij'.repeat(4);
+  const good = GOOD;
 
   afterEach(() => {
     process.env.SERVICE_JWT_SECRET = saved.service;
@@ -95,6 +98,13 @@ describe('secret hygiene', () => {
     'prefix-' + 'abcdefghij'.repeat(2) + '-CHANGEIT',
   ];
 
+  const repeated: Array<[string, string]> = [
+    ['a 10 character unit repeated', 'abcdefghij'.repeat(4)],
+    ['a 16 character unit repeated', 'abcdefghijklmnop'.repeat(3)],
+    ['a unit repeated with a cut-short last copy', 'abcdefghij'.repeat(3) + 'abcd'],
+    ['a word repeated', 'quick-brown-fox-'.repeat(3)],
+  ];
+
   const padded: Array<[string, string]> = [
     ['a leading space', ' ' + good],
     ['a trailing space', good + ' '],
@@ -112,6 +122,13 @@ describe('secret hygiene', () => {
     process.env.SERVICE_JWT_SECRET = secret;
 
     expect(() => getServiceJwtSecret()).toThrow(/whitespace/);
+  });
+
+  it.each(repeated)('refuses SERVICE_JWT_SECRET made of %s', (_label, secret) => {
+    process.env.SERVICE_JWT_SECRET = secret;
+
+    expect(secret.length).toBeGreaterThanOrEqual(MIN_JWT_SECRET_LENGTH);
+    expect(() => getServiceJwtSecret()).toThrow(/one short pattern repeated/);
   });
 
   it('accepts a generated SERVICE_JWT_SECRET with no placeholder and no padding', () => {

@@ -1,4 +1,7 @@
 import { getJwtSecret, MIN_JWT_SECRET_LENGTH } from './jwt-secret';
+
+const GOOD = 'alpha-bravo-charlie-delta-echo-foxtrot';
+const TEN_DISTINCT = 'abcdefghij' + 'jihgfedcba' + 'acegibdfhj' + 'aebfcgdh';
 import { JwtStrategy } from './jwt.strategy';
 
 describe('JWT secret', () => {
@@ -15,13 +18,13 @@ describe('JWT secret', () => {
   });
 
   it('refuses a secret shorter than the minimum', () => {
-    process.env.JWT_SECRET = 'abcdefghij'.repeat(4).slice(0, MIN_JWT_SECRET_LENGTH - 1);
+    process.env.JWT_SECRET = GOOD.slice(0, MIN_JWT_SECRET_LENGTH - 1);
 
     expect(() => getJwtSecret()).toThrow(/too short/);
   });
 
   it('returns a secret of the minimum length', () => {
-    process.env.JWT_SECRET = 'abcdefghij'.repeat(4).slice(0, MIN_JWT_SECRET_LENGTH);
+    process.env.JWT_SECRET = GOOD.slice(0, MIN_JWT_SECRET_LENGTH);
 
     expect(getJwtSecret()).toBe(process.env.JWT_SECRET);
   });
@@ -33,7 +36,7 @@ describe('JWT secret', () => {
   });
 
   it('builds the JWT strategy when the secret is set', () => {
-    process.env.JWT_SECRET = 'abcdefghij'.repeat(4).slice(0, MIN_JWT_SECRET_LENGTH);
+    process.env.JWT_SECRET = GOOD.slice(0, MIN_JWT_SECRET_LENGTH);
 
     expect(() => new JwtStrategy()).not.toThrow();
   });
@@ -61,15 +64,15 @@ describe('secret variety', () => {
   });
 
   it('accepts a secret with exactly ten distinct characters', () => {
-    process.env.JWT_SECRET = 'abcdefghij'.repeat(5);
+    process.env.JWT_SECRET = TEN_DISTINCT;
 
-    expect(getJwtSecret()).toBe('abcdefghij'.repeat(5));
+    expect(getJwtSecret()).toBe(TEN_DISTINCT);
   });
 });
 
 describe('secret hygiene', () => {
   const saved = { jwt: process.env.JWT_SECRET };
-  const good = 'abcdefghij'.repeat(4);
+  const good = GOOD;
 
   afterEach(() => {
     process.env.JWT_SECRET = saved.jwt;
@@ -101,6 +104,13 @@ describe('secret hygiene', () => {
     'prefix-' + 'abcdefghij'.repeat(2) + '-CHANGEIT',
   ];
 
+  const repeated: Array<[string, string]> = [
+    ['a 10 character unit repeated', 'abcdefghij'.repeat(4)],
+    ['a 16 character unit repeated', 'abcdefghijklmnop'.repeat(3)],
+    ['a unit repeated with a cut-short last copy', 'abcdefghij'.repeat(3) + 'abcd'],
+    ['a word repeated', 'quick-brown-fox-'.repeat(3)],
+  ];
+
   const padded: Array<[string, string]> = [
     ['a leading space', ' ' + good],
     ['a trailing space', good + ' '],
@@ -118,6 +128,13 @@ describe('secret hygiene', () => {
     process.env.JWT_SECRET = secret;
 
     expect(() => getJwtSecret()).toThrow(/whitespace/);
+  });
+
+  it.each(repeated)('refuses JWT_SECRET made of %s', (_label, secret) => {
+    process.env.JWT_SECRET = secret;
+
+    expect(secret.length).toBeGreaterThanOrEqual(MIN_JWT_SECRET_LENGTH);
+    expect(() => getJwtSecret()).toThrow(/one short pattern repeated/);
   });
 
   it('accepts a generated JWT_SECRET with no placeholder and no padding', () => {

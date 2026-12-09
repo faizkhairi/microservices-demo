@@ -9,15 +9,15 @@ describe('service secret separation', () => {
   });
 
   it('refuses to start the service strategy when SERVICE_JWT_SECRET equals JWT_SECRET', () => {
-    process.env.JWT_SECRET = 'abcdefghijklmnop'.repeat(3);
+    process.env.JWT_SECRET = 'alpha-bravo-charlie-delta-echo-foxtrot';
     process.env.SERVICE_JWT_SECRET = process.env.JWT_SECRET;
 
     expect(() => new ServiceJwtStrategy()).toThrow(/SERVICE_JWT_SECRET must be different from JWT_SECRET/);
   });
 
   it('starts the service strategy when the two secrets differ', () => {
-    process.env.JWT_SECRET = 'abcdefghijklmnop'.repeat(3);
-    process.env.SERVICE_JWT_SECRET = 'qrstuvwxyzABCDEF'.repeat(3);
+    process.env.JWT_SECRET = 'alpha-bravo-charlie-delta-echo-foxtrot';
+    process.env.SERVICE_JWT_SECRET = 'golf-hotel-india-juliet-kilo-lima-mike';
 
     expect(() => new ServiceJwtStrategy()).not.toThrow();
   });

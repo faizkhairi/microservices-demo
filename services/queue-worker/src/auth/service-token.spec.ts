@@ -28,7 +28,7 @@ describe('signServiceToken', () => {
   });
 
   describe('with a valid secret', () => {
-    const secret = 'abcdefghij'.repeat(4);
+    const secret = 'alpha-bravo-charlie-delta-echo-foxtrot';
 
     beforeEach(() => {
       process.env.SERVICE_JWT_SECRET = secret;
