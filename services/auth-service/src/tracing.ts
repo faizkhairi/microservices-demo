@@ -415,9 +415,11 @@ const SAFE_HEADERS = new Set([
 ]);
 
 // Attributes that hold one header or metadata entry per key: http headers, the
-// messaging headers and the gRPC metadata.
+// messaging headers and the RPC headers and metadata (rpc.request.header.*,
+// rpc.grpc.request.metadata.*, rpc.connect_rpc.*.metadata.*: the prefixes of the
+// installed semantic conventions).
 const HEADER_ATTRIBUTE =
-  /^(?:http\.(?:request|response)\.header|messaging\.header|rpc\.grpc\.(?:request|response)\.metadata)\.(.+)$/;
+  /^(?:http\.(?:request|response)\.header|messaging\.header|rpc\.(?:[a-z_]+\.)?(?:request|response)\.(?:header|metadata))\.(.+)$/;
 
 /**
  * Returns whether `key` is a header attribute (`http.request.header.<name>` and

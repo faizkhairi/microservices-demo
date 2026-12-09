@@ -1182,6 +1182,34 @@ describe('redactSpan header attributes', () => {
     expect(span.links[0].attributes['http.request.header.authorization']).toBe('REDACTED');
   });
 
+  it.each([
+    'rpc.request.header',
+    'rpc.response.header',
+    'rpc.request.metadata',
+    'rpc.response.metadata',
+    'rpc.grpc.request.metadata',
+    'rpc.grpc.response.metadata',
+    'rpc.connect_rpc.request.metadata',
+    'rpc.connect_rpc.response.metadata',
+  ])('treats %s.<name> as a header attribute', (prefix) => {
+    const span = {
+      name: 'n',
+      attributes: {
+        [`${prefix}.x-custom`]: ['a'],
+        [`${prefix}.custom_key`]: 'b',
+        [`${prefix}.content-type`]: 'application/grpc',
+        [`${prefix}.User-Agent`]: 'grpc-node',
+      } as Record<string, unknown>,
+    };
+    redactSpan(span as never);
+    expect(span.attributes).toEqual({
+      [`${prefix}.x-custom`]: ['REDACTED'],
+      [`${prefix}.custom_key`]: 'REDACTED',
+      [`${prefix}.content-type`]: 'application/grpc',
+      [`${prefix}.User-Agent`]: 'grpc-node',
+    });
+  });
+
   it('does not treat other attributes that end in a header name as headers', () => {
     const span = {
       name: 'n',
