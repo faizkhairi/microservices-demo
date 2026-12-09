@@ -768,12 +768,21 @@ function isSortValue(value: string): boolean {
   return words.length > 0 && words.every((word) => /^[A-Za-z_]+[0-9]{0,2}$/.test(word) && /[A-Za-z]/.test(word));
 }
 
+// An empty value keeps its name only when the name is a short plain word
+// (`q=`, `flag=`, `filter[0]=`): at most 8 characters before any `[...]`, not
+// base64 looking. Anything else could be a token followed by its padding.
+const PLAIN_NAME = /^[A-Za-z][A-Za-z0-9_.-]{0,7}$/;
+const INDEXED_NAME = /^[A-Za-z][A-Za-z0-9_]{0,7}\[[A-Za-z0-9_]{0,7}\]$/;
+function keepsEmptyName(name: string): boolean {
+  return INDEXED_NAME.test(name) || (PLAIN_NAME.test(name) && !BASE64_LOOKING.test(name));
+}
+
 // Every `name=value` part loses its value (names stay), except the paging names
 // above. A part with no `=` is a token on its own (`/verify?9f86d0...`), so it is
 // replaced whole. So is a part with only `=` after its first one (`dGVzdA==`):
 // that is a base64 token and its padding, not a name and a value. A part with
-// nothing after its `=` keeps its name (`flag=`), unless the name looks like
-// base64 (`dXNlcjoxMjM=`). `&` and `;` both separate parts.
+// nothing after its `=` keeps its name only when it is a short plain word
+// (keepsEmptyName). `&` and `;` both separate parts.
 function redactQueryString(query: string): string {
   return query
     .split(/([&;])/)
@@ -784,7 +793,7 @@ function redactQueryString(query: string): string {
       const name = part.slice(0, equals);
       const value = part.slice(equals + 1);
       if (/^=+$/.test(value)) return REDACTED;
-      if (value === '') return BASE64_LOOKING.test(name) ? REDACTED : part;
+      if (value === '') return keepsEmptyName(name) ? part : REDACTED;
       return keepsQueryValue(name, value) ? part : `${name}=${REDACTED}`;
     })
     .join('');
