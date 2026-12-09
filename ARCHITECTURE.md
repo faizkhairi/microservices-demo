@@ -1,6 +1,6 @@
 # Microservices Demo — Architecture Design
 
-**Tech Stack:** Nuxt 4 + NestJS (7 Services)
+**Tech Stack:** NestJS (7 services)
 **Purpose:** Reference implementation of microservices patterns demonstrating enterprise architecture concepts
 **Author:** Faiz Khairi
 **Date:** 2026-02-15
@@ -16,7 +16,7 @@ A **7-service microservices architecture** showcasing:
 - **Message-driven architecture** — Async processing with BullMQ + Redis
 - **JWT authentication** — Secure inter-service communication
 - **Docker orchestration** — Multi-container local development environment
-- **Modern stack** — Nuxt 4, NestJS, Prisma ORM, PostgreSQL, Redis
+- **Modern stack**: NestJS, Prisma ORM, PostgreSQL, Redis
 
 ---
 
@@ -24,8 +24,8 @@ A **7-service microservices architecture** showcasing:
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
-│                         FRONTEND (Nuxt 4)                        │
-│                     Port 3000 - Vue 3 + Tailwind                 │
+│               CLIENT (browser or any HTTP client)                │
+│                  No UI ships in this repository                  │
 └────────────────────────────┬────────────────────────────────────┘
                              │
                              │ HTTP
@@ -61,31 +61,7 @@ A **7-service microservices architecture** showcasing:
 
 ## Service Breakdown
 
-### 1. **Frontend (Nuxt 4)** — Port 3000
-**Responsibility:** User-facing web application
-
-**Tech Stack:**
-- Nuxt 4 (Vue 3 + SSR)
-- Shadcn-vue components
-- Tailwind CSS
-- Pinia (state management)
-- Axios (HTTP client with JWT interceptor)
-
-**Features:**
-- Authentication UI (login, register, forgot password)
-- Dashboard with task management
-- User profile management
-- Notification center
-- Real-time status updates (polling)
-
-**Environment Variables:**
-```env
-API_GATEWAY_URL=http://localhost:4000
-```
-
----
-
-### 2. **API Gateway (NestJS)** — Port 4000
+### 1. **API Gateway (NestJS)** — Port 4000
 **Responsibility:** Single entry point for all client requests
 
 **Tech Stack:**
@@ -131,7 +107,7 @@ NOTIFICATION_SERVICE_URL=http://notification-service:4004
 
 ---
 
-### 3. **Auth Service (NestJS)** — Port 4001
+### 2. **Auth Service (NestJS)** — Port 4001
 **Responsibility:** Authentication and JWT token management
 
 **Tech Stack:**
@@ -186,7 +162,7 @@ REFRESH_TOKEN_EXPIRES_IN=7d
 
 ---
 
-### 4. **User Service (NestJS)** — Port 4002
+### 3. **User Service (NestJS)** — Port 4002
 **Responsibility:** User profile and account management
 
 **Tech Stack:**
@@ -226,7 +202,7 @@ JWT_SECRET=your-secret-key
 
 ---
 
-### 5. **Task Service (NestJS)** — Port 4003
+### 4. **Task Service (NestJS)** — Port 4003
 **Responsibility:** Task management and business logic
 
 **Tech Stack:**
@@ -285,7 +261,7 @@ REDIS_PORT=6379
 
 ---
 
-### 6. **Notification Service (NestJS)** — Port 4004
+### 5. **Notification Service (NestJS)** — Port 4004
 **Responsibility:** Multi-channel notifications (email, in-app)
 
 **Tech Stack:**
@@ -322,7 +298,7 @@ enum NotificationChannel {
 ```
 
 **API Endpoints:**
-- `POST /notifications/send`: Create a notification (requires a JWT; the queue worker signs a short-lived one with the shared secret)
+- `POST /notifications/send`: Create a notification (service callers only: needs a JWT with the `typ: service` claim, which the queue worker signs; a user token gets 403)
 - `GET /notifications` — Get user's notifications (protected)
 - `PATCH /notifications/:id/read` — Mark as read (protected)
 - `DELETE /notifications/:id` — Delete notification (protected)
@@ -343,7 +319,7 @@ SMTP_PASS=
 
 ---
 
-### 7. **Queue Worker (NestJS)** — Background Process
+### 6. **Queue Worker (NestJS)** — Background Process
 **Responsibility:** Async job processing with BullMQ
 
 **Tech Stack:**
@@ -366,7 +342,7 @@ call fails is marked failed and not retried (see
 export class TaskProcessor extends WorkerHost {
   async process(job: Job) {
     // task.created and task.completed both end in a call like this, with a
-    // short-lived JWT signed with JWT_SECRET in the Authorization header.
+    // short-lived service JWT (typ: 'service') signed with JWT_SECRET in the Authorization header.
     await axios.post(
       `${process.env.NOTIFICATION_SERVICE_URL}/notifications/send`,
       { userId: job.data.userId, type: 'INFO', channel: 'IN_APP', subject: 'New Task Created', message: '...' },
@@ -392,19 +368,11 @@ JWT_SECRET=your-secret-key
 
 ```yaml
 services:
-  # Frontend
-  frontend:
-    build: ./frontend
-    ports: ["3000:3000"]
-    environment:
-      - API_GATEWAY_URL=http://api-gateway:4000
-
   # API Gateway
   api-gateway:
     build: ./services/api-gateway
     ports: ["4000:4000"]
     environment:
-      - JWT_SECRET=${JWT_SECRET}
       - AUTH_SERVICE_URL=http://auth-service:4001
       - USER_SERVICE_URL=http://user-service:4002
       - TASK_SERVICE_URL=http://task-service:4003
@@ -526,28 +494,6 @@ volumes:
 
 ```
 microservices-demo/
-├── frontend/                     # Nuxt 4 application
-│   ├── app/
-│   │   ├── pages/
-│   │   │   ├── index.vue         # Landing page
-│   │   │   ├── login.vue
-│   │   │   ├── register.vue
-│   │   │   └── dashboard/
-│   │   │       ├── index.vue     # Task list
-│   │   │       ├── tasks/[id].vue
-│   │   │       └── profile.vue
-│   │   ├── components/
-│   │   │   └── ui/               # Shadcn-vue components
-│   │   └── layouts/
-│   ├── stores/
-│   │   ├── auth.ts               # Pinia auth store
-│   │   └── tasks.ts
-│   ├── services/
-│   │   └── api.ts                # Axios client with JWT interceptor
-│   ├── nuxt.config.ts
-│   ├── tailwind.config.ts
-│   └── Dockerfile
-│
 ├── services/
 │   ├── api-gateway/              # NestJS API Gateway
 │   │   ├── src/
@@ -646,15 +592,12 @@ microservices-demo/
 
 | Layer | Technology | Why |
 |-------|-----------|-----|
-| **Frontend** | Nuxt 4 | SSR + Vue 3 + modern DX, matches boilerplate |
 | **Backend** | NestJS | Enterprise-grade Node.js framework, TypeScript-first, modular architecture |
 | **Database** | PostgreSQL 16 | Relational DB, one per service (microservices pattern) |
 | **ORM** | Prisma | Type-safe, auto-migrations, consistent with boilerplates |
 | **Message Queue** | BullMQ + Redis | Industry-standard job queue for Node.js, used in production projects |
 | **Auth** | JWT (Passport) | Stateless authentication, secure inter-service communication |
 | **Email** | Nodemailer + Mailpit | SMTP-agnostic, Mailpit for dev testing (same as boilerplates) |
-| **UI** | Shadcn-vue + Tailwind | Consistent with boilerplates, production-ready components |
-| **State** | Pinia | Official Vue state management |
 | **Containerization** | Docker + Docker Compose | Multi-service orchestration |
 | **CI/CD** | GitHub Actions | Automated build validation |
 
@@ -664,7 +607,7 @@ microservices-demo/
 
 ### 1. User Registration Flow
 ```
-1. User submits registration form (frontend)
+1. Client submits the registration form
    ↓
 2. POST /auth/register → API Gateway
    ↓
@@ -676,12 +619,12 @@ microservices-demo/
    - Creates user in auth_db
    - Returns success
    ↓
-5. Frontend redirects to login
+5. Client redirects to login
 ```
 
 ### 2. Create Task Flow (with async notification)
 ```
-1. User creates task (frontend)
+1. Client creates a task
    ↓
 2. POST /tasks → API Gateway
    ↓
@@ -693,7 +636,7 @@ microservices-demo/
    - Validates the JWT and extracts userId from it
    - Creates task in task_db
    - Publishes "task.created" job to BullMQ
-   - Returns task to frontend
+   - Returns the task to the client
    ↓
 5. Queue Worker (background):
    - Picks up "task.created" job from Redis
@@ -706,7 +649,7 @@ microservices-demo/
 
 ### 3. Get User Profile Flow
 ```
-1. User visits profile page (frontend)
+1. Client requests a profile
    ↓
 2. GET /users/:id → API Gateway (with JWT in Authorization header)
    ↓
@@ -720,7 +663,7 @@ microservices-demo/
    - Queries user_db
    - Returns profile data
    ↓
-5. Frontend renders profile
+5. Client renders the profile
 ```
 
 ---
@@ -740,14 +683,14 @@ microservices-demo/
 ### Inter-Service Communication
 - **JWT propagation** from API Gateway to downstream services
 - Services validate JWT independently (shared secret)
-- **Service-to-service auth:** the queue worker has no user token, so it signs a short-lived JWT with the shared secret for its calls to the notification service
+- **Service-to-service auth:** the queue worker has no user token, so it signs a short-lived JWT with the shared secret and a `typ: service` claim for its calls to the notification service. auth-service never issues that claim, and the notification service rejects user tokens on the send route with 403
 
 ### Rate Limiting
 - Not implemented at the gateway; a throttler would be the usual addition
 - Brute-force protection on the login endpoint would need it
 
 ### CORS
-- Frontend origin whitelisted at API Gateway
+- Allowed origin set with `CORS_ORIGIN` at the API Gateway (default `http://localhost:3000`)
 - Credentials allowed for cookie-based sessions (future enhancement)
 
 ---
@@ -759,19 +702,16 @@ microservices-demo/
 docker compose up
 ```
 - All 7 services + 4 databases + Redis + Mailpit
-- Frontend: http://localhost:3000
 - API Gateway: http://localhost:4000
 - Mailpit UI: http://localhost:8025
 
 ### Staging (Cloud)
-- **Frontend:** Netlify (SSR with Nitro)
 - **API Gateway + Services:** AWS EC2 with Docker Compose
 - **Databases:** AWS RDS PostgreSQL (managed)
 - **Redis:** AWS ElastiCache
 - **Email:** Any SMTP provider (Resend, Mailgun, SendGrid)
 
 ### Production (Enterprise)
-- **Frontend:** Netlify or self-hosted with Nginx
 - **Services:** Kubernetes (EKS) with one deployment per service
 - **Databases:** RDS Multi-AZ with automated backups
 - **Redis:** ElastiCache with replication
@@ -843,7 +783,7 @@ This demo showcases:
 - ✅ API Gateway pattern (centralized routing, circuit breaking)
 - ✅ Message-driven architecture (BullMQ + Redis)
 - ✅ JWT authentication (stateless, secure)
-- ✅ Modern stack (Nuxt 4, NestJS, Prisma, PostgreSQL)
+- ✅ Modern stack (NestJS, Prisma, PostgreSQL)
 - ✅ Docker orchestration (12-container local environment)
 - ✅ Operational basics (error handling, health checks, Prometheus metrics)
 - ✅ CI/CD pipeline (GitHub Actions)
@@ -866,10 +806,9 @@ This demo showcases:
 | **Phase 5** | Notification Service (email + Nodemailer) | 1.5 hours |
 | **Phase 6** | Queue Worker (BullMQ processors) | 1 hour |
 | **Phase 7** | API Gateway (routing + circuit breaking) | 2 hours |
-| **Phase 8** | Frontend (Nuxt 4 + Shadcn-vue + auth flow) | 3 hours |
-| **Phase 9** | Integration testing + documentation | 1.5 hours |
-| **Phase 10** | GitHub Actions CI + README + deployment guide | 1 hour |
-| **TOTAL** | | **16-17 hours** |
+| **Phase 8** | Integration testing + documentation | 1.5 hours |
+| **Phase 9** | GitHub Actions CI + README + deployment guide | 1 hour |
+| **TOTAL** | | **13-14 hours** |
 
 ---
 
@@ -877,10 +816,10 @@ This demo showcases:
 
 1. Create GitHub repository: `faizkhairi/microservices-demo`
 2. Initialize monorepo structure
-3. Implement services in order: Auth → User → Task → Notification → Queue Worker → API Gateway → Frontend
+3. Implement services in order: Auth → User → Task → Notification → Queue Worker → API Gateway
 4. Add Docker Compose for local development
 5. Add GitHub Actions CI/CD
 6. Write comprehensive README + deployment guide
-7. Set as public repository with topics: `microservices`, `nestjs`, `nuxt`, `docker`, `postgresql`, `bullmq`
+7. Set as public repository with topics: `microservices`, `nestjs`, `docker`, `postgresql`, `bullmq`
 
 **End of Architecture Design**

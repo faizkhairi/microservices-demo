@@ -2,7 +2,7 @@
 
 ![CI](https://github.com/faizkhairi/microservices-demo/actions/workflows/ci.yml/badge.svg)
 
-**Reference implementation of microservices patterns** demonstrating enterprise architecture concepts with **Nuxt 4 + NestJS**.
+**Reference implementation of microservices patterns** demonstrating enterprise architecture concepts with **NestJS**.
 
 Built by [Faiz Khairi](https://github.com/faizkhairi) to showcase scalable system design, message-driven architecture, and modern DevOps practices.
 
@@ -10,10 +10,10 @@ Built by [Faiz Khairi](https://github.com/faizkhairi) to showcase scalable syste
 
 ## 🏗️ Architecture
 
-**8-Service Microservices Platform:**
+**7-Service Microservices Platform:**
 
 ```
-Frontend (Nuxt 4)
+Client (browser or any HTTP client)
        ↓
 API Gateway (NestJS): Routing, Circuit Breaker
        ↓
@@ -77,7 +77,6 @@ cp .env.example .env
 docker compose up --build
 
 # Services will be available at:
-# - Frontend: http://localhost:3000
 # - API Gateway: http://localhost:4000
 # - Mailpit UI: http://localhost:8025 (email testing)
 ```
@@ -87,13 +86,6 @@ docker compose up --build
 ---
 
 ## 📦 Tech Stack
-
-### Frontend
-- **Nuxt 4** — Vue 3 SSR framework
-- **Shadcn-vue** — Copy-paste UI components
-- **Tailwind CSS** — Utility-first styling
-- **Pinia** — State management
-- **Axios** — HTTP client with JWT interceptor
 
 ### Backend
 - **NestJS** — Enterprise Node.js framework
@@ -133,10 +125,6 @@ cd services/user-service
 npm install
 npm run dev  # Runs on port 4002
 
-# Frontend
-cd frontend
-npm install
-npm run dev  # Runs on port 3000
 ```
 
 ### Database Migrations
@@ -179,9 +167,6 @@ done
 cd services/auth-service
 npm test
 
-# E2E tests (Playwright)
-cd frontend
-npm run test:e2e
 ```
 
 ---
@@ -276,18 +261,13 @@ helm install microservices-demo helm/microservices-demo/ -n microservices-demo -
 # RDS for PostgreSQL, ElastiCache for Redis in production
 ```
 
-**Frontend Deployment:**
-- Netlify (recommended) — Nuxt SSR with Nitro
-- Vercel — Alternative for Next.js-like SSR
-- Self-hosted with Nginx
-
 ---
 
 ## 📊 Data Flow Examples
 
 ### User Registration
 ```
-1. User submits form (frontend)
+1. Client submits the registration form
    ↓
 2. POST /auth/register → API Gateway
    ↓
@@ -295,12 +275,12 @@ helm install microservices-demo helm/microservices-demo/ -n microservices-demo -
    ↓
 4. Auth Service creates user in auth_db
    ↓
-5. Returns success → frontend redirects to login
+5. Returns success → client redirects to login
 ```
 
 ### Create Task (with async notification)
 ```
-1. User creates task (frontend)
+1. Client creates a task
    ↓
 2. POST /tasks → API Gateway (forwards the Authorization header; the Task Service validates it)
    ↓
@@ -322,7 +302,7 @@ helm install microservices-demo helm/microservices-demo/ -n microservices-demo -
 
 ### Real-time notification stream
 ```
-1. Frontend opens Socket.IO connection to Notification Service
+1. Client opens a Socket.IO connection to Notification Service
    - Namespace: /notifications
    - Auth: JWT in handshake auth.token
    ↓
@@ -341,7 +321,6 @@ Try it locally with `examples/websocket-client.html`.
 
 | Technology | Reason |
 |-----------|--------|
-| **Nuxt 4** | SSR + Vue 3, matches boilerplate |
 | **NestJS** | Enterprise-grade, TypeScript-first, modular architecture |
 | **PostgreSQL** | ACID compliance, one DB per service |
 | **Prisma** | Type-safe ORM, auto-migrations, excellent DX |
@@ -357,7 +336,7 @@ Try it locally with `examples/websocket-client.html`.
 ✅ **Search & caching** — Elasticsearch full-text search, Redis cache-aside with invalidation
 ✅ **Resilience patterns** — Circuit breaker (opossum) to prevent cascading failures
 ✅ **Observability** — Prometheus metrics + Grafana dashboards
-✅ **Modern stack mastery** — Nuxt 4, NestJS, Prisma, PostgreSQL, Redis, Kafka, Elasticsearch
+✅ **Modern stack mastery** — NestJS, Prisma, PostgreSQL, Redis, Kafka, Elasticsearch
 ✅ **DevOps capabilities** — Docker Compose, Kubernetes manifests, Helm chart
 ✅ **Enterprise patterns**: JWT auth, circuit breaking, health checks
 ✅ **Scalability** — Each service can scale independently, HPA-driven autoscaling
@@ -394,16 +373,17 @@ tested.
 | queue-worker | ✅ enabled |
 
 **What is not hardened:**
-- Secrets management: JWT secrets, DB credentials, and SMTP config are read
-  from plain environment variables with insecure defaults (e.g.
-  `your-secret-key`) as fallbacks. There is no vault/KMS integration.
+- Secrets management: the JWT secret, database and Grafana passwords and SMTP
+  config are read from plain environment variables. The services and compose
+  refuse to start without `JWT_SECRET` (32 characters or more),
+  `POSTGRES_PASSWORD` and `GRAFANA_ADMIN_PASSWORD`, and publish datastores on
+  127.0.0.1 only. There is no vault/KMS integration.
 - No multi-node deployment testing: the Kubernetes manifests and Helm chart
   are provided and dry-run validated, but have not been exercised against a
   real multi-node cluster under load.
 - No load/chaos testing of the circuit breaker, retry, or cache-invalidation
   paths beyond the unit tests listed above.
-- No end-to-end test suite exercising the full request path across services
-  (frontend E2E tests cover a subset of user flows only).
+- No end-to-end test suite exercising the full request path across services.
 
 ---
 
