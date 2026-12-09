@@ -255,8 +255,11 @@ npm run test:e2e
 - **Ordering guard.** Once a row is dead-lettered, later events of the same task are published. Replaying the
   dead row would deliver it after them, and consumers are idempotent but not order-safe (the search index
   would re-index a deleted task). So replay **refuses** a row when a later row for the same task and channel
-  was already sent, prints why, and exits 1. `--all` replays the safe rows and lists the refused ones. Add
-  `--force` to replay a refused row anyway.
+  was already sent, prints why, and exits 1. The check and the re-queue are one conditional SQL statement,
+  so a later row sent while the command runs cannot slip past it; if that happens the row is reported as
+  refused (raced) and stays dead-lettered. `--all` replays the safe rows and lists the refused ones. Add
+  `--force` to replay a refused row anyway. BULLMQ rows skip the check: order does not matter there, because
+  jobs are deduplicated by their job id.
 
 - **Producer ordering.** The Kafka producer is idempotent with one request in flight and 5 retries
   (acks=all is forced). That orders sends that are in flight or queued on one producer, and makes a retry
