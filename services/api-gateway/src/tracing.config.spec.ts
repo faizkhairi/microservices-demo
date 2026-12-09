@@ -246,6 +246,99 @@ describe('redactSpan', () => {
   });
 });
 
+describe('redactSpan header attributes', () => {
+  const SENSITIVE = [
+    'authorization',
+    'proxy-authorization',
+    'cookie',
+    'set-cookie',
+    'x-api-key',
+    'x-auth-token',
+  ];
+
+  it.each(SENSITIVE)('replaces the whole value of the %s header', (name) => {
+    const span = {
+      name: 'GET /x',
+      attributes: {
+        [`http.request.header.${name}`]: 'plain value with no secret shape',
+        [`http.response.header.${name}`]: 'another plain value',
+        'http.request.header.content-type': 'application/json',
+      },
+    };
+
+    redactSpan(span as never);
+
+    expect(span.attributes[`http.request.header.${name}`]).toBe('REDACTED');
+    expect(span.attributes[`http.response.header.${name}`]).toBe('REDACTED');
+    expect(span.attributes['http.request.header.content-type']).toBe('application/json');
+  });
+
+  it('replaces array values element by element', () => {
+    const span = {
+      name: 'GET /x',
+      attributes: {
+        'http.response.header.set-cookie': ['sid=abc; Path=/', 'theme=dark'],
+        'http.request.header.accept': ['text/html', 'application/json'],
+      },
+    };
+
+    redactSpan(span as never);
+
+    expect(span.attributes['http.response.header.set-cookie']).toEqual(['REDACTED', 'REDACTED']);
+    expect(span.attributes['http.request.header.accept']).toEqual([
+      'text/html',
+      'application/json',
+    ]);
+  });
+
+  it('matches the underscore spelling and any letter case', () => {
+    const span = {
+      name: 'GET /x',
+      attributes: {
+        'http.request.header.x_api_key': 'k1',
+        'http.request.header.X-Auth-Token': 'k2',
+        'http.request.header.proxy_authorization': 'k3',
+      },
+    };
+
+    redactSpan(span as never);
+
+    expect(Object.values(span.attributes)).toEqual(['REDACTED', 'REDACTED', 'REDACTED']);
+  });
+
+  it('scrubs header attributes on events and links too', () => {
+    const span = {
+      name: 'n',
+      events: [{ name: 'e', attributes: { 'http.request.header.cookie': 'sid=abc' } }],
+      links: [{ attributes: { 'http.request.header.authorization': 'opaque' } }],
+    };
+
+    redactSpan(span as never);
+
+    expect(span.events[0].attributes['http.request.header.cookie']).toBe('REDACTED');
+    expect(span.links[0].attributes['http.request.header.authorization']).toBe('REDACTED');
+  });
+
+  it('does not treat other attributes that end in a header name as headers', () => {
+    const span = {
+      name: 'n',
+      attributes: {
+        'app.cookie': 'sid=abc',
+        'http.request.cookie': 'x',
+        httpXrequestXheaderXcookie: 'sid=abc',
+      },
+    };
+
+    redactSpan(span as never);
+
+    expect(span.attributes).toEqual({
+      'app.cookie': 'sid=abc',
+      'http.request.cookie': 'x',
+      httpXrequestXheaderXcookie: 'sid=abc',
+    });
+  });
+});
+
 describe('RedactingSpanExporter', () => {
   it('scrubs spans before the wrapped exporter sees them', () => {
     const exported: unknown[] = [];

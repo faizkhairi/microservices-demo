@@ -134,10 +134,38 @@ function redactValue(value: unknown): unknown {
   return value;
 }
 
+// Headers whose whole value is a credential, whatever it looks like.
+const SENSITIVE_HEADERS = new Set([
+  'authorization',
+  'proxy-authorization',
+  'cookie',
+  'set-cookie',
+  'x-api-key',
+  'x-auth-token',
+]);
+
+const HEADER_ATTRIBUTE = /^http\.(request|response)\.header\.(.+)$/;
+
+/**
+ * True for `http.request.header.<name>` and `http.response.header.<name>` when
+ * the header is sensitive. Older semantic conventions write the name with
+ * underscores (`x_api_key`), newer ones keep the dashes, so both match.
+ */
+function isSensitiveHeaderAttribute(key: string): boolean {
+  const match = HEADER_ATTRIBUTE.exec(key);
+  return !!match && SENSITIVE_HEADERS.has(match[2].toLowerCase().replace(/_/g, '-'));
+}
+
+// Header attribute values are strings or arrays of strings (one per header line).
+const redactWholeValue = (value: unknown): unknown =>
+  Array.isArray(value) ? value.map(() => REDACTED) : REDACTED;
+
 function redactAttributes(attributes: Record<string, unknown> | undefined): void {
   if (!attributes) return;
   for (const key of Object.keys(attributes)) {
-    attributes[key] = redactValue(attributes[key]);
+    attributes[key] = isSensitiveHeaderAttribute(key)
+      ? redactWholeValue(attributes[key])
+      : redactValue(attributes[key]);
   }
 }
 
