@@ -16,7 +16,7 @@ import { NotificationsService } from './notifications.service';
  */
 describe('NotificationsController authentication', () => {
   const secret = 'test-secret-value-for-jest'.padEnd(40, 'x'); // the services require 32 characters or more
-  const serviceSecret = 'test-service-secret-'.padEnd(48, 'y'); // SERVICE_JWT_SECRET: a different secret
+  const serviceSecret = 'test-service-secret-qz'.padEnd(48, 'y'); // SERVICE_JWT_SECRET: a different secret
   let app: INestApplication;
   let port: number;
   let jwt: JwtService;

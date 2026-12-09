@@ -1,16 +1,40 @@
 /** Shortest secret accepted: 32 characters, so a short guessable value fails at startup. */
 export const MIN_JWT_SECRET_LENGTH = 32;
 
-/** Fewest different characters a secret must contain, so 32 copies of one character fail at startup. */
-export const MIN_JWT_SECRET_DISTINCT_CHARS = 8;
+/** Fewest different characters a secret must contain, so 32 copies of a few characters fail at startup. */
+export const MIN_JWT_SECRET_DISTINCT_CHARS = 10;
 
 type SecretName = 'JWT_SECRET' | 'SERVICE_JWT_SECRET';
+
+/** A value containing one of these (compared in lower case) is a copied example, not a secret. */
+const PLACEHOLDER_FRAGMENTS = ['replace-me', 'change-me', 'changeme', 'your-secret-key'];
+
+/** Values that are a placeholder only when they are the whole secret. */
+const PLACEHOLDER_VALUES = ['secret'];
+
+function isPlaceholder(secret: string): boolean {
+  const value = secret.trim().toLowerCase();
+  return (
+    PLACEHOLDER_VALUES.includes(value) ||
+    PLACEHOLDER_FRAGMENTS.some((fragment) => value.includes(fragment))
+  );
+}
 
 function readSecret(name: SecretName): string {
   const secret = process.env[name];
   if (!secret) {
     throw new Error(
       `${name} is not set. Set it in .env (see .env.example); it must be at least ${MIN_JWT_SECRET_LENGTH} characters.`,
+    );
+  }
+  if (secret !== secret.trim()) {
+    throw new Error(
+      `${name} has leading or trailing whitespace. Remove it; check the .env line for a stray space or newline.`,
+    );
+  }
+  if (isPlaceholder(secret)) {
+    throw new Error(
+      `${name} is a placeholder value. Replace it with a generated secret, for example the output of openssl rand -base64 48.`,
     );
   }
   if (secret.length < MIN_JWT_SECRET_LENGTH) {

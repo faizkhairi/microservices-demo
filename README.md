@@ -409,7 +409,8 @@ tested.
 - Secrets management: JWT secrets, DB credentials, and SMTP config are read
   from plain environment variables. `JWT_SECRET` and `SERVICE_JWT_SECRET` have
   no fallback: services refuse to start without a value of 32 or more
-  characters. `SERVICE_JWT_SECRET` reaches only queue-worker and
+  characters with at least 10 different ones, no leading or trailing
+  whitespace, and not a placeholder such as `REPLACE-ME` or `changeme`. `SERVICE_JWT_SECRET` reaches only queue-worker and
   notification-service, so a service that verifies user tokens cannot mint
   service tokens. There is no vault/KMS integration.
 - No multi-node deployment testing: the Kubernetes manifests and Helm chart

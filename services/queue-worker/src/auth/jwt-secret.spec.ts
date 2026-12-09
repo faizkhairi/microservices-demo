@@ -14,13 +14,13 @@ describe('service JWT secret', () => {
   });
 
   it('refuses a service secret shorter than the minimum', () => {
-    process.env.SERVICE_JWT_SECRET = 'abcdefgh'.repeat(4).slice(0, MIN_JWT_SECRET_LENGTH - 1);
+    process.env.SERVICE_JWT_SECRET = 'abcdefghij'.repeat(4).slice(0, MIN_JWT_SECRET_LENGTH - 1);
 
     expect(() => getServiceJwtSecret()).toThrow(/SERVICE_JWT_SECRET is too short/);
   });
 
   it('returns a service secret of the minimum length', () => {
-    process.env.SERVICE_JWT_SECRET = 'abcdefgh'.repeat(4).slice(0, MIN_JWT_SECRET_LENGTH);
+    process.env.SERVICE_JWT_SECRET = 'abcdefghij'.repeat(4).slice(0, MIN_JWT_SECRET_LENGTH);
 
     expect(getServiceJwtSecret()).toBe(process.env.SERVICE_JWT_SECRET);
   });
@@ -44,6 +44,7 @@ describe('secret variety', () => {
     ['one repeated character', 'a'.repeat(40)],
     ['two alternating characters', 'ab'.repeat(20)],
     ['seven distinct characters', 'abcdefg'.repeat(6)],
+    ['nine distinct characters', 'abcdefghi'.repeat(5)],
   ];
 
   it.each(weak)('refuses a long SERVICE_JWT_SECRET made of %s', (_label, secret) => {
@@ -53,9 +54,56 @@ describe('secret variety', () => {
     expect(() => getServiceJwtSecret()).toThrow(/too few distinct characters/);
   });
 
-  it('accepts a secret with exactly eight distinct characters', () => {
-    process.env.SERVICE_JWT_SECRET = 'stuvwxyz'.repeat(5);
+  it('accepts a secret with exactly ten distinct characters', () => {
+    process.env.SERVICE_JWT_SECRET = 'qrstuvwxyz'.repeat(5);
 
-    expect(getServiceJwtSecret()).toBe('stuvwxyz'.repeat(5));
+    expect(getServiceJwtSecret()).toBe('qrstuvwxyz'.repeat(5));
+  });
+});
+
+describe('secret hygiene', () => {
+  const saved = { service: process.env.SERVICE_JWT_SECRET };
+  const good = 'abcdefghij'.repeat(4);
+
+  afterEach(() => {
+    process.env.SERVICE_JWT_SECRET = saved.service;
+  });
+
+  const placeholders = [
+    'replace-me',
+    'REPLACE-ME',
+    'changeme',
+    'ChangeMe',
+    'change-me',
+    'secret',
+    'SECRET',
+    'your-secret-key',
+    'Your-Secret-Key',
+    'abcdefghij'.repeat(3) + '-Replace-Me',
+  ];
+
+  const padded: Array<[string, string]> = [
+    ['a leading space', ' ' + good],
+    ['a trailing space', good + ' '],
+    ['a trailing newline', good + '\n'],
+    ['a leading tab', '\t' + good],
+  ];
+
+  it.each(placeholders)('refuses the placeholder %s as SERVICE_JWT_SECRET', (placeholder) => {
+    process.env.SERVICE_JWT_SECRET = placeholder;
+
+    expect(() => getServiceJwtSecret()).toThrow(/placeholder/);
+  });
+
+  it.each(padded)('refuses SERVICE_JWT_SECRET with %s', (_label, secret) => {
+    process.env.SERVICE_JWT_SECRET = secret;
+
+    expect(() => getServiceJwtSecret()).toThrow(/whitespace/);
+  });
+
+  it('accepts a generated SERVICE_JWT_SECRET with no placeholder and no padding', () => {
+    process.env.SERVICE_JWT_SECRET = good;
+
+    expect(getServiceJwtSecret()).toBe(good);
   });
 });
