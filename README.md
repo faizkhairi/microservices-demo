@@ -245,20 +245,25 @@ docker compose -f docker-compose.prod.yml up -d
 
 **Option 2: Kubernetes (EKS/GKE/AKS)**
 ```bash
-# Dry-run validation (no cluster required)
-kubectl apply --dry-run=client -f k8s/
+# Dry-run validation (no cluster required; -R walks the subfolders)
+kubectl apply --dry-run=client -R -f k8s/
 
 # Deploy to a real cluster. JWT_SECRET (32 characters or more) is required:
 # auth, user, task and notification services refuse to start without it.
 # Copy k8s/secrets/app-secrets.yaml.example to k8s/secrets/app-secrets.yaml,
 # set JWT_SECRET and the database URLs, and apply it before the deployments.
+# Order: namespace first, then the Secret and ConfigMap the pods read, then the rest.
 kubectl apply -f k8s/namespace.yaml
 kubectl apply -f k8s/secrets/app-secrets.yaml
-kubectl apply -f k8s/
+kubectl apply -f k8s/configmaps/
+kubectl apply -R -f k8s/
 
-# Or via Helm (secrets.jwtSecret has no default; render fails without it)
-helm lint helm/microservices-demo/ --set secrets.jwtSecret="$(openssl rand -hex 32)"
-helm install microservices-demo helm/microservices-demo/ -n microservices-demo --create-namespace   --set secrets.jwtSecret="$(openssl rand -hex 32)"
+# Or via Helm: secrets.jwtSecret and the four secrets.*DatabaseUrl values have
+# no default, and rendering fails until they are set (keep them in a values file
+# outside git, here secrets.values.yaml)
+helm lint helm/microservices-demo/ -f secrets.values.yaml
+helm install microservices-demo helm/microservices-demo/ -n microservices-demo --create-namespace \
+  -f secrets.values.yaml
 
 # Each service runs as a separate Deployment + Service
 # HPA autoscales api-gateway on CPU/memory (70%/80% thresholds)
