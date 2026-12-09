@@ -575,7 +575,7 @@ describe('redactText over-redaction', () => {
 });
 
 describe('redactText input cap', () => {
-  it('keeps 32 KB of text whole and marks text one character longer', () => {
+  it('control: keeps 32 KB of text whole and marks text one character longer', () => {
     const exact = 'a '.repeat(16 * 1024);
     expect(exact).toHaveLength(32 * 1024);
     expect(redactFull(exact)).toBe(exact);
@@ -626,10 +626,12 @@ describe('redactText input cap', () => {
       const out = redactFull(text);
       expect(out).not.toContain(fragment);
       expect(out.endsWith(TRUNCATION_MARKER)).toBe(true);
-      expect(out.length).toBeLessThanOrEqual(MAX_TEXT_LENGTH + TRUNCATION_MARKER.length + 16);
+      // The word the cut fell in is gone, and nothing else is.
+      const wordStart = token.lastIndexOf(' ', keep) + 1;
+      expect(out).toBe(`${text.slice(0, MAX_TEXT_LENGTH - keep + wordStart)}${TRUNCATION_MARKER}`);
     });
 
-    it('keeps a token that ends exactly at the cut, scrubbed', () => {
+    it('control: keeps a token that ends exactly at the cut, scrubbed', () => {
       const out = redactFull(`${'a '.repeat((MAX_TEXT_LENGTH - 20) / 2)}token=hunter2secret more`);
       expect(out).toContain('token=REDACTED');
       expect(out).not.toContain('hunter2');
@@ -656,7 +658,7 @@ describe('redactText input cap', () => {
   describe('cutting twice', () => {
     const occurrences = (text: string) => text.split(TRUNCATION_MARKER).length - 1;
 
-    it('gives the same text, with one marker', () => {
+    it('control: gives the same text, with one marker', () => {
       const once = redactFull(`a b ${'c d '.repeat(MAX_TEXT_LENGTH)}`);
       expect(redactFull(once)).toBe(once);
       expect(occurrences(once)).toBe(1);
@@ -768,7 +770,7 @@ describe('redactText with known secret shapes', () => {
     ['token::abc', 'token:REDACTED'],
     ['"token"::abc', '"token":REDACTED'],
     ['authorization::abc', 'authorization:REDACTED'],
-  ])('still redacts %s in free text', (text, expected) => {
+  ])('control: still redacts %s in free text', (text, expected) => {
     expect(redactFull(text)).toBe(expected);
     const span = { name: 'n', attributes: { 'app.note': text } };
     redactSpan(span as never);
@@ -780,7 +782,7 @@ describe('redactText with known secret shapes', () => {
     ['{"token": "abc123"}', '{"token": "REDACTED"}'],
     ['x "token" : abc123', 'x "token" : REDACTED'],
     ['authorization: abc123', 'authorization: REDACTED'],
-  ])('still redacts a single colon in %s', (text, expected) => {
+  ])('control: still redacts a single colon in %s', (text, expected) => {
     expect(redactFull(text)).toBe(expected);
   });
 
@@ -897,7 +899,7 @@ describe('redactText with URLs inside free text', () => {
       'note:/x ok',
       'a,/b is a path',
       `see /${'a'.repeat(600)}?a=1`,
-    ])('leaves %s alone', (text) => {
+    ])('control: leaves %s alone', (text) => {
       expect(redactFull(text)).toBe(text);
     });
   });
@@ -953,7 +955,7 @@ describe('redactText with URLs inside free text', () => {
         redactSpan({ name: 'n', events: [{ name: 'e', attributes: { 'exception.message': text } }] } as never),
     ],
   ])('in %s', (_where, run) => {
-    it.each([':/', '(/', '|/', ',/'])('is no slower on %s repeated than on a/ repeated', (unit) => {
+    it.each([':/', '(/', '|/', ',/'])('control: is no slower on %s repeated than on a/ repeated', (unit) => {
       expectNoSlowerThan(run, unit.repeat(16384), 'a/'.repeat(16384), 3);
     });
   });
@@ -1466,11 +1468,11 @@ describe('redactSpan URL attributes', () => {
     ['//host?email=a@b.com', '//host?email=REDACTED'],
     ['https://u:p@h?x=1', 'https://REDACTED:REDACTED@h?x=REDACTED'],
     ['https://tok@h#f', 'https://REDACTED@h#REDACTED'],
-  ])('with no slash after the host, ends the userinfo at the first ? or # in %s', (value, expected) => {
+  ])('control: with no slash after the host, ends the userinfo at the first ? or # in %s', (value, expected) => {
     expect(redactAttribute('url.full', value)).toBe(expected);
   });
 
-  it('does not take an @ after the first slash for userinfo in the URL rule', () => {
+  it('control: does not take an @ after the first slash for userinfo in the URL rule', () => {
     expect(redactAttribute('url.path', '/a/@scope/pkg')).toBe('/a/@scope/pkg');
     expect(redactAttribute('url.full', 'https://h/a/b?a=1')).toBe('https://h/a/b?a=REDACTED');
   });
@@ -1568,7 +1570,7 @@ describe('redactSpan URL attributes', () => {
     expect(redactAttribute(key, '/files/:name?/x')).toBe('/files/:name?/x');
   });
 
-  it('still runs the credential rules on a route template', () => {
+  it('control: still runs the credential rules on a route template', () => {
     expect(redactAttribute('http.route', '/cb?token=abc123')).toBe('/cb?token=REDACTED');
   });
 
@@ -2390,7 +2392,9 @@ describe('the list of limits in the docs', () => {
     expect(header).not.toMatch(/each (?:limit )?(?:below )?(?:is )?pinned/i);
   });
 
-  (existsSync(architecture) ? it : it.skip)('is the same list as the one in ARCHITECTURE.md', () => {
+  it('is the same list as the one in ARCHITECTURE.md', () => {
+    // A missing file fails: a skipped check proves nothing.
+    expect(existsSync(architecture)).toBe(true);
     const docs = bullets(
       readFileSync(architecture, 'utf8').split(/\r?\n/),
       /The known limits of the free-text scrubber/,
@@ -2398,6 +2402,33 @@ describe('the list of limits in the docs', () => {
       /^- (.+)$/,
     );
     expect(docs).toEqual(headerLimits());
+  });
+});
+
+// Every service carries the same tracing.ts. Only the default service name differs.
+describe('the copies of tracing.ts', () => {
+  const SERVICES = [
+    'api-gateway',
+    'auth-service',
+    'notification-service',
+    'queue-worker',
+    'search-service',
+    'task-service',
+    'user-service',
+  ];
+  const NAME_LINE = /^const DEFAULT_SERVICE_NAME = '[a-z-]+';$/m;
+  const source = (service: string) => {
+    const file = join(__dirname, '..', '..', service, 'src', 'tracing.ts');
+    expect(existsSync(file)).toBe(true);
+    return readFileSync(file, 'utf8');
+  };
+
+  it.each(SERVICES)('%s names itself and is otherwise the same file as this one', (service) => {
+    const own = readFileSync(join(__dirname, 'tracing.ts'), 'utf8');
+    const copy = source(service);
+    expect(copy).toMatch(NAME_LINE);
+    expect(copy).toContain(`const DEFAULT_SERVICE_NAME = '${service}';`);
+    expect(copy.replace(NAME_LINE, '')).toBe(own.replace(NAME_LINE, ''));
   });
 });
 

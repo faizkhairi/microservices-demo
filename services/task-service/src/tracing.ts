@@ -9,7 +9,7 @@ import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';
  *
  * EXACT, by structure (no name list):
  *  - URL attributes: every query value, matrix parameter values, query parts
- *    with no value (`?abc`, `?abc==`), the userinfo and the fragment. Path
+ *    with no `=` or only `=` padding (`?abc`, `?abc==`), the userinfo and the fragment. Path
  *    segments are NOT touched. The paging names keep a plain value;
  *  - header attributes: an allowlist of safe names, everything else is replaced;
  *  - any attribute whose key ends in a credential word (`login.password`);
@@ -37,11 +37,12 @@ import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';
  *  - the segments after the third of a JWE
  *  - a SQL double-quoted word is read as an identifier
  *  - SQL comment text is kept (only the free-text rules run on it)
+ *  - a SQL block comment does not nest: the first closing mark ends it, so a quote after an inner one can open a literal and what follows it can be left
  *  - a backslash does not escape a quote in a plain SQL `'...'` literal
  *  - a dollar-quote tag longer than 64 characters is not recognised
  *  - in free text the userinfo of a URL runs to the last `@` of the word, so an `@` later in it (`?email=a@b.c`) takes the text before it
- *  - in a URL attribute the userinfo ends at the first `/` after `scheme://`, and a `file:` URL has none
- *  - text over 32 KB is cut at the last break before the cap (a word over 1024 characters loses its last 1024) and marked `[TRUNCATED]`
+ *  - in a URL attribute the userinfo ends at the first `/` after `scheme://` (with no `/`, at the first `?` or `#`), and a `file:` URL has none
+ *  - text over 32 KB is cut at a word edge and marked `[TRUNCATED]`: a cut inside a word drops the whole word, so the result can be shorter than 32 KB, and text that is already cut is left as it is
  *  - a delimiter encoded twice in front of a scheme word (listed in an earlier review, not reproduced)
  * Keep secrets out of URL paths, span names and messages at the source.
  */
@@ -161,9 +162,7 @@ const STRONG_PARAM_NAMES = `(${SUFFIX_NAME})`;
 // (`password://host`), not a value. An unquoted value that holds a space
 // (`password: my secret`) loses only its first word to the match; the rest of
 // it stays in the text, because a space also ends an ordinary value.
-// A second colon right after the first (`"token"::text`, a SQL cast) is not a
-// separator either.
-const COLON_VALUE = `(\\s*:(?!:)\\s*)(?!//)(${QUOTED_VALUE}|[^\\s,;}\\])"']+)`;
+const COLON_VALUE = `(\\s*:\\s*)(?!//)(${QUOTED_VALUE}|[^\\s,;}\\])"']+)`;
 const PARAM_COLON = new RegExp(`${PARAM_START}${STRONG_PARAM_NAMES}((?:${KEY_QUOTE})?)${COLON_VALUE}`, 'gi');
 
 // `"name": value` with the closing quote of the key present (JSON, a quoted
@@ -182,7 +181,7 @@ const AUTHORIZATION_EQUALS = new RegExp(
   'gi',
 );
 const AUTHORIZATION_COLON = new RegExp(
-  `${PARAM_START}(${AUTHORIZATION_NAME})((?:${KEY_QUOTE})?)([ \\t]*:(?!:)[ \\t]*)(?!//)(${QUOTED_VALUE}|[^\\s][^\\r\\n]*)`,
+  `${PARAM_START}(${AUTHORIZATION_NAME})((?:${KEY_QUOTE})?)([ \\t]*:[ \\t]*)(?!//)(${QUOTED_VALUE}|[^\\s][^\\r\\n]*)`,
   'gi',
 );
 
@@ -348,9 +347,17 @@ function redactDirect(text: string, withSchemes = true): string {
 // (lookbehind), and the path part stops at the next delimiter, which is where the
 // next candidate can start.
 const TEXT_ABSOLUTE_URL = /(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s"'<>\\]+/g;
-// The path may follow whitespace, a quote, a bracket or `=` `:` `,` `|`, and may
-// hold `,` `(` `)`; at most 512 characters of it are read.
-const TEXT_PATH_URL = /(?<![^\s"'(\[{<=:,|])\/[^\s?"'<>\\={}[\]]{0,512}\?[^\s"'<>\\]+/g;
+// The path scan starts at each `?` and looks back, so a `/` that is not followed
+// by a `?` costs nothing. The path starts at a `/` that follows whitespace, a
+// quote, a bracket or `=` `:` `,` `|` (or the start of the text), holds no
+// whitespace, quote, bracket, `=` or `?` (it may hold `,` `(` `)`), and is at most
+// 512 characters long. A scan that read ahead from every such `/` (`:/:/:/`) took
+// 512 steps per start; looking back from the `?` takes at most 513 steps per `?`,
+// and a `?` already inside a URL is not looked at again.
+const PATH_CHAR = /[^\s?"'<>\\={}[\]]/;
+const PATH_START_AFTER = /[\s"'(\[{<=:,|]/;
+const QUERY_CHAR = /[^\s"'<>\\]/;
+const MAX_PATH_LENGTH = 512;
 const TRAILING_PUNCTUATION = '.,;:!)]}';
 
 function redactUrlToken(token: string): string {
@@ -375,34 +382,68 @@ function redactAbsoluteUrlToken(token: string): string {
   return redactUrlToken(userinfo);
 }
 
+function redactPathUrls(text: string): string {
+  let out = '';
+  let last = 0;
+  let question = text.indexOf('?');
+  while (question !== -1) {
+    let start = -1;
+    if (question + 1 < text.length && QUERY_CHAR.test(text[question + 1])) {
+      const floor = Math.max(last, question - MAX_PATH_LENGTH - 1);
+      let low = question;
+      while (low > floor && PATH_CHAR.test(text[low - 1])) low--;
+      for (let i = low; i < question; i++) {
+        if (text[i] === '/' && (i === 0 || PATH_START_AFTER.test(text[i - 1]))) {
+          start = i;
+          break;
+        }
+      }
+    }
+    if (start === -1) {
+      question = text.indexOf('?', question + 1);
+      continue;
+    }
+    let end = question + 1;
+    while (end < text.length && QUERY_CHAR.test(text[end])) end++;
+    out += text.slice(last, start) + redactUrlToken(text.slice(start, end));
+    last = end;
+    question = text.indexOf('?', end);
+  }
+  return last === 0 ? text : out + text.slice(last);
+}
+
 function redactUrlsInText(text: string): string {
-  return text
-    .replace(TEXT_ABSOLUTE_URL, redactAbsoluteUrlToken)
-    .replace(TEXT_PATH_URL, redactUrlToken);
+  return redactPathUrls(text.replace(TEXT_ABSOLUTE_URL, redactAbsoluteUrlToken));
 }
 
 /**
  * Longest text redactText looks at. Everything past it is cut off and replaced
  * by TRUNCATION_MARKER before any scrubbing, so one huge statement or message
- * cannot hold the event loop. Cutting twice gives the same text, so the cap can
- * be applied at every entry point.
+ * cannot hold the event loop. Text that an earlier pass already cut (it ends in
+ * the marker and its body fits) is left as it is, so the cap can be applied at
+ * every entry point.
  */
 export const MAX_TEXT_LENGTH = 32 * 1024;
 export const TRUNCATION_MARKER = '[TRUNCATED]';
 
 // A secret that stands across the cut would be left as a fragment no rule can
 // match (`https://u:pass` with no `@`, two segments of a JWT, 12 characters of a
-// GitHub token). So a cut that falls inside a word drops that word, back to the
-// last break (whitespace or a bracket, quote, `,` `;` `&` `|`). A word longer than
-// CUT_LOOKBACK has no break to find: the last CUT_LOOKBACK characters go instead.
-const CUT_LOOKBACK = 1024;
-const WORD_BREAK = /[\s"'<>()[\]{},;&|]/;
+// GitHub token). So a cut that falls inside a word drops the whole word. A word
+// is what stands between whitespace, quotes and angle brackets (STRICT_BREAK).
+// A word that is not a URL is dropped back to its last `& , ; | ( ) [ ] { }`
+// (SOFT_BREAK) when it has one, because `k1=v1&k2=v2&k3` loses nothing by keeping
+// its complete parts. A word that holds `://` has no soft break: a password may
+// hold any of them (`https://user:pa&ss@host`). A text that is one long word is
+// cut to nothing but the marker.
+const STRICT_BREAK = /[\s"'<>]/;
+const SOFT_BREAK = /[()[\]{},;&|]/;
 
 /**
  * The text up to the cap, with a trailing partial word dropped, or null when the
  * text fits. A text that ends in TRUNCATION_MARKER and whose body fits was cut
- * by an earlier pass and also gives null: cutting twice gives the same text, and
- * never cuts into the marker.
+ * by an earlier pass and also gives null: cutting text that is already cut is a
+ * no-op, and never cuts into the marker. (A cut can still shorten text again
+ * when the scrub that ran in between made it longer than the cap.)
  */
 function cutAtCap(text: string): string | null {
   if (text.length <= MAX_TEXT_LENGTH) return null;
@@ -410,13 +451,18 @@ function cutAtCap(text: string): string | null {
   if (marked && text.length - TRUNCATION_MARKER.length <= MAX_TEXT_LENGTH) return null;
 
   const body = marked ? text.slice(0, -TRUNCATION_MARKER.length) : text;
-  if (WORD_BREAK.test(body[MAX_TEXT_LENGTH - 1]) || WORD_BREAK.test(body[MAX_TEXT_LENGTH] ?? ' ')) {
-    return body.slice(0, MAX_TEXT_LENGTH);
+  const cut = MAX_TEXT_LENGTH;
+  // The cut is at the edge of a word: nothing is split.
+  if (STRICT_BREAK.test(body[cut - 1]) || STRICT_BREAK.test(body[cut])) return body.slice(0, cut);
+
+  let wordStart = cut;
+  while (wordStart > 0 && !STRICT_BREAK.test(body[wordStart - 1])) wordStart--;
+  if (!body.slice(wordStart, cut).includes('://')) {
+    for (let end = cut; end > wordStart; end--) {
+      if (SOFT_BREAK.test(body[end - 1])) return body.slice(0, end);
+    }
   }
-  for (let end = MAX_TEXT_LENGTH - 1; end > MAX_TEXT_LENGTH - CUT_LOOKBACK; end--) {
-    if (WORD_BREAK.test(body[end - 1])) return body.slice(0, end);
-  }
-  return body.slice(0, MAX_TEXT_LENGTH - CUT_LOOKBACK);
+  return body.slice(0, wordStart);
 }
 
 function capText(text: string): string {
@@ -588,11 +634,16 @@ const redactWholeValue = (value: unknown): unknown =>
 // and "quoted" or `quoted` identifiers are kept. A literal that is not closed
 // runs to the end of the statement.
 const DB_STATEMENT_ATTRIBUTES = new Set(['db.statement', 'db.query.text']);
-// Letters, digits, `_`, `$` and any non-ASCII character, as Postgres reads them.
-const IDENTIFIER_CHAR = /[A-Za-z0-9_$\u0080-￿]/;
+// A private-use character that stands for `::` while a statement is scrubbed.
+// One already in the statement is dropped first, so it cannot turn into `::`.
+const CAST_MARK = '';
+const CAST_MARK_PATTERN = //g;
+// Letters, digits, `_`, `$` and any non-ASCII character that is not whitespace
+// (a no-break space or an ideographic space ends a word), as Postgres reads them.
+const IDENTIFIER_CHAR = /[A-Za-z0-9_$]|[^\x00-\x7F\s]/;
 // `$$` or `$tag$`: the tag is a Postgres identifier that cannot start with a
 // digit or contain `$` (`$q1$`, `$é$`, `$_a$`).
-const DOLLAR_TAG = /^\$(?:[A-Za-z_\u0080-￿][A-Za-z0-9_\u0080-￿]*)?\$/;
+const DOLLAR_TAG = /^\$(?:(?:[A-Za-z_]|[^\x00-\x7F\s])(?:[A-Za-z0-9_]|[^\x00-\x7F\s])*)?\$/;
 
 function endOfString(sql: string, open: number, backslashEscapes: boolean): number {
   let i = open + 1;
@@ -626,7 +677,17 @@ function sanitizeSql(sql: string): string {
       // A comment: two hyphens to the end of the line, or `/* ... */`. It is kept as
       // text and not scanned, so a quote inside it opens no literal.
       const block = ch === '/';
-      const close = sql.indexOf(block ? '*/' : '\n', i + 2);
+      // A line comment ends at `\n` or `\r`. A block comment does not nest: it ends
+      // at the first `*/`.
+      let close = -1;
+      if (block) {
+        close = sql.indexOf('*/', i + 2);
+      } else {
+        // No slice of the rest: each comment must cost only its own length.
+        let at = i + 2;
+        while (at < sql.length && sql[at] !== '\n' && sql[at] !== '\r') at++;
+        close = at < sql.length ? at : -1;
+      }
       const end = close === -1 ? sql.length : close + (block ? 2 : 0);
       out += sql.slice(i, end);
       i = end;
@@ -640,6 +701,9 @@ function sanitizeSql(sql: string): string {
       const close = sql.indexOf(tag, i + tag.length);
       out += '?';
       i = close === -1 ? sql.length : close + tag.length;
+    } else if (ch === ':' && sql[i + 1] === ':') {
+      out += CAST_MARK;
+      i += 2;
     } else if (ch >= '0' && ch <= '9' && !IDENTIFIER_CHAR.test(previous)) {
       let end = i + 1;
       while (end < sql.length && /[A-Za-z0-9_.]/.test(sql[end])) end++;
@@ -675,8 +739,8 @@ const URL_WITH_QUERY = /^(?:[a-z][a-z0-9+.-]*:\/\/|\/)[^\s?]*\?[^\s]*$/i;
 const URL_AUTHORITY_START = /^(?:([a-z][a-z0-9+.-]*):)?\/\//i;
 
 // Query names whose value is paging or sorting, not data. The value is kept only
-// when it has the expected shape (digits, or a short plain word), so a secret
-// sent under one of these names is still replaced.
+// when it has the expected shape (digits, or a short list of plain words), so a
+// secret sent under one of these names is still replaced.
 const NUMERIC_QUERY_NAMES = new Set([
   'page',
   'limit',
@@ -691,31 +755,45 @@ const NUMERIC_QUERY_NAMES = new Set([
 const WORD_QUERY_NAMES = new Set(['sort', 'order', 'orderby']);
 
 // A route template (`/files/:name?/x`) is not a URL: its `?` marks an optional
-// parameter. It gets the credential rules but not the URL rule.
+// parameter. It gets the credential rules and the rule for an absolute URL inside
+// it (`/proxy/https://h/x?a=1`), but not the rule for a path with a query.
 const TEMPLATE_ATTRIBUTES = new Set(['http.route', 'url.template']);
 
 function keepsQueryValue(name: string, value: string): boolean {
   const lower = name.toLowerCase();
   if (NUMERIC_QUERY_NAMES.has(lower)) return /^\d{1,9}$/.test(value);
-  // Letters and `_ . , : + -` only, no digits: a hex or base64 token has digits.
-  if (WORD_QUERY_NAMES.has(lower)) return /^[A-Za-z_.,:+-]{1,32}$/.test(value);
+  if (WORD_QUERY_NAMES.has(lower)) return value === '' || isSortValue(value);
   return false;
+}
+
+// A sort or order value: up to 32 characters, words (letters and `_`, with at most
+// two digits after the letters: `name2`) joined by `, . : + -`, `%20` or `%2C`.
+// Another `%` is not allowed, and neither is a run of 8 hex digits, which is what
+// a hash looks like.
+function isSortValue(value: string): boolean {
+  if (value.length > 32 || /[0-9a-f]{8}/i.test(value)) return false;
+  const words = value.split(/%20|%2C|[,.:+-]/i).filter((word) => word !== '');
+  return words.length > 0 && words.every((word) => /^[A-Za-z_]+[0-9]{0,2}$/.test(word) && /[A-Za-z]/.test(word));
 }
 
 // Every `name=value` part loses its value (names stay), except the paging names
 // above. A part with no `=` is a token on its own (`/verify?9f86d0...`), so it is
-// replaced whole. So is a part with nothing after its first `=`, or only more `=`
-// (`dGVzdA==`): that is a base64 token and its padding, not a name and a value.
-// `&` and `;` both separate parts.
+// replaced whole. So is a part with only `=` after its first one (`dGVzdA==`):
+// that is a base64 token and its padding, not a name and a value. A part with
+// nothing after its `=` keeps its name (`flag=`), unless the name looks like
+// base64 (`dXNlcjoxMjM=`). `&` and `;` both separate parts.
 function redactQueryString(query: string): string {
   return query
     .split(/([&;])/)
     .map((part, index) => {
       if (index % 2 === 1 || part === '') return part;
       const equals = part.indexOf('=');
-      if (equals === -1 || /^=*$/.test(part.slice(equals + 1))) return REDACTED;
+      if (equals === -1) return REDACTED;
       const name = part.slice(0, equals);
-      return keepsQueryValue(name, part.slice(equals + 1)) ? part : `${name}=${REDACTED}`;
+      const value = part.slice(equals + 1);
+      if (/^=+$/.test(value)) return REDACTED;
+      if (value === '') return BASE64_LOOKING.test(name) ? REDACTED : part;
+      return keepsQueryValue(name, value) ? part : `${name}=${REDACTED}`;
     })
     .join('');
 }
@@ -733,8 +811,12 @@ function redactAuthority(url: string): string {
   const start = URL_AUTHORITY_START.exec(url);
   if (!start || start[1]?.toLowerCase() === 'file') return url;
   const from = start[0].length;
+  // With a slash after the host the authority runs to it, whatever it holds. With
+  // none, the first `?` or `#` ends it: an `@` after that is query or fragment.
   const slash = url.indexOf('/', from);
-  const authority = url.slice(from, slash === -1 ? url.length : slash);
+  const stop = slash === -1 ? url.slice(from).search(/[?#]/) : -1;
+  const end = slash !== -1 ? slash : stop === -1 ? url.length : from + stop;
+  const authority = url.slice(from, end);
   const at = authority.lastIndexOf('@');
   if (at === -1) return url;
   const replacement = authority.slice(0, at).includes(':') ? `${REDACTED}:${REDACTED}` : REDACTED;
@@ -760,13 +842,21 @@ function redactAttributeString(key: string, input: string): string {
   const cut = cutAtCap(input);
   const value = cut ?? input;
   const marked = (text: string) => (cut === null ? text : `${text}${TRUNCATION_MARKER}`);
-  if (DB_STATEMENT_ATTRIBUTES.has(key)) return redactText(marked(sanitizeSql(value)));
+  if (DB_STATEMENT_ATTRIBUTES.has(key)) {
+    // In a statement `::` is a cast (`"token"::text`), not a name: value pair. The
+    // sanitiser swaps each one for CAST_MARK so the free-text rules do not read it
+    // as a colon; the marks go back to `::` afterwards.
+    const swapped = sanitizeSql(value.replace(CAST_MARK_PATTERN, ''));
+    return redactText(marked(swapped)).replace(CAST_MARK_PATTERN, '::');
+  }
   if (QUERY_ATTRIBUTES.has(key)) {
     const lead = value.startsWith('?') ? '?' : '';
     return redactText(marked(`${lead}${redactQueryString(value.slice(lead.length))}`));
   }
   if (FRAGMENT_ATTRIBUTES.has(key)) return value === '' ? value : REDACTED;
-  if (TEMPLATE_ATTRIBUTES.has(key)) return redactPatterns(marked(value));
+  if (TEMPLATE_ATTRIBUTES.has(key)) {
+    return redactPatterns(marked(value.replace(TEXT_ABSOLUTE_URL, redactAbsoluteUrlToken)));
+  }
   if (URL_ATTRIBUTES.has(key) || URL_WITH_QUERY.test(value)) return redactText(marked(redactUrl(value)));
   return redactText(marked(value));
 }

@@ -49,6 +49,20 @@ const timeOnce = (run: (text: string) => unknown, text: string) => {
 const bestOf = (run: (text: string) => unknown, text: string) =>
   Math.min(...Array.from({ length: TIMING_RUNS }, () => timeOnce(run, text)));
 
+// The time of `text` against the time of a baseline of the same length that the
+// scan passes over in one step. A scan that starts again at every delimiter of
+// `text` is several times slower, whatever its absolute time.
+const expectNoSlowerThan = (
+  run: (text: string) => unknown,
+  text: string,
+  baseline: string,
+  factor: number,
+) => {
+  run(baseline);
+  const base = bestOf(run, baseline);
+  expect(bestOf(run, text)).toBeLessThan(factor * base + GROWTH_SLACK_MS);
+};
+
 const expectLinear = (run: (text: string) => unknown, text: string) => {
   const quarter = text.slice(0, Math.floor(text.length / 4));
   run(quarter);
@@ -477,7 +491,7 @@ describe('redactText over-redaction', () => {
 });
 
 describe('redactText input cap', () => {
-  it('keeps 32 KB of text whole and marks text one character longer', () => {
+  it('control: keeps 32 KB of text whole and marks text one character longer', () => {
     const exact = 'a '.repeat(16 * 1024);
     expect(exact).toHaveLength(32 * 1024);
     expect(redactFull(exact)).toBe(exact);
@@ -490,11 +504,19 @@ describe('redactText input cap', () => {
   });
 
   it('truncates longer text with a visible marker, and scrubs what it keeps', () => {
-    const out = redactFull(`token=abc123 ${'x'.repeat(MAX_TEXT_LENGTH * 3)}`);
-    expect(out.startsWith('token=REDACTED x')).toBe(true);
+    const out = redactFull(`token=abc123 ${'x '.repeat(MAX_TEXT_LENGTH)}`);
+    expect(out.startsWith('token=REDACTED x x')).toBe(true);
     expect(out.endsWith(TRUNCATION_MARKER)).toBe(true);
-    expect(out.length).toBeLessThanOrEqual(MAX_TEXT_LENGTH + TRUNCATION_MARKER.length + 2);
+    // The cut falls between two words. `abc123` (6 characters) became REDACTED (8).
+    expect(out.length).toBe(MAX_TEXT_LENGTH + 2 + TRUNCATION_MARKER.length);
     expect(out).not.toContain('abc123');
+  });
+
+  it('drops a single word that runs past the cap, whole', () => {
+    expect(redactFull(`token=abc123 ${'x'.repeat(MAX_TEXT_LENGTH * 3)}`)).toBe(
+      `token=REDACTED ${TRUNCATION_MARKER}`,
+    );
+    expect(redactFull('x'.repeat(MAX_TEXT_LENGTH * 2))).toBe(TRUNCATION_MARKER);
   });
 
   describe('a secret that straddles the cut', () => {
@@ -520,27 +542,39 @@ describe('redactText input cap', () => {
       const out = redactFull(text);
       expect(out).not.toContain(fragment);
       expect(out.endsWith(TRUNCATION_MARKER)).toBe(true);
-      expect(out.length).toBeLessThanOrEqual(MAX_TEXT_LENGTH + TRUNCATION_MARKER.length + 16);
+      // The word the cut fell in is gone, and nothing else is.
+      const wordStart = token.lastIndexOf(' ', keep) + 1;
+      expect(out).toBe(`${text.slice(0, MAX_TEXT_LENGTH - keep + wordStart)}${TRUNCATION_MARKER}`);
     });
 
-    it('keeps a token that ends exactly at the cut, scrubbed', () => {
+    it('control: keeps a token that ends exactly at the cut, scrubbed', () => {
       const out = redactFull(`${'a '.repeat((MAX_TEXT_LENGTH - 20) / 2)}token=hunter2secret more`);
       expect(out).toContain('token=REDACTED');
       expect(out).not.toContain('hunter2');
     });
 
-    it('drops back at most a bounded stretch when the text has no break at all', () => {
-      const out = redactFull('x'.repeat(MAX_TEXT_LENGTH * 2));
-      expect(out.endsWith(TRUNCATION_MARKER)).toBe(true);
-      expect(out.length).toBeGreaterThan(MAX_TEXT_LENGTH - 4096);
-      expect(out.length).toBeLessThan(MAX_TEXT_LENGTH);
+    // The password holds a character that ends a word in other text (`&` `,` `;`
+    // `|` `(` `)`). Inside a URL the whole word goes, so no `user:pa` is left.
+    it.each(['&', ',', ';', '|', '(', ')'])('does not leave the start of a URL password that holds %s', (c) => {
+      const token = `https://user:pa${c}ss1234word@host/x`;
+      const text = straddling(token, 'https://user:pa'.length + 1);
+      expect(text.slice(MAX_TEXT_LENGTH - 16, MAX_TEXT_LENGTH)).toBe(`https://user:pa${c}`);
+      const out = redactFull(text);
+      expect(out).not.toContain('user:pa');
+      expect(out.endsWith(`a ${TRUNCATION_MARKER}`)).toBe(true);
+    });
+
+    it('keeps the complete parts of a word that is not a URL, up to its last break', () => {
+      const text = straddling('k1=v1&k2=v2&k3=v3', 14);
+      expect(text.slice(MAX_TEXT_LENGTH - 14, MAX_TEXT_LENGTH)).toBe('k1=v1&k2=v2&k3');
+      expect(redactFull(text).endsWith(`k1=v1&k2=v2&${TRUNCATION_MARKER}`)).toBe(true);
     });
   });
 
   describe('cutting twice', () => {
     const occurrences = (text: string) => text.split(TRUNCATION_MARKER).length - 1;
 
-    it('gives the same text, with one marker', () => {
+    it('control: gives the same text, with one marker', () => {
       const once = redactFull(`a b ${'c d '.repeat(MAX_TEXT_LENGTH)}`);
       expect(redactFull(once)).toBe(once);
       expect(occurrences(once)).toBe(1);
@@ -636,11 +670,27 @@ describe('redactText with known secret shapes', () => {
     'WHERE "password"::varchar IS NULL',
     'SELECT secret::text, api_key::bytea FROM t',
     'authorization::text',
-  ])('does not read a :: cast as a name: value pair in %s', (text) => {
-    expect(redactFull(text)).toBe(text);
-    const span = { name: 'n', attributes: { 'db.statement': `SELECT 1 FROM t WHERE ${text}` } };
+    'x = "api_key"::text AND y::text',
+  ])('does not read a :: cast in a SQL statement as a name: value pair in %s', (text) => {
+    for (const key of ['db.statement', 'db.query.text']) {
+      const span = { name: 'n', attributes: { [key]: `SELECT 1 FROM t WHERE ${text}` } };
+      redactSpan(span as never);
+      expect(span.attributes[key]).toBe(`SELECT ? FROM t WHERE ${text}`);
+    }
+  });
+
+  // Outside a statement the :: guard does not apply: `password::hunter2` is a
+  // value after a colon, as it was before the cast rule.
+  it.each([
+    ['password::hunter2', 'password:REDACTED'],
+    ['token::abc', 'token:REDACTED'],
+    ['"token"::abc', '"token":REDACTED'],
+    ['authorization::abc', 'authorization:REDACTED'],
+  ])('control: still redacts %s in free text', (text, expected) => {
+    expect(redactFull(text)).toBe(expected);
+    const span = { name: 'n', attributes: { 'app.note': text } };
     redactSpan(span as never);
-    expect(span.attributes['db.statement']).toBe(`SELECT ? FROM t WHERE ${text}`);
+    expect(span.attributes['app.note']).toBe(expected);
   });
 
   it.each([
@@ -648,7 +698,7 @@ describe('redactText with known secret shapes', () => {
     ['{"token": "abc123"}', '{"token": "REDACTED"}'],
     ['x "token" : abc123', 'x "token" : REDACTED'],
     ['authorization: abc123', 'authorization: REDACTED'],
-  ])('still redacts a single colon in %s', (text, expected) => {
+  ])('control: still redacts a single colon in %s', (text, expected) => {
     expect(redactFull(text)).toBe(expected);
   });
 
@@ -765,7 +815,7 @@ describe('redactText with URLs inside free text', () => {
       'note:/x ok',
       'a,/b is a path',
       `see /${'a'.repeat(600)}?a=1`,
-    ])('leaves %s alone', (text) => {
+    ])('control: leaves %s alone', (text) => {
       expect(redactFull(text)).toBe(text);
     });
   });
@@ -797,8 +847,39 @@ describe('redactText with URLs inside free text', () => {
     ['scheme characters then a lone slash', 'a.'.repeat(8000) + '//'],
     ['one very long query', 'http://h/x?' + 'a=1&'.repeat(4000)],
     ['paths with a question mark repeated', '/a?'.repeat(5500)],
+    ['colon and slash repeated', ':/'.repeat(16384)],
+    ['parenthesis and slash repeated', '(/'.repeat(16384)],
+    ['pipe and slash repeated', '|/'.repeat(16384)],
+    ['comma and slash repeated', ',/'.repeat(16384)],
+    ['paths with commas and a question mark repeated', '/a,(b)?'.repeat(4000)],
   ])('finishes in linear time on %s', (_name, text) => {
     expectLinear(redactFull, text);
+  });
+
+  // Every `/` after one of these characters can start a path, so a scan that
+  // reads up to 512 characters from each of them is far slower than the same
+  // length of `a/`, where no `/` can start one.
+  describe.each([
+    ['free text', (text: string) => redactFull(text)],
+    [
+      'url.path',
+      (text: string) => redactSpan({ name: 'n', attributes: { 'url.path': text } } as never),
+    ],
+    [
+      'exception.message',
+      (text: string) =>
+        redactSpan({ name: 'n', events: [{ name: 'e', attributes: { 'exception.message': text } }] } as never),
+    ],
+  ])('in %s', (_where, run) => {
+    it.each([':/', '(/', '|/', ',/'])('control: is no slower on %s repeated than on a/ repeated', (unit) => {
+      expectNoSlowerThan(run, unit.repeat(16384), 'a/'.repeat(16384), 3);
+    });
+  });
+
+  it('still finds a path that starts after each of those characters', () => {
+    for (const lead of [':', '(', '|', ',']) {
+      expect(redactFull(`x ${lead}/p/q?a=1 y`)).toBe(`x ${lead}/p/q?a=REDACTED y`);
+    }
   });
 });
 
@@ -1248,7 +1329,7 @@ describe('redactSpan URL attributes', () => {
     ['http.target', '/x?accessToken=abc&n=2', '/x?accessToken=REDACTED&n=REDACTED'],
     ['url.original', '/x?csrf_token=abc&q=a%20b', '/x?csrf_token=REDACTED&q=REDACTED'],
     ['url.full', 'https://h/x?a=1;b=2', 'https://h/x?a=REDACTED;b=REDACTED'],
-    ['url.full', 'https://h/x?flag&a=1&empty=', 'https://h/x?REDACTED&a=REDACTED&REDACTED'],
+    ['url.full', 'https://h/x?flag&a=1&empty=', 'https://h/x?REDACTED&a=REDACTED&empty='],
     ['url.full', 'https://h/x?next=%2Fy%3Ftoken%3Dabc', 'https://h/x?next=REDACTED'],
     ['url.full', 'https://h/x?a=b=c', 'https://h/x?a=REDACTED'],
   ])('redacts every query value of %s (%s)', (key, value, expected) => {
@@ -1294,7 +1375,20 @@ describe('redactSpan URL attributes', () => {
     expect(redactAttribute('url.full', value)).toBe(expected);
   });
 
-  it('does not take an @ after the first slash for userinfo in the URL rule', () => {
+  // With no slash after the host, the authority ends at the first ? or #, so an @
+  // in the query or fragment is not userinfo.
+  it.each([
+    ['http://host:8080?email=a@b.com', 'http://host:8080?email=REDACTED'],
+    ['http://host?a=1#x@y', 'http://host?a=REDACTED#REDACTED'],
+    ['http://host:8080#x@h', 'http://host:8080#REDACTED'],
+    ['//host?email=a@b.com', '//host?email=REDACTED'],
+    ['https://u:p@h?x=1', 'https://REDACTED:REDACTED@h?x=REDACTED'],
+    ['https://tok@h#f', 'https://REDACTED@h#REDACTED'],
+  ])('control: with no slash after the host, ends the userinfo at the first ? or # in %s', (value, expected) => {
+    expect(redactAttribute('url.full', value)).toBe(expected);
+  });
+
+  it('control: does not take an @ after the first slash for userinfo in the URL rule', () => {
     expect(redactAttribute('url.path', '/a/@scope/pkg')).toBe('/a/@scope/pkg');
     expect(redactAttribute('url.full', 'https://h/a/b?a=1')).toBe('https://h/a/b?a=REDACTED');
   });
@@ -1334,8 +1428,24 @@ describe('redactSpan URL attributes', () => {
     ['url.query', 'dXNlcjoxMjM=', 'REDACTED'],
     ['url.query', '?dXNlcjoxMjM=', '?REDACTED'],
     ['url.query', 'a=1&dGVzdA==;page=2', 'a=REDACTED&REDACTED;page=2'],
-    ['url.query', 'page=&limit==', 'REDACTED&REDACTED'],
-  ])('redacts a query part whose value is empty or only padding in %s (%s)', (key, value, expected) => {
+    ['url.query', 'page=&limit==', 'page=&REDACTED'],
+    ['url.query', 'a===&b=1', 'REDACTED&b=REDACTED'],
+  ])('redacts a query part whose value is only padding in %s (%s)', (key, value, expected) => {
+    expect(redactAttribute(key, value)).toBe(expected);
+  });
+
+  // An empty value is no secret: `name=` stays, unless the name itself looks like a
+  // base64 token (`dXNlcjoxMjM=`: eight or more characters with a digit, a capital
+  // inside, or one of `+ / =`).
+  it.each([
+    ['url.query', 'flag=&x=1', 'flag=&x=REDACTED'],
+    ['url.full', 'https://h/x?flag=&q=', 'https://h/x?flag=&q='],
+    ['url.query', 'empty=', 'empty='],
+    ['url.query', 'dXNlcjoxMjM=', 'REDACTED'],
+    ['url.query', 'abcdEFGH=&a=1', 'REDACTED&a=REDACTED'],
+    ['url.query', 'abcdefg1=', 'REDACTED'],
+    ['url.query', 'abcdefgh=', 'abcdefgh='],
+  ])('keeps the name of a part with an empty value in %s (%s)', (key, value, expected) => {
     expect(redactAttribute(key, value)).toBe(expected);
   });
 
@@ -1367,7 +1477,16 @@ describe('redactSpan URL attributes', () => {
     expect(redactAttribute('app.route', '/files/:name?/x')).toBe('/files/:name?REDACTED');
   });
 
-  it('still runs the credential rules on a route template', () => {
+  // A route that holds an absolute URL (a proxy or a redirect target) gets the URL
+  // rule for that URL only; the rest of the template is left alone.
+  it.each(['http.route', 'url.template'])('redacts an absolute URL inside %s', (key) => {
+    expect(redactAttribute(key, '/proxy/https://h/x?a=1&b=2')).toBe('/proxy/https://h/x?a=REDACTED&b=REDACTED');
+    expect(redactAttribute(key, '/go/https://u:pw@h/x')).toBe('/go/https://REDACTED:REDACTED@h/x');
+    expect(redactAttribute(key, '/go/https://h/x?next=/files/:name?/y')).toBe('/go/https://h/x?next=REDACTED');
+    expect(redactAttribute(key, '/files/:name?/x')).toBe('/files/:name?/x');
+  });
+
+  it('control: still runs the credential rules on a route template', () => {
     expect(redactAttribute('http.route', '/cb?token=abc123')).toBe('/cb?token=REDACTED');
   });
 
@@ -1376,7 +1495,7 @@ describe('redactSpan URL attributes', () => {
       '/x?page=REDACTED&limit=REDACTED&offset=REDACTED',
     );
     expect(redactAttribute('http.target', '/x?sort=a%20b&order=' + 'a'.repeat(65))).toBe(
-      '/x?sort=REDACTED&order=REDACTED',
+      '/x?sort=a%20b&order=REDACTED',
     );
   });
 
@@ -1388,8 +1507,22 @@ describe('redactSpan URL attributes', () => {
     ['sort=createdAt', 'sort=createdAt'],
     ['sort=-created_at,+name', 'sort=-created_at,+name'],
     ['order=user.name:asc', 'order=user.name:asc'],
-    ['sort=' + 'a'.repeat(32), 'sort=' + 'a'.repeat(32)],
-  ])('keeps a sort or order value only when it is a short word list without digits (%s)', (query, expected) => {
+    ['sort=' + 'g'.repeat(32), 'sort=' + 'g'.repeat(32)],
+    ['sort=name%20desc', 'sort=name%20desc'],
+    ['sort=name%2Casc,age%2cdesc', 'sort=name%2Casc,age%2cdesc'],
+    ['orderBy=created_at%20DESC', 'orderBy=created_at%20DESC'],
+    ['sort=name2,-age', 'sort=name2,-age'],
+    ['sort=name%41', 'sort=REDACTED'],
+    ['sort=name%2', 'sort=REDACTED'],
+    ['sort=name%252Casc', 'sort=REDACTED'],
+    ['sort=deadbeef', 'sort=REDACTED'],
+    ['sort=' + 'a'.repeat(32), 'sort=REDACTED'],
+    ['sort=name123', 'sort=REDACTED'],
+    ['sort=1', 'sort=REDACTED'],
+    ['sort=_', 'sort=REDACTED'],
+    ['sort=-', 'sort=REDACTED'],
+    ['sort=', 'sort='],
+  ])('keeps a sort or order value only when it is a short word list with at most two digits per word (%s)', (query, expected) => {
     expect(redactAttribute('url.query', query)).toBe(expected);
   });
 
@@ -1984,7 +2117,25 @@ describe('redactSpan database statements', () => {
     [`SELECT $$${DD} x$$, 1`, 'SELECT ?, ?'],
     [`SELECT "a${DD}b" FROM t ${DD} c\nWHERE x = 1`, `SELECT "a${DD}b" FROM t ${DD} c\nWHERE x = ?`],
     [`SELECT 1${DD}2`, `SELECT ?${DD}2`],
+    // A line comment ends at a carriage return as well as a line feed.
+    [`SELECT 1 ${DD} n\r WHERE k = 'abc123'`, `SELECT ? ${DD} n\r WHERE k = ?`],
+    [`SELECT 1 ${DD} n\r\nWHERE k = 'abc123'`, `SELECT ? ${DD} n\r\nWHERE k = ?`],
   ])('skips the comments in %j', (statement, expected) => {
+    expect(sql(statement)).toBe(expected);
+  });
+
+  // Unicode whitespace is not part of an identifier, so a number after it is a
+  // number (a no-break space, a line separator, an ideographic space).
+  it.each([
+    ['id = 42', 'id = ?'],
+    ['id =　42', 'id =　?'],
+    ['id = 42', 'id = ?'],
+    ['id =﻿42', 'id =﻿?'],
+    ['SELECT $1', 'SELECT $1'],
+    ['SELECT $$secret$$', 'SELECT ?'],
+    ['SELECT E\'a\\\'b\'', 'SELECT ?'],
+    ['SELECT é42', 'SELECT é42'],
+  ])('reads Unicode whitespace as a break in %j', (statement, expected) => {
     expect(sql(statement)).toBe(expected);
   });
 
@@ -2014,6 +2165,8 @@ describe('redactSpan database statements', () => {
     ['unicode dollar tags', '$é$'.repeat(6000)],
     ['named dollar tags', '$q1$x'.repeat(6000)],
     ['line comments', `${DD} a 'b\n`.repeat(3000)],
+    ['carriage return comments', `${DD} a 'b\r`.repeat(3000)],
+    ['no-break spaces', ' 1'.repeat(8 * 1024)],
     ['block comment openers', '/*'.repeat(8 * 1024)],
     ['hyphens', '-'.repeat(16 * 1024)],
   ])('finishes in linear time on %s', (_name, text) => {
@@ -2108,6 +2261,17 @@ describe('documented limits of the free-text scrubber', () => {
     expect(redactStatement(`SELECT ${tag}hunter2${tag}`)).toContain('hunter2');
   });
 
+  it('does not nest block comments, so a quote after an inner close can pair wrongly', () => {
+    const span = {
+      name: 'n',
+      attributes: { 'db.statement': "SELECT 1 /* /* */ ' */ , 'abc123'" },
+    };
+    redactSpan(span as never);
+    // Postgres reads the whole of `/* /* */ ' */` as one comment; the scan ends it
+    // at the first `*/`, so the quote after it opens a literal and abc123 is left.
+    expect(span.attributes['db.statement']).toContain('abc123');
+  });
+
   it('treats a double-quoted word in a statement as an identifier', () => {
     const span = { name: 'n', attributes: { 'db.statement': 'SELECT 1 WHERE a = "hunter2"' } };
     redactSpan(span as never);
@@ -2144,7 +2308,9 @@ describe('the list of limits in the docs', () => {
     expect(header).not.toMatch(/each (?:limit )?(?:below )?(?:is )?pinned/i);
   });
 
-  (existsSync(architecture) ? it : it.skip)('is the same list as the one in ARCHITECTURE.md', () => {
+  it('is the same list as the one in ARCHITECTURE.md', () => {
+    // A missing file fails: a skipped check proves nothing.
+    expect(existsSync(architecture)).toBe(true);
     const docs = bullets(
       readFileSync(architecture, 'utf8').split(/\r?\n/),
       /The known limits of the free-text scrubber/,
@@ -2152,6 +2318,33 @@ describe('the list of limits in the docs', () => {
       /^- (.+)$/,
     );
     expect(docs).toEqual(headerLimits());
+  });
+});
+
+// Every service carries the same tracing.ts. Only the default service name differs.
+describe('the copies of tracing.ts', () => {
+  const SERVICES = [
+    'api-gateway',
+    'auth-service',
+    'notification-service',
+    'queue-worker',
+    'search-service',
+    'task-service',
+    'user-service',
+  ];
+  const NAME_LINE = /^const DEFAULT_SERVICE_NAME = '[a-z-]+';$/m;
+  const source = (service: string) => {
+    const file = join(__dirname, '..', '..', service, 'src', 'tracing.ts');
+    expect(existsSync(file)).toBe(true);
+    return readFileSync(file, 'utf8');
+  };
+
+  it.each(SERVICES)('%s names itself and is otherwise the same file as this one', (service) => {
+    const own = readFileSync(join(__dirname, 'tracing.ts'), 'utf8');
+    const copy = source(service);
+    expect(copy).toMatch(NAME_LINE);
+    expect(copy).toContain(`const DEFAULT_SERVICE_NAME = '${service}';`);
+    expect(copy.replace(NAME_LINE, '')).toBe(own.replace(NAME_LINE, ''));
   });
 });
 
