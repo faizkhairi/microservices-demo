@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { HttpService } from '@nestjs/axios';
 import { Request, Response } from 'express';
@@ -133,6 +134,17 @@ describe('ProxyController circuit breaking', () => {
       authorization: 'Bearer t',
       'content-type': 'application/json',
       'x-request-id': 'r1',
+    });
+  });
+
+  describe('request target', () => {
+    it('answers 400 for a malformed percent escape reaching the controller directly', async () => {
+      // Express 4 rejects "%zz" before routing, so the HTTP test cannot show
+      // that the controller itself refuses it.
+      await expect(
+        controller.proxyTasks(makeReq('/api/tasks/%zz'), makeRes() as unknown as Response),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(request).not.toHaveBeenCalled();
     });
   });
 
