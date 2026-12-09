@@ -348,9 +348,17 @@ function redactDirect(text: string, withSchemes = true): string {
 // (lookbehind), and the path part stops at the next delimiter, which is where the
 // next candidate can start.
 const TEXT_ABSOLUTE_URL = /(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s"'<>\\]+/g;
-// The path may follow whitespace, a quote, a bracket or `=` `:` `,` `|`, and may
-// hold `,` `(` `)`; at most 512 characters of it are read.
-const TEXT_PATH_URL = /(?<![^\s"'(\[{<=:,|])\/[^\s?"'<>\\={}[\]]{0,512}\?[^\s"'<>\\]+/g;
+// The path scan starts at each `?` and looks back, so a `/` that is not followed
+// by a `?` costs nothing. The path starts at a `/` that follows whitespace, a
+// quote, a bracket or `=` `:` `,` `|` (or the start of the text), holds no
+// whitespace, quote, bracket, `=` or `?` (it may hold `,` `(` `)`), and is at most
+// 512 characters long. A scan that read ahead from every such `/` (`:/:/:/`) took
+// 512 steps per start; looking back from the `?` takes at most 513 steps per `?`,
+// and a `?` already inside a URL is not looked at again.
+const PATH_CHAR = /[^\s?"'<>\\={}[\]]/;
+const PATH_START_AFTER = /[\s"'(\[{<=:,|]/;
+const QUERY_CHAR = /[^\s"'<>\\]/;
+const MAX_PATH_LENGTH = 512;
 const TRAILING_PUNCTUATION = '.,;:!)]}';
 
 function redactUrlToken(token: string): string {
@@ -375,10 +383,38 @@ function redactAbsoluteUrlToken(token: string): string {
   return redactUrlToken(userinfo);
 }
 
+function redactPathUrls(text: string): string {
+  let out = '';
+  let last = 0;
+  let question = text.indexOf('?');
+  while (question !== -1) {
+    let start = -1;
+    if (question + 1 < text.length && QUERY_CHAR.test(text[question + 1])) {
+      const floor = Math.max(last, question - MAX_PATH_LENGTH - 1);
+      let low = question;
+      while (low > floor && PATH_CHAR.test(text[low - 1])) low--;
+      for (let i = low; i < question; i++) {
+        if (text[i] === '/' && (i === 0 || PATH_START_AFTER.test(text[i - 1]))) {
+          start = i;
+          break;
+        }
+      }
+    }
+    if (start === -1) {
+      question = text.indexOf('?', question + 1);
+      continue;
+    }
+    let end = question + 1;
+    while (end < text.length && QUERY_CHAR.test(text[end])) end++;
+    out += text.slice(last, start) + redactUrlToken(text.slice(start, end));
+    last = end;
+    question = text.indexOf('?', end);
+  }
+  return last === 0 ? text : out + text.slice(last);
+}
+
 function redactUrlsInText(text: string): string {
-  return text
-    .replace(TEXT_ABSOLUTE_URL, redactAbsoluteUrlToken)
-    .replace(TEXT_PATH_URL, redactUrlToken);
+  return redactPathUrls(text.replace(TEXT_ABSOLUTE_URL, redactAbsoluteUrlToken));
 }
 
 /**

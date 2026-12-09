@@ -50,6 +50,20 @@ const timeOnce = (run: (text: string) => unknown, text: string) => {
 const bestOf = (run: (text: string) => unknown, text: string) =>
   Math.min(...Array.from({ length: TIMING_RUNS }, () => timeOnce(run, text)));
 
+// The time of `text` against the time of a baseline of the same length that the
+// scan passes over in one step. A scan that starts again at every delimiter of
+// `text` is several times slower, whatever its absolute time.
+const expectNoSlowerThan = (
+  run: (text: string) => unknown,
+  text: string,
+  baseline: string,
+  factor: number,
+) => {
+  run(baseline);
+  const base = bestOf(run, baseline);
+  expect(bestOf(run, text)).toBeLessThan(factor * base + GROWTH_SLACK_MS);
+};
+
 const expectLinear = (run: (text: string) => unknown, text: string) => {
   const quarter = text.slice(0, Math.floor(text.length / 4));
   run(quarter);
@@ -881,8 +895,39 @@ describe('redactText with URLs inside free text', () => {
     ['scheme characters then a lone slash', 'a.'.repeat(8000) + '//'],
     ['one very long query', 'http://h/x?' + 'a=1&'.repeat(4000)],
     ['paths with a question mark repeated', '/a?'.repeat(5500)],
+    ['colon and slash repeated', ':/'.repeat(16384)],
+    ['parenthesis and slash repeated', '(/'.repeat(16384)],
+    ['pipe and slash repeated', '|/'.repeat(16384)],
+    ['comma and slash repeated', ',/'.repeat(16384)],
+    ['paths with commas and a question mark repeated', '/a,(b)?'.repeat(4000)],
   ])('finishes in linear time on %s', (_name, text) => {
     expectLinear(redactFull, text);
+  });
+
+  // Every `/` after one of these characters can start a path, so a scan that
+  // reads up to 512 characters from each of them is far slower than the same
+  // length of `a/`, where no `/` can start one.
+  describe.each([
+    ['free text', (text: string) => redactFull(text)],
+    [
+      'url.path',
+      (text: string) => redactSpan({ name: 'n', attributes: { 'url.path': text } } as never),
+    ],
+    [
+      'exception.message',
+      (text: string) =>
+        redactSpan({ name: 'n', events: [{ name: 'e', attributes: { 'exception.message': text } }] } as never),
+    ],
+  ])('in %s', (_where, run) => {
+    it.each([':/', '(/', '|/', ',/'])('is no slower on %s repeated than on a/ repeated', (unit) => {
+      expectNoSlowerThan(run, unit.repeat(16384), 'a/'.repeat(16384), 3);
+    });
+  });
+
+  it('still finds a path that starts after each of those characters', () => {
+    for (const lead of [':', '(', '|', ',']) {
+      expect(redactFull(`x ${lead}/p/q?a=1 y`)).toBe(`x ${lead}/p/q?a=REDACTED y`);
+    }
   });
 });
 
