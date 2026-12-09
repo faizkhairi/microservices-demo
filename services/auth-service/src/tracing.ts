@@ -352,8 +352,9 @@ function redactUrlToken(token: string): string {
 function redactAbsoluteUrlToken(token: string): string {
   const start = token.indexOf('://') + 3;
   const at = token.lastIndexOf('@');
+  // A `file:` URL has no userinfo; its `@` is a scoped package (`/@nestjs/core`).
   const userinfo =
-    at < start
+    at < start || token.slice(0, start - 3).toLowerCase() === 'file'
       ? token
       : `${token.slice(0, start)}${token.slice(start, at).includes(':') ? `${REDACTED}:${REDACTED}` : REDACTED}${token.slice(at)}`;
   return redactUrlToken(userinfo);
@@ -648,7 +649,7 @@ const FRAGMENT_ATTRIBUTES = new Set(['url.fragment']);
 // A value that is a URL or a path with a query: no whitespace, and either a
 // scheme or a leading slash.
 const URL_WITH_QUERY = /^(?:[a-z][a-z0-9+.-]*:\/\/|\/)[^\s?]*\?[^\s]*$/i;
-const URL_SCHEME_AUTHORITY = /^([a-z][a-z0-9+.-]*:\/\/)([^/]*)/i;
+const URL_AUTHORITY_START = /^(?:([a-z][a-z0-9+.-]*):)?\/\//i;
 
 // Query names whose value is paging or sorting, not data. The value is kept only
 // when it has the expected shape (digits, or a short plain word), so a secret
@@ -687,24 +688,31 @@ function redactMatrixParams(path: string): string {
   return path.replace(/;([^;/=?#]*)=[^;/?#]*/g, `;$1=${REDACTED}`);
 }
 
-function redactAuthority(base: string): string {
-  const match = URL_SCHEME_AUTHORITY.exec(base);
-  if (!match) return base;
-  const at = match[2].lastIndexOf('@');
-  if (at === -1) return base;
-  const userinfo = match[2].slice(0, at);
-  const replacement = userinfo.includes(':') ? `${REDACTED}:${REDACTED}` : REDACTED;
-  return `${match[1]}${replacement}${base.slice(match[1].length + at)}`;
+// The userinfo is what stands before the last `@` of the authority. The authority
+// runs from `scheme://` (or a leading `//`) to the next `/`, so a `?` or `#` inside
+// a password does not end it, and the URL is read before it is cut at `?` and `#`.
+// A `file:` URL has no userinfo here: `@` in its path is a scoped package.
+function redactAuthority(url: string): string {
+  const start = URL_AUTHORITY_START.exec(url);
+  if (!start || start[1]?.toLowerCase() === 'file') return url;
+  const from = start[0].length;
+  const slash = url.indexOf('/', from);
+  const authority = url.slice(from, slash === -1 ? url.length : slash);
+  const at = authority.lastIndexOf('@');
+  if (at === -1) return url;
+  const replacement = authority.slice(0, at).includes(':') ? `${REDACTED}:${REDACTED}` : REDACTED;
+  return `${start[0]}${replacement}${url.slice(from + at)}`;
 }
 
-function redactUrl(url: string): string {
+function redactUrl(rawUrl: string): string {
+  const url = redactAuthority(rawUrl);
   const hash = url.indexOf('#');
   const head = hash === -1 ? url : url.slice(0, hash);
   let fragment = '';
   if (hash !== -1) fragment = hash === url.length - 1 ? '#' : `#${REDACTED}`;
 
   const question = head.indexOf('?');
-  const base = redactMatrixParams(redactAuthority(question === -1 ? head : head.slice(0, question)));
+  const base = redactMatrixParams(question === -1 ? head : head.slice(0, question));
   const query = question === -1 ? '' : `?${redactQueryString(head.slice(question + 1))}`;
   return `${base}${query}${fragment}`;
 }

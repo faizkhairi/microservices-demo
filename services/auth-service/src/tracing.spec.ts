@@ -1285,6 +1285,33 @@ describe('redactSpan URL attributes', () => {
     expect(redactAttribute('url.full', value)).toBe(expected);
   });
 
+  // The userinfo ends at the last @ before the first slash after the scheme, so a
+  // `?` or `#` inside a password does not end it early.
+  it.each([
+    ['https://u:p#x@h/y', 'https://REDACTED:REDACTED@h/y'],
+    ['postgres://app:pa?ss@db/x', 'postgres://REDACTED:REDACTED@db/x'],
+    ['//u:p@h/x', '//REDACTED:REDACTED@h/x'],
+    ['//tok@h/x?a=1', '//REDACTED@h/x?a=REDACTED'],
+    ['https://tok#x@h/y', 'https://REDACTED@h/y'],
+    ['https://u:p?a=b#c@h/y?q=1', 'https://REDACTED:REDACTED@h/y?q=REDACTED'],
+  ])('finds the userinfo before a ? or # in %s', (value, expected) => {
+    expect(redactAttribute('url.full', value)).toBe(expected);
+  });
+
+  it('does not take an @ after the first slash for userinfo in the URL rule', () => {
+    expect(redactAttribute('url.path', '/a/@scope/pkg')).toBe('/a/@scope/pkg');
+    expect(redactAttribute('url.full', 'https://h/a/b?a=1')).toBe('https://h/a/b?a=REDACTED');
+  });
+
+  it.each([
+    'file:///app/node_modules/@nestjs/core/x.js',
+    'file://host/a/@scope/pkg/x.js',
+    'FILE:///srv/@a/b.js',
+  ])('leaves a file URL alone: %s', (value) => {
+    expect(redactAttribute('url.full', value)).toBe(value);
+    expect(redactAttribute('app.stack', `at load (${value}:10:5)`)).toBe(`at load (${value}:10:5)`);
+  });
+
   it.each([
     ['url.full', 'https://h/x;jsessionid=A1?a=1', 'https://h/x;jsessionid=REDACTED?a=REDACTED'],
     ['url.full', 'https://h/a;k=v/b;k2=v2/c', 'https://h/a;k=REDACTED/b;k2=REDACTED/c'],
