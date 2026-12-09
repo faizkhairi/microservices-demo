@@ -3,6 +3,28 @@ import { NodeSDK, NodeSDKConfiguration } from '@opentelemetry/sdk-node';
 import { getNodeAutoInstrumentations } from '@opentelemetry/auto-instrumentations-node';
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';
 
+/*
+ * What is redacted, and how far to trust it.
+ *
+ * EXACT, by structure (no name list): URL attributes (every query value, the
+ * userinfo and the fragment), header attributes (an allowlist of safe names,
+ * everything else is replaced) and process.command_args / process.command_line
+ * (only the executable and the script are kept).
+ *
+ * BEST EFFORT, by pattern: free text (span names, exception messages and
+ * stacktraces, db.statement, every other string attribute). redactText finds
+ * credential names, `Bearer`/`Basic` values, JWTs and URL userinfo in prose. It
+ * cannot know what a secret looks like, so it will miss some. Known limits:
+ *  - a delimiter that is encoded twice in front of a scheme word;
+ *  - a literal space followed by an encoded token character;
+ *  - an encoded scheme word (`%42earer`);
+ *  - a quoted value that holds escaped quotes;
+ *  - values nested inside objects that were already turned into text;
+ *  - a space around the equals sign (`password = x`);
+ *  - the tail of a JWE (five segments).
+ * Keep secrets out of span names and messages at the source.
+ */
+
 const DEFAULT_SERVICE_NAME = 'auth-service';
 
 type SpanExporterLike = NonNullable<NodeSDKConfiguration['traceExporter']>;
@@ -65,7 +87,14 @@ const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\
 // What may precede a parameter name: the start of the text, a URL, fragment or
 // list separator (`? & ; # , [ { (`), whitespace or a quote.
 const PARAM_START = '(^|[?&;,#\\[{\\s"\'(])';
-const PARAM_NAMES = `(${REDACTED_QUERY_PARAMS.map(escapeRegExp).join('|')})`;
+
+// A name that ENDS in a credential word, with any prefix of up to 64 name
+// characters: `accessToken`, `clientSecret`, `DB_PASSWORD`, `x-auth-token`,
+// `csrf_token`, `x_api_key`. The prefix is bounded, and the scan starts only at a
+// separator (PARAM_START), so it stays linear. The word must END the name:
+// `tokens`, `secretary` and `tokenCount` are left alone.
+const SUFFIX_NAME = String.raw`[A-Za-z0-9_-]{0,64}(?:token|secret|password|passwd|apikey|api_key|api-key|credential|private_key|private-key)`;
+const PARAM_NAMES = `(${SUFFIX_NAME}|${REDACTED_QUERY_PARAMS.map(escapeRegExp).join('|')})`;
 
 // A quoted value (the quotes are kept), or an unterminated quote up to the next
 // space, so `password='hunter2` cannot leave `hunter2` behind. Three more
@@ -98,30 +127,9 @@ const PARAM_EQUALS = new RegExp(
 // The colon form reads text such as `code: 'ECONNREFUSED'`, `key: value` or
 // `session: expired` in an error message, where the name is a plain word. So
 // the bare `name: value` form is limited to names that are credentials
-// whatever the context (STRONG_COLON_NAMES). Any listed name is still redacted
-// in a quoted JSON key, `"code": 500` or `'key': 'k'`.
-const STRONG_COLON_NAMES = [
-  'password',
-  'passwd',
-  'secret',
-  'token',
-  'api_key',
-  'apikey',
-  'api-key',
-  'x-api-key',
-  'authorization',
-  'access_token',
-  'access-token',
-  'refresh_token',
-  'refresh-token',
-  'id_token',
-  'id-token',
-  'client_secret',
-  'client-secret',
-  'private_key',
-  'private-key',
-];
-const STRONG_PARAM_NAMES = `(${STRONG_COLON_NAMES.map(escapeRegExp).join('|')})`;
+// whatever the context (SUFFIX_NAME, and `authorization` below). Any listed
+// name is still redacted in a quoted JSON key, `"code": 500` or `'key': 'k'`.
+const STRONG_PARAM_NAMES = `(${SUFFIX_NAME})`;
 
 // `name: value`. An unquoted value runs to the next space, comma, semicolon or
 // closing bracket. A value that starts with `//` is a URL scheme
@@ -134,6 +142,22 @@ const PARAM_COLON = new RegExp(`${PARAM_START}${STRONG_PARAM_NAMES}((?:${KEY_QUO
 // `"name": value` with the closing quote of the key present (JSON, a quoted
 // object literal), for every listed name.
 const PARAM_COLON_QUOTED_KEY = new RegExp(`${PARAM_START}${PARAM_NAMES}(${KEY_QUOTE})${COLON_VALUE}`, 'gi');
+
+// `Authorization` takes a scheme word and then anything (`Negotiate YII...`,
+// `token ghp_x`, `Digest username="u", response="r"`, `AWS4-HMAC-SHA256
+// Credential=..., Signature=...`), so its whole value goes, not its first word.
+// A quoted value is taken as one. An unquoted value runs to the end of the line
+// (colon form) or to `&`, `#` or a quote (equals form). This also takes the
+// text after the value on the same line, which is the safe side to err on.
+const AUTHORIZATION_NAME = String.raw`[A-Za-z0-9_-]{0,64}authorization`;
+const AUTHORIZATION_EQUALS = new RegExp(
+  `${PARAM_START}(${AUTHORIZATION_NAME})((?:${KEY_QUOTE})?)(=)(${QUOTED_VALUE}|[^\\s&#"'][^&#"'\\r\\n]*)`,
+  'gi',
+);
+const AUTHORIZATION_COLON = new RegExp(
+  `${PARAM_START}(${AUTHORIZATION_NAME})((?:${KEY_QUOTE})?)([ \\t]*:[ \\t]*)(?!//)(${QUOTED_VALUE}|[^\\s][^\\r\\n]*)`,
+  'gi',
+);
 
 /** Keeps the quotes around a redacted value, so JSON and quoted text stay shaped. */
 function redactParamValue(
@@ -242,6 +266,8 @@ function redactDirect(text: string, withSchemes = true): string {
         .replace(ENCODED_AUTH_SCHEME, redactEncodedAuthScheme)
     : out;
   return redactJwts(schemed)
+    .replace(AUTHORIZATION_EQUALS, redactParamValue)
+    .replace(AUTHORIZATION_COLON, redactParamValue)
     .replace(PARAM_EQUALS, redactParamValue)
     .replace(PARAM_COLON, redactParamValue)
     .replace(PARAM_COLON_QUOTED_KEY, redactParamValue);

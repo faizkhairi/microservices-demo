@@ -138,8 +138,122 @@ describe('redactText', () => {
   });
 
   it('leaves other parameters and look-alike names alone', () => {
-    const text = '/x?keep=1&mytoken=abc&tokens=2&design=3';
+    const text = '/x?keep=1&tokens=2&design=3&tokenizer=4';
     expect(redactText(text)).toBe(text);
+  });
+
+  describe('names that end in a credential word', () => {
+    const NAMES = [
+      'accessToken',
+      'refreshToken',
+      'clientSecret',
+      'dbPassword',
+      'DB_PASSWORD',
+      'db-password',
+      'myPasswd',
+      'mytoken',
+      'csrf_token',
+      'x-auth-token',
+      'X-Csrf-Token',
+      'x_api_key',
+      'stripeApikey',
+      'aws_private_key',
+      'rsa-private-key',
+      'user-credential',
+      'Credential',
+      'SECRET',
+    ];
+
+    it.each(NAMES)('redacts the value of %s in name=value form', (name) => {
+      expect(redactText(`/x?keep=1&${name}=abc123&other=2`)).toBe(
+        `/x?keep=1&${name}=REDACTED&other=2`,
+      );
+      expect(redactText(`${name}=abc123 done`)).toBe(`${name}=REDACTED done`);
+    });
+
+    it.each(NAMES)('redacts the value of %s in name: value form', (name) => {
+      expect(redactText(`failed with ${name}: abc123, retry`)).toBe(
+        `failed with ${name}: REDACTED, retry`,
+      );
+    });
+
+    it.each(NAMES)('redacts the value of %s in a JSON key', (name) => {
+      expect(redactText(`{"${name}":"abc123","keep":1}`)).toBe(`{"${name}":"REDACTED","keep":1}`);
+      expect(redactText(`{'${name}': 'abc123'}`)).toBe(`{'${name}': 'REDACTED'}`);
+    });
+
+    it('redacts a command-line flag that ends in a credential word', () => {
+      expect(redactText('node app.js --db-password=abc123 --port=80')).toBe(
+        'node app.js --db-password=REDACTED --port=80',
+      );
+    });
+
+    it('matches a prefix of up to 64 characters and no more', () => {
+      const ok = `${'a'.repeat(64)}token`;
+      expect(redactText(`/x?${ok}=abc123`)).toBe(`/x?${ok}=REDACTED`);
+      const tooLong = `${'a'.repeat(65)}token`;
+      expect(redactText(`/x?${tooLong}=abc123`)).toBe(`/x?${tooLong}=abc123`);
+    });
+
+    it('keeps names that only contain a credential word', () => {
+      const text =
+        '/x?tokens=1&tokenizer=2&secretary=3&passwords=4&credentials=5&tokenCount=6&keyboard=7';
+      expect(redactText(text)).toBe(text);
+      expect(redactText('tokenCount: 5, secretary: bob')).toBe('tokenCount: 5, secretary: bob');
+    });
+
+    it('does not redact a colon with no value after it', () => {
+      expect(redactText('the accessToken: }')).toBe('the accessToken: }');
+    });
+  });
+
+  describe('Authorization, whatever the scheme', () => {
+    it.each([
+      ['Authorization: Negotiate YIIabc123def', 'Authorization: REDACTED'],
+      ['Authorization: token ghp_abc123def', 'Authorization: REDACTED'],
+      ['Authorization: Bearer abc123def', 'Authorization: REDACTED'],
+      ['authorization: AWS4-HMAC-SHA256 Credential=abc123/x, Signature=def456', 'authorization: REDACTED'],
+      ['Authorization: Digest username="u", realm="r", response="abc123"', 'Authorization: REDACTED'],
+      ['Authorization: Custom a b c abc123', 'Authorization: REDACTED'],
+      ['Proxy-Authorization: Basic dXNlcjpwYXNz', 'Proxy-Authorization: REDACTED'],
+      ['x-forwarded-authorization: Negotiate abc123', 'x-forwarded-authorization: REDACTED'],
+    ])('redacts the whole value of %s', (text, expected) => {
+      const out = redactText(text);
+      expect(out).toBe(expected);
+      expect(out).not.toContain('abc123');
+    });
+
+    it('stops at the end of the line', () => {
+      expect(redactText('Authorization: Negotiate abc123\nHost: example.com')).toBe(
+        'Authorization: REDACTED\nHost: example.com',
+      );
+    });
+
+    it('redacts an unquoted value up to & or # in the name=value form', () => {
+      expect(redactText('/x?authorization=Negotiate abc123 def&keep=1')).toBe(
+        '/x?authorization=REDACTED&keep=1',
+      );
+      expect(redactText('/x?authorization=Bearer abc123#frag')).toBe(
+        '/x?authorization=REDACTED#frag',
+      );
+      expect(redactText('/x?Authorization=token ghp_abc123&keep=1')).toBe(
+        '/x?Authorization=REDACTED&keep=1',
+      );
+    });
+
+    it('redacts a quoted value as one', () => {
+      expect(redactText('{"authorization":"Negotiate abc123 def","keep":1}')).toBe(
+        '{"authorization":"REDACTED","keep":1}',
+      );
+      expect(redactText(`authorization='token ghp_abc123' keep`)).toBe(
+        `authorization='REDACTED' keep`,
+      );
+    });
+
+    it('keeps look-alike names and a colon with no value', () => {
+      expect(redactText('authorized: yes')).toBe('authorized: yes');
+      expect(redactText('Authorization: ')).toBe('Authorization: ');
+    });
   });
 
   describe('credential names', () => {
@@ -263,7 +377,7 @@ describe('redactText', () => {
     it('redacts the whole value of authorization=Bearer <x>', () => {
       const out = redactText('/x?authorization=Bearer abc123&keep=1');
       expect(out).not.toContain('abc123');
-      expect(out).toBe('/x?authorization=REDACTED REDACTED&keep=1');
+      expect(out).toBe('/x?authorization=REDACTED&keep=1');
     });
 
     it('does not mistake ordinary dotted text for a JWT', () => {
@@ -587,7 +701,7 @@ describe('redactText with quoted, JSON and colon forms', () => {
 
   it('redacts an Authorization header written as text', () => {
     const out = redactText('Authorization: Bearer abc123');
-    expect(out).not.toContain('abc123');
+    expect(out).toBe('Authorization: REDACTED');
   });
 
   it('keeps URL schemes and look-alike names', () => {
@@ -645,6 +759,15 @@ describe('redactText on adversarial input', () => {
     'names with colons repeated': 'token: '.repeat(Math.ceil(SIZE / 7)),
     'unterminated quotes': "password='".repeat(Math.ceil(SIZE / 10)),
     'percent escapes': '/x?' + '%41'.repeat(Math.ceil(SIZE / 3)),
+    'suffix names without a value': '&accessToken'.repeat(Math.ceil(SIZE / 12)),
+    'names of 64 characters then a separator': `${'a'.repeat(63)} `.repeat(Math.ceil(SIZE / 64)),
+    'names of 70 characters ending in token': `&${'a'.repeat(65)}token`.repeat(Math.ceil(SIZE / 71)),
+    'suffix words run together': ' ' + 'tokensecretpassword'.repeat(Math.ceil(SIZE / 19)),
+    'dashed names repeated': '&x-' + 'a-'.repeat(SIZE / 2),
+    'Authorization repeated': 'Authorization: '.repeat(Math.ceil(SIZE / 15)),
+    'Authorization equals repeated': 'authorization='.repeat(Math.ceil(SIZE / 14)),
+    'Authorization then spaces': 'Authorization:' + ' '.repeat(SIZE),
+    'prefixed Authorization repeated': '&x-authorizatio'.repeat(Math.ceil(SIZE / 15)),
   };
 
   // Best of three, so one garbage collection pause cannot fail the test.
