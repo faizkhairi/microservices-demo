@@ -583,8 +583,11 @@ tested.
   is signed out too. Rotation and revocation are serialised per family with a
   Postgres advisory lock, so a revocation always sees a successor that a
   rotation in flight inserted. A request that cannot get that lock within 2
-  seconds (`lock_timeout`) answers 503 ("Refresh is busy, retry") and changes
-  nothing. Revocation covers refresh tokens only: an
+  seconds (`lock_timeout`) answers 409 ("Refresh already in progress, retry";
+  logout says "Logout already in progress, retry") and changes nothing. It is
+  not a 503 because the gateway's circuit breaker counts 502, 503 and 504 as
+  failures of a whole downstream service, so one busy family would count
+  against every user. Revocation covers refresh tokens only: an
   access token that was already issued stays valid until it expires, up to 15
   minutes, including after a logout. Rotated rows stay in the table until they
   expire (7 days by default). Expired rows of every user are deleted in
@@ -602,16 +605,17 @@ tested.
   stored in plaintext (`encode(sha256(convert_to("token", 'UTF8')), 'hex')`,
   the same value the service computes), so existing sessions survive the
   deploy. The statement skips values that are already 64 hex characters, so
-  running it again leaves hashed rows unchanged. During a rolling deploy, pods still on the old image cannot match
-  the hashed rows: their users get a 401 and log in again. Rows that old pods
-  insert after the migration stay plaintext, never match a new pod, and expire
-  within 7 days. Rolling back to the old image signs everyone out once,
-  because it cannot match any hashed row.
+  running it again leaves hashed rows unchanged. During a rolling deploy,
+  pods still on the old image cannot match the hashed rows: their users get a
+  401 and log in again. Rows that old pods insert after the migration stay
+  plaintext, never match a new pod, and expire within 7 days. Rolling back to
+  the old image signs everyone out once, because it cannot match any hashed
+  row.
 - Neither the gateway nor the auth service rate-limits `/auth/*` (no nginx or
   ingress rule and no throttler), so login and refresh attempts are not
   throttled. A refresh holds a pooled database connection while it waits for
   its family lock. The wait is bounded by `lock_timeout` of 2 seconds, after
-  which the request answers 503, so a burst of refreshes of one family can
+  which the request answers 409, so a burst of refreshes of one family can
   occupy connections for at most that long each.
 - The client address in the refresh warnings is `req.ip`: the address of the
   immediate peer (the gateway when behind it), because the service does not
