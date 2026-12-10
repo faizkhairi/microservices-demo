@@ -229,7 +229,7 @@ npm test
 - ✅ **Redis cache-aside**: User profile reads (60s TTL) and task list reads (30s TTL), invalidated on write
 
 ### Resilience
-- ✅ **Circuit breaker (opossum)**: API Gateway trips a per-service circuit when a service is unreachable, times out or answers 502/503/504 (at least half of the calls failing once 10 have been seen); other statuses, 500 included, pass through and do not count. Exposes `GET /health/circuit`
+- ✅ **Circuit breaker (opossum)**: API Gateway trips a per-service circuit when a service is unreachable, times out or answers 502/503/504 (more than half of the calls failing once 10 have been seen); other statuses, 500 included, pass through and do not count. Exposes `GET /health/circuit`
 - ✅ **Health checks**: Every service that listens on HTTP has a `/health` endpoint (the queue worker has none)
 
 ### Security

@@ -95,7 +95,9 @@ and duration metrics for the dashboards; traces are not used for alerting.
   together.
 - Auto-instrumentation relies on module patching. It does not run inside
   Jest's module registry, so the start-up behaviour is tested in a child
-  process against a fake collector, not in-process.
+  process against a fake collector, not in-process. That test lives in
+  api-gateway only; the other six services share the same `tracing.ts` and
+  run the in-process redaction tests.
 - The Kafka hop is linked only because the relay restores the captured
   context. A producer that publishes outside the relay would start a new
   trace unless it does the same.

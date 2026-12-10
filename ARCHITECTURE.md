@@ -92,7 +92,7 @@ section and [ADR 005](./docs/adr/005-outbox-over-saga.md)).
 - Per-service circuit breaker (opossum), state at `/health/circuit`. It counts
   only network errors, timeouts and 502/503/504 answers as failures; any other
   status, 500 included, is relayed to the client and does not count. It opens
-  when at least half of the calls fail once 10 calls have been seen, answers
+  when more than half of the calls fail once 10 calls have been seen, answers
   503 while open, and probes again after 30 seconds. Downstream calls are
   cancelled after 4.5 seconds, just under the breaker's 5 second timeout.
 - CORS configuration
@@ -419,7 +419,7 @@ SERVICE_JWT_SECRET=<generate with: openssl rand -base64 48, different from JWT_S
 
 | Group | Containers (host port) |
 |-------|------------------------|
-| Services | `api-gateway` (4000), `auth-service` (4001), `user-service` (4002), `task-service` (4003), `notification-service` (4004), `search-service` (4005), `queue-worker` (no port) |
+| Services | `api-gateway` (4000), `auth-service` (4001), `user-service` (4002), `task-service` (4003), `notification-service` (4004), `search-service` (4005), `queue-worker` (listens on 3000 in its container, no routes, no published port) |
 | Databases | `auth-db` (5432), `user-db` (5433), `task-db` (5434), `notification-db` (5435): PostgreSQL 16, one per service |
 | Messaging and search | `zookeeper` (2181), `kafka` (9092), `redis` (6379), `elasticsearch` (9200) |
 | Tooling | `mailpit` (SMTP 1025, UI 8025), `jaeger` (UI 16686), `prometheus` (9090), `grafana` (3001) |
