@@ -300,6 +300,7 @@ services:
       SEARCH_SERVICE_PORT: 4005
       ELASTICSEARCH_NODE: http://elasticsearch:9200
       KAFKA_BROKERS: kafka:29092
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env, see .env.example}
     ports:
       - "127.0.0.1:4005:4005"
     depends_on:

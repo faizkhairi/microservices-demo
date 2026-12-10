@@ -72,6 +72,13 @@ describe('TasksController authentication', () => {
     expect(findAll).toHaveBeenCalledTimes(1);
   });
 
+  it('rejects a token with no sub instead of listing every user tasks', async () => {
+    const token = sign({ email: 'u1@example.com' });
+
+    expect(await get('/tasks', token)).toBe(401);
+    expect(findAll).not.toHaveBeenCalled();
+  });
+
   it('rejects a request without a token', async () => {
     expect(await get('/tasks')).toBe(401);
   });
