@@ -587,7 +587,11 @@ tested.
   logout says "Logout already in progress, retry") and changes nothing. It is
   not a 503 because the gateway's circuit breaker counts 502, 503 and 504 as
   failures of a whole downstream service, so one busy family would count
-  against every user. Revocation covers refresh tokens only: an
+  against every user. Clients must retry a 409 from `/auth/refresh` or
+  `/auth/logout` explicitly, because generic retry middleware usually retries
+  only 503 and 429. Lock contention is a 4xx, so it is invisible to 5xx alerts
+  and to the breaker; the trace is the warning log line "Timed out waiting for
+  the lock of token family". Revocation covers refresh tokens only: an
   access token that was already issued stays valid until it expires, up to 15
   minutes, including after a logout. Rotated rows stay in the table until they
   expire (7 days by default). Expired rows of every user are deleted in
