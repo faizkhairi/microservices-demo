@@ -20,6 +20,7 @@ describe('AuthService', () => {
       create: jest.Mock;
       delete: jest.Mock;
       deleteMany: jest.Mock;
+      updateMany: jest.Mock;
     };
     $transaction: jest.Mock;
   };
@@ -35,6 +36,7 @@ describe('AuthService', () => {
         create: jest.fn(),
         delete: jest.fn(),
         deleteMany: jest.fn(),
+        updateMany: jest.fn(),
       },
       $transaction: jest.fn((fn: (tx: unknown) => unknown) => fn(prisma)),
     };
@@ -163,7 +165,7 @@ describe('AuthService', () => {
       }
     });
 
-    it("purges the user's expired refresh rows on a successful login", async () => {
+    it('purges all expired refresh rows on a successful login', async () => {
       const hashed = await bcrypt.hash(rawPassword, 4);
       prisma.user.findUnique.mockResolvedValue({
         id: 'user-1',
@@ -177,9 +179,25 @@ describe('AuthService', () => {
 
       expect(prisma.refreshToken.deleteMany).toHaveBeenCalledTimes(1);
       const where = prisma.refreshToken.deleteMany.mock.calls[0][0].where;
-      expect(where.userId).toBe('user-1');
+      // Every user's expired rows, not only the one logging in.
+      expect(where).not.toHaveProperty('userId');
       expect(where.expiresAt.lt).toBeInstanceOf(Date);
       expect(where.expiresAt.lt.getTime()).toBeLessThanOrEqual(Date.now());
+    });
+
+    it('starts a new family on login: the row is created without a familyId, so the database default applies', async () => {
+      const hashed = await bcrypt.hash(rawPassword, 4);
+      prisma.user.findUnique.mockResolvedValue({
+        id: 'user-1',
+        email: 'user@example.com',
+        password: hashed,
+      });
+      prisma.refreshToken.create.mockResolvedValue({});
+      prisma.refreshToken.deleteMany.mockResolvedValue({ count: 0 });
+
+      await service.login({ email: 'user@example.com', password: rawPassword });
+
+      expect(prisma.refreshToken.create.mock.calls[0][0].data.familyId).toBeUndefined();
     });
 
     it('does not purge anything when the login fails', async () => {
@@ -245,15 +263,17 @@ describe('AuthService', () => {
     const rowFor = (token: string, overrides: Record<string, unknown> = {}) => ({
       id: 'rt-1',
       token,
+      familyId: 'fam-1',
+      rotatedAt: null,
       expiresAt: new Date(Date.now() + 60_000),
       user,
       ...overrides,
     });
 
-    it('rotates inside a transaction: consumes the old row, then issues new tokens', async () => {
+    it('rotates inside a transaction: marks the old row rotated, then issues a new token in its family', async () => {
       const oldToken = signRefresh();
       prisma.refreshToken.findUnique.mockResolvedValue(rowFor(oldToken));
-      prisma.refreshToken.deleteMany.mockResolvedValue({ count: 1 });
+      prisma.refreshToken.updateMany.mockResolvedValue({ count: 1 });
       prisma.refreshToken.create.mockResolvedValue({});
 
       const result = await service.refreshTokens(oldToken);
@@ -261,17 +281,24 @@ describe('AuthService', () => {
       expect(result.message).toBe('Token refreshed successfully');
       expect(typeof result.accessToken).toBe('string');
       expect(prisma.$transaction).toHaveBeenCalledTimes(1);
-      expect(prisma.refreshToken.deleteMany).toHaveBeenCalledWith({
-        where: { id: 'rt-1', token: oldToken },
+      // The old row is marked, not deleted, and only while still unrotated.
+      expect(prisma.refreshToken.updateMany).toHaveBeenCalledWith({
+        where: { id: 'rt-1', rotatedAt: null },
+        data: { rotatedAt: expect.any(Date) },
       });
       expect(prisma.refreshToken.delete).not.toHaveBeenCalled();
+      expect(prisma.refreshToken.deleteMany).not.toHaveBeenCalledWith({
+        where: { id: 'rt-1', token: oldToken },
+      });
       expect(prisma.refreshToken.create).toHaveBeenCalledTimes(1);
+      expect(prisma.refreshToken.create.mock.calls[0][0].data.familyId).toBe('fam-1');
     });
 
-    it("purges the user's expired rows as part of a successful rotation", async () => {
+    it('purges all expired rows as part of a successful rotation', async () => {
       const oldToken = signRefresh();
       prisma.refreshToken.findUnique.mockResolvedValue(rowFor(oldToken));
-      prisma.refreshToken.deleteMany.mockResolvedValue({ count: 1 });
+      prisma.refreshToken.updateMany.mockResolvedValue({ count: 1 });
+      prisma.refreshToken.deleteMany.mockResolvedValue({ count: 0 });
       prisma.refreshToken.create.mockResolvedValue({});
 
       await service.refreshTokens(oldToken);
@@ -279,24 +306,27 @@ describe('AuthService', () => {
       const purge = prisma.refreshToken.deleteMany.mock.calls
         .map(([arg]) => arg.where)
         .find((where) => where.expiresAt);
-      expect(purge.userId).toBe('user-1');
+      expect(purge).not.toHaveProperty('userId');
       expect(purge.expiresAt.lt).toBeInstanceOf(Date);
     });
 
-    it('answers 401 and issues nothing when another request consumed the row first, logging at debug only', async () => {
+    it('treats a lost race as reuse: revokes the family, warns and answers 401', async () => {
       const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
-      const debug = jest.spyOn(Logger.prototype, 'debug').mockImplementation();
       const oldToken = signRefresh();
       prisma.refreshToken.findUnique.mockResolvedValue(rowFor(oldToken));
-      prisma.refreshToken.deleteMany.mockResolvedValue({ count: 0 });
+      prisma.refreshToken.updateMany.mockResolvedValue({ count: 0 });
+      prisma.refreshToken.deleteMany.mockResolvedValue({ count: 2 });
 
       await expect(service.refreshTokens(oldToken)).rejects.toBeInstanceOf(UnauthorizedException);
 
       expect(prisma.refreshToken.create).not.toHaveBeenCalled();
-      expect(warn).not.toHaveBeenCalled();
-      expect(debug).toHaveBeenCalledTimes(1);
-      expect(String(debug.mock.calls[0][0])).toContain('user-1');
-      expect(String(debug.mock.calls[0][0])).not.toContain(oldToken);
+      expect(prisma.refreshToken.deleteMany).toHaveBeenCalledWith({
+        where: { familyId: 'fam-1' },
+      });
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(String(warn.mock.calls[0][0])).toContain('user-1');
+      expect(String(warn.mock.calls[0][0])).toContain('fam-1');
+      expect(String(warn.mock.calls[0][0])).not.toContain(oldToken);
     });
 
     it('answers a genuine refresh token with no row with 401, logs a warning and revokes nothing', async () => {
@@ -309,10 +339,11 @@ describe('AuthService', () => {
       expect(warn).toHaveBeenCalledTimes(1);
       const message = String(warn.mock.calls[0][0]);
       expect(message).toBe(
-        'Refresh token not found for user user-1 (reused, logged out or replayed)',
+        'Refresh token not found for user user-1 (logged out, revoked or purged)',
       );
       expect(message).not.toContain(token);
       expect(prisma.refreshToken.deleteMany).not.toHaveBeenCalled();
+      expect(prisma.refreshToken.updateMany).not.toHaveBeenCalled();
       expect(prisma.refreshToken.delete).not.toHaveBeenCalled();
       expect(prisma.refreshToken.create).not.toHaveBeenCalled();
     });
@@ -372,40 +403,342 @@ describe('AuthService', () => {
       expect(prisma.refreshToken.create).not.toHaveBeenCalled();
     });
 
-    it('consumes and rejects a refresh token whose stored expiry has passed', async () => {
+    it('marks and rejects a refresh token whose stored expiry has passed, issuing nothing', async () => {
       const expiredToken = signRefresh();
       prisma.refreshToken.findUnique.mockResolvedValue(
         rowFor(expiredToken, { id: 'rt-expired', expiresAt: new Date(Date.now() - 60_000) }),
       );
-      prisma.refreshToken.deleteMany.mockResolvedValue({ count: 1 });
+      prisma.refreshToken.updateMany.mockResolvedValue({ count: 1 });
 
       await expect(service.refreshTokens(expiredToken)).rejects.toBeInstanceOf(
         UnauthorizedException,
       );
 
-      expect(prisma.refreshToken.deleteMany).toHaveBeenCalledWith({
-        where: { id: 'rt-expired', token: expiredToken },
+      expect(prisma.refreshToken.updateMany).toHaveBeenCalledWith({
+        where: { id: 'rt-expired', rotatedAt: null },
+        data: { rotatedAt: expect.any(Date) },
       });
+      expect(prisma.refreshToken.deleteMany).not.toHaveBeenCalled();
       expect(prisma.refreshToken.create).not.toHaveBeenCalled();
     });
   });
 
   describe('logout', () => {
-    it('deletes the refresh token by its value', async () => {
-      prisma.refreshToken.deleteMany.mockResolvedValue({ count: 1 });
+    it('deletes the family of a known refresh token', async () => {
+      prisma.refreshToken.findUnique.mockResolvedValue({ familyId: 'fam-1' });
+      prisma.refreshToken.deleteMany.mockResolvedValue({ count: 2 });
 
       const result = await service.logout('tok');
 
       expect(result.message).toBe('Logout successful');
-      expect(prisma.refreshToken.deleteMany).toHaveBeenCalledWith({ where: { token: 'tok' } });
-      expect(prisma.refreshToken.findUnique).not.toHaveBeenCalled();
+      expect(prisma.refreshToken.findUnique).toHaveBeenCalledWith({
+        where: { token: 'tok' },
+        select: { familyId: true },
+      });
+      expect(prisma.refreshToken.deleteMany).toHaveBeenCalledWith({
+        where: { familyId: 'fam-1' },
+      });
       expect(prisma.refreshToken.delete).not.toHaveBeenCalled();
     });
 
-    it.each([0, 1])('succeeds when the delete removed %i rows (no existence oracle)', async (count) => {
+    it('succeeds without deleting anything when the token is unknown (no existence oracle)', async () => {
+      prisma.refreshToken.findUnique.mockResolvedValue(null);
+
+      await expect(service.logout('whatever')).resolves.toEqual({ message: 'Logout successful' });
+
+      expect(prisma.refreshToken.deleteMany).not.toHaveBeenCalled();
+    });
+
+    it.each([0, 2])('succeeds when the family delete removed %i rows', async (count) => {
+      prisma.refreshToken.findUnique.mockResolvedValue({ familyId: 'fam-1' });
       prisma.refreshToken.deleteMany.mockResolvedValue({ count });
 
       await expect(service.logout('whatever')).resolves.toEqual({ message: 'Logout successful' });
+    });
+  });
+
+  // These specs run against a small in-memory table instead of canned mock
+  // answers, so they can assert what is left in the table. The fake
+  // transaction restores the rows when the callback throws, like a real
+  // rollback: a revocation that is only thrown away with the transaction
+  // shows up as rows that are still there.
+  describe('refresh token families (in-memory table)', () => {
+    interface Row {
+      id: string;
+      userId: string;
+      token: string;
+      expiresAt: Date;
+      createdAt: Date;
+      familyId: string;
+      rotatedAt: Date | null;
+    }
+
+    const matches = (row: Row, where: Record<string, unknown>) =>
+      Object.entries(where).every(([key, cond]) => {
+        const value = (row as unknown as Record<string, unknown>)[key];
+        if (cond === null) return value === null || value === undefined;
+        if (typeof cond !== 'object') return value === cond;
+        const { lt } = cond as { lt?: Date };
+        if (lt) return (value as Date) < lt;
+        throw new Error(`unsupported condition on ${key}`);
+      });
+
+    const future = () => new Date(Date.now() + 60_000);
+    const past = () => new Date(Date.now() - 60_000);
+    // A row with a real signed token: `name` makes the token unique.
+    const row = (name: string, familyId: string, over: Partial<Row> = {}): Row => ({
+      id: name,
+      userId: 'user-1',
+      token: signRefresh({ jti: name }),
+      expiresAt: future(),
+      createdAt: new Date(),
+      familyId,
+      rotatedAt: null,
+      ...over,
+    });
+
+    let table: { rows: Row[]; commits: number };
+
+    const install = (initial: Row[]) => {
+      table = { rows: initial.map((r) => ({ ...r })), commits: 0 };
+      let seq = 0;
+      const rt = prisma.refreshToken;
+      rt.findUnique.mockImplementation(async ({ where }: { where: Record<string, unknown> }) => {
+        const found = table.rows.find((r) => matches(r, where));
+        return found ? { ...found, user: { id: found.userId, email: 'user@example.com' } } : null;
+      });
+      rt.create.mockImplementation(async ({ data }: { data: Partial<Row> }) => {
+        seq += 1;
+        // A missing familyId takes the database default: its own new family.
+        const created = {
+          id: `new-${seq}`,
+          createdAt: new Date(),
+          rotatedAt: null,
+          ...data,
+          familyId: data.familyId ?? `default-family-${seq}`,
+        } as Row;
+        table.rows.push(created);
+        return created;
+      });
+      rt.updateMany.mockImplementation(
+        async ({ where, data }: { where: Record<string, unknown>; data: Partial<Row> }) => {
+          const hit = table.rows.filter((r) => matches(r, where));
+          hit.forEach((r) => Object.assign(r, data));
+          return { count: hit.length };
+        },
+      );
+      rt.deleteMany.mockImplementation(async ({ where }: { where: Record<string, unknown> }) => {
+        const before = table.rows.length;
+        table.rows = table.rows.filter((r) => !matches(r, where));
+        return { count: before - table.rows.length };
+      });
+      prisma.$transaction.mockImplementation(async (fn: (tx: unknown) => Promise<unknown>) => {
+        const snapshot = table.rows.map((r) => ({ ...r }));
+        try {
+          const result = await fn(prisma);
+          table.commits += 1;
+          return result;
+        } catch (err) {
+          table.rows = snapshot;
+          throw err;
+        }
+      });
+    };
+
+    const idsLeft = () => table.rows.map((r) => r.id).sort();
+
+    it('revokes the whole family when a rotated token is presented again, and the revocation commits', async () => {
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+      const rotated = row('rotated', 'fam-1', { rotatedAt: new Date() });
+      const successor = row('successor', 'fam-1');
+      const otherFamily = row('other-device', 'fam-2');
+      install([rotated, successor, otherFamily]);
+
+      await expect(service.refreshTokens(rotated.token)).rejects.toBeInstanceOf(
+        UnauthorizedException,
+      );
+
+      // Both the presented token and its successor are gone. They are gone
+      // AFTER the 401: the transaction resolved (committed) and the throw came
+      // later, so nothing was rolled back.
+      expect(table.commits).toBe(1);
+      expect(idsLeft()).toEqual(['other-device']);
+      expect(prisma.refreshToken.deleteMany).toHaveBeenCalledWith({
+        where: { familyId: 'fam-1' },
+      });
+      expect(prisma.refreshToken.create).not.toHaveBeenCalled();
+
+      expect(warn).toHaveBeenCalledTimes(1);
+      const message = String(warn.mock.calls[0][0]);
+      expect(message).toContain('user-1');
+      expect(message).toContain('fam-1');
+      expect(message).not.toContain(rotated.token);
+    });
+
+    it('stops the thief and the owner alike: after reuse the newest token is dead too', async () => {
+      const original = row('original', 'fam-1');
+      install([original]);
+
+      const first = await service.refreshTokens(original.token);
+      expect(table.rows.map((r) => r.familyId)).toEqual(['fam-1', 'fam-1']);
+
+      // Presenting the original again is reuse.
+      await expect(service.refreshTokens(original.token)).rejects.toBeInstanceOf(
+        UnauthorizedException,
+      );
+      expect(table.rows).toHaveLength(0);
+
+      // The token the first refresh handed out no longer works.
+      await expect(service.refreshTokens(first.refreshToken)).rejects.toBeInstanceOf(
+        UnauthorizedException,
+      );
+    });
+
+    it('treats the loser of a concurrent refresh as reuse and revokes the family', async () => {
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+      const contested = row('contested', 'fam-1');
+      const winnersToken = row('winners-token', 'fam-1');
+      const otherFamily = row('other-device', 'fam-2');
+      install([contested, winnersToken, otherFamily]);
+      // The winner marked the row after this request read it: the conditional
+      // update finds no row with rotatedAt null.
+      prisma.refreshToken.updateMany.mockResolvedValueOnce({ count: 0 });
+
+      await expect(service.refreshTokens(contested.token)).rejects.toBeInstanceOf(
+        UnauthorizedException,
+      );
+
+      expect(table.commits).toBe(1);
+      expect(idsLeft()).toEqual(['other-device']);
+      expect(prisma.refreshToken.create).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(String(warn.mock.calls[0][0])).toContain('fam-1');
+    });
+
+    it('rotation marks the old row and keeps it, and the new row joins the same family', async () => {
+      const legacy = row('legacy', 'fam-1');
+      const otherFamily = row('other-device', 'fam-2');
+      install([legacy, otherFamily]);
+
+      const result = await service.refreshTokens(legacy.token);
+
+      expect(prisma.refreshToken.updateMany).toHaveBeenCalledWith({
+        where: { id: 'legacy', rotatedAt: null },
+        data: { rotatedAt: expect.any(Date) },
+      });
+      const old = table.rows.find((r) => r.id === 'legacy');
+      expect(old?.rotatedAt).toBeInstanceOf(Date);
+
+      const issued = table.rows.find((r) => r.token === result.refreshToken);
+      expect(issued).toBeDefined();
+      expect(issued?.familyId).toBe('fam-1');
+      expect(issued?.rotatedAt).toBeNull();
+
+      // The user's other family is untouched.
+      expect(table.rows.find((r) => r.id === 'other-device')).toMatchObject({
+        familyId: 'fam-2',
+        rotatedAt: null,
+      });
+    });
+
+    it('a rotated-away token that is presented later changes nothing for other families', async () => {
+      const rotated = row('rotated', 'fam-1', { rotatedAt: new Date() });
+      const otherFamily = row('other-device', 'fam-2');
+      const otherUser = row('someone-else', 'fam-3', { userId: 'user-2' });
+      install([rotated, otherFamily, otherUser]);
+
+      await expect(service.refreshTokens(rotated.token)).rejects.toBeInstanceOf(
+        UnauthorizedException,
+      );
+
+      expect(idsLeft()).toEqual(['other-device', 'someone-else']);
+    });
+
+    it('answers a token with no row with 401 and deletes no family', async () => {
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+      const other = row('other-device', 'fam-2');
+      install([other]);
+
+      await expect(service.refreshTokens(signRefresh({ jti: 'ghost' }))).rejects.toBeInstanceOf(
+        UnauthorizedException,
+      );
+
+      expect(idsLeft()).toEqual(['other-device']);
+      expect(String(warn.mock.calls[0][0])).toContain('not found');
+    });
+
+    it('rotating a token whose stored expiry has passed answers 401 and issues nothing', async () => {
+      const stale = row('stale', 'fam-1', { expiresAt: past() });
+      install([stale]);
+
+      await expect(service.refreshTokens(stale.token)).rejects.toThrow('Refresh token expired');
+
+      expect(prisma.refreshToken.create).not.toHaveBeenCalled();
+    });
+
+    it('login purges every expired row, not only the logging-in user\'s', async () => {
+      const hashed = await bcrypt.hash('pw', 4);
+      prisma.user.findUnique.mockResolvedValue({
+        id: 'user-1',
+        email: 'user@example.com',
+        password: hashed,
+      });
+      const expiredOther = row('expired-other-user', 'fam-9', { userId: 'user-2', expiresAt: past() });
+      const liveOther = row('live-other-user', 'fam-8', { userId: 'user-3' });
+      install([expiredOther, liveOther]);
+
+      await service.login({ email: 'user@example.com', password: 'pw' });
+
+      expect(idsLeft()).toContain('live-other-user');
+      expect(idsLeft()).not.toContain('expired-other-user');
+      const purge = prisma.refreshToken.deleteMany.mock.calls
+        .map(([arg]) => arg.where)
+        .find((where) => where.expiresAt);
+      expect(purge).not.toHaveProperty('userId');
+    });
+
+    it('a refresh purges every expired row too', async () => {
+      const live = row('live', 'fam-1');
+      const expiredOther = row('expired-other-user', 'fam-9', { userId: 'user-2', expiresAt: past() });
+      install([live, expiredOther]);
+
+      await service.refreshTokens(live.token);
+
+      expect(idsLeft()).not.toContain('expired-other-user');
+    });
+
+    it('logout with a live token deletes its whole family and leaves other families', async () => {
+      const live = row('live', 'fam-1');
+      const earlier = row('earlier', 'fam-1', { rotatedAt: new Date() });
+      const otherFamily = row('other-device', 'fam-2');
+      install([live, earlier, otherFamily]);
+
+      await expect(service.logout(live.token)).resolves.toEqual({ message: 'Logout successful' });
+
+      expect(idsLeft()).toEqual(['other-device']);
+    });
+
+    it('logout with an already rotated token also deletes its family', async () => {
+      const rotated = row('rotated', 'fam-1', { rotatedAt: new Date() });
+      const successor = row('successor', 'fam-1');
+      const otherFamily = row('other-device', 'fam-2');
+      install([rotated, successor, otherFamily]);
+
+      await service.logout(rotated.token);
+
+      expect(idsLeft()).toEqual(['other-device']);
+    });
+
+    it('logout with an unknown token succeeds and deletes nothing', async () => {
+      const other = row('other-device', 'fam-2');
+      install([other]);
+
+      await expect(service.logout('no-such-token')).resolves.toEqual({
+        message: 'Logout successful',
+      });
+
+      expect(idsLeft()).toEqual(['other-device']);
+      expect(prisma.refreshToken.deleteMany).not.toHaveBeenCalled();
     });
   });
 

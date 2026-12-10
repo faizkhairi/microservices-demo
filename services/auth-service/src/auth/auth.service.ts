@@ -101,16 +101,29 @@ export class AuthService {
   /**
    * Refresh access token using refresh token.
    *
-   * A missing row is logged, cause unknown. A genuine refresh token with no
-   * row (a logout, a double submit or a replay look the same) gets a 401 and
-   * a warning with the user id, and no other session is revoked. Reuse is not
-   * told apart from those, so it is not contained. The trade-off: if a thief
-   * rotates a stolen token before the owner does, the thief keeps a valid
-   * chain until it expires or is logged out, and the owner's later attempt is
-   * only a 401 and a warning. Revoking
-   * the whole family on reuse (OAuth 2.0 Security BCP) needs a `familyId` or
-   * `rotatedFromId` column, which the schema does not have; that change is
-   * pending a decision and is not done.
+   * Refresh tokens rotate in families (OAuth 2.0 Security BCP). Every login
+   * starts a family; each refresh marks the presented row `rotatedAt` and
+   * issues a successor in the same family.
+   *
+   * Presenting a token whose row is already rotated is reuse. The whole
+   * family is deleted, a warning with the user id and family id is logged, and
+   * the caller gets a 401. The thief's chain and the owner's chain die
+   * together, and the user signs in again. Other families of the same user
+   * (other devices) are not touched.
+   *
+   * Concurrent use of one refresh token counts as reuse too: of two parallel
+   * refreshes one wins, and the loser finds the row already rotated and
+   * revokes the family, including the winner's new token. There is no grace
+   * window, because a grace window would let a thief who wins the race keep
+   * the family. Clients must therefore single-flight their refresh (one in
+   * flight per refresh token, shared by tabs).
+   *
+   * A genuine refresh token with no row (purged after expiry, or removed by
+   * a logout or an earlier revocation) is only a 401 and a warning: with no
+   * row there is no family to revoke.
+   *
+   * Revocation applies to refresh tokens only. An access token that was
+   * already issued stays valid until its own expiry, 15 minutes by default.
    */
   async refreshTokens(refreshToken: string) {
     // The token must be a genuine refresh token: valid signature and expiry,
@@ -130,9 +143,14 @@ export class AuthService {
     const userId = claims.sub;
 
     // Rotation runs in one transaction. Consuming the old row is a
-    // conditional delete, so of two concurrent refreshes with the same token
-    // exactly one sees count 1 and issues new tokens; the other gets 401
-    // instead of a P2025 from deleting a row that is already gone.
+    // conditional update (rotatedAt must still be null), so of two concurrent
+    // refreshes with the same token exactly one sees count 1 and issues new
+    // tokens; the other is treated as reuse.
+    //
+    // The transaction RETURNS its outcome and the 401 is thrown after it. An
+    // exception inside the callback rolls the transaction back, which would
+    // undo the family deletion on the reuse paths: the revocation has to
+    // commit before the caller is refused.
     const outcome = await this.prisma.$transaction(async (tx) => {
       const storedToken = await tx.refreshToken.findUnique({
         where: { token: refreshToken },
@@ -140,22 +158,31 @@ export class AuthService {
       });
 
       if (!storedToken) {
-        // A genuine refresh token with no row was already rotated or logged
-        // out. That is also what a harmless duplicate request after the
-        // commit looks like, so the cause is unknown: it is logged as not
-        // found and refused, never reported as proven reuse. Other sessions
-        // of the user are left alone: without a token family (a familyId
-        // column, not part of the schema) there is no way to tell the stolen
-        // chain from the user's other devices, and revoking them all would
-        // sign the user out everywhere on a double submit.
+        // A genuine refresh token with no row was purged after expiry or
+        // removed by a logout or an earlier revocation. With no row there is
+        // no family to revoke, so it is logged and refused.
         return { kind: 'not-found' as const };
       }
 
-      const { count } = await tx.refreshToken.deleteMany({
-        where: { id: storedToken.id, token: refreshToken },
+      if (storedToken.rotatedAt) {
+        // Already exchanged once: reuse. Revoke the whole family.
+        await tx.refreshToken.deleteMany({
+          where: { familyId: storedToken.familyId },
+        });
+        return { kind: 'reused' as const, familyId: storedToken.familyId };
+      }
+
+      const { count } = await tx.refreshToken.updateMany({
+        where: { id: storedToken.id, rotatedAt: null },
+        data: { rotatedAt: new Date() },
       });
       if (count !== 1) {
-        return { kind: 'lost-race' as const };
+        // A concurrent refresh rotated this row after we read it. Strict
+        // reading of the BCP: that is reuse as well.
+        await tx.refreshToken.deleteMany({
+          where: { familyId: storedToken.familyId },
+        });
+        return { kind: 'reused' as const, familyId: storedToken.familyId };
       }
 
       if (storedToken.expiresAt < new Date()) {
@@ -166,18 +193,22 @@ export class AuthService {
         tx,
         storedToken.user.id,
         storedToken.user.email,
+        storedToken.familyId,
       );
       return { kind: 'rotated' as const, tokens };
     });
 
-    // The user id is logged, never the token itself.
+    // The user id and family id are logged, never the token itself.
     if (outcome.kind === 'not-found') {
       this.logger.warn(
-        `Refresh token not found for user ${userId} (reused, logged out or replayed)`,
+        `Refresh token not found for user ${userId} (logged out, revoked or purged)`,
       );
     }
-    if (outcome.kind === 'lost-race') {
-      this.logger.debug(`Refresh token for user ${userId} was consumed by a concurrent request`);
+    if (outcome.kind === 'reused') {
+      this.logger.warn(
+        `Refresh token reuse for user ${userId}: family ${outcome.familyId} revoked`,
+      );
+      throw new UnauthorizedException('Invalid refresh token');
     }
     if (outcome.kind === 'expired') {
       throw new UnauthorizedException('Refresh token expired');
@@ -193,17 +224,29 @@ export class AuthService {
   }
 
   /**
-   * Logout user by deleting refresh token.
+   * Logout user by revoking the refresh token's family.
    *
-   * Always succeeds, whether or not the token is known, so a second logout
-   * (or a retry) is not an error and the endpoint does not reveal which
-   * tokens exist. The delete is by token value, so there is no read followed
-   * by a delete that could lose a race and throw P2025.
+   * Any known token, rotated or not, deletes every row of its family, so the
+   * session cannot be continued from an older or newer token of the chain.
+   * An unknown token (already logged out, revoked or purged) is a no-op
+   * success: a second logout or a retry is not an error and the endpoint does
+   * not reveal which tokens exist. The family delete is by familyId, so a row
+   * removed between the lookup and the delete is not an error either.
+   *
+   * Access tokens already issued stay valid until their own expiry, up to 15
+   * minutes by default.
    */
   async logout(refreshToken: string) {
-    await this.prisma.refreshToken.deleteMany({
+    const storedToken = await this.prisma.refreshToken.findUnique({
       where: { token: refreshToken },
+      select: { familyId: true },
     });
+
+    if (storedToken) {
+      await this.prisma.refreshToken.deleteMany({
+        where: { familyId: storedToken.familyId },
+      });
+    }
 
     return {
       message: 'Logout successful',
@@ -232,12 +275,17 @@ export class AuthService {
   }
 
   /**
-   * Generate JWT access token and refresh token
+   * Generate JWT access token and refresh token.
+   *
+   * `familyId` is given when rotating, so the new token joins the family of
+   * the one it replaces. A login omits it and the database default starts a
+   * new family.
    */
   private async generateTokens(
     db: Prisma.TransactionClient,
     userId: string,
     email: string,
+    familyId?: string,
   ) {
     const payload = { sub: userId, email };
 
@@ -273,13 +321,18 @@ export class AuthService {
         userId,
         token: refreshToken,
         expiresAt,
+        familyId,
       },
     });
 
-    // Purge this user's expired rows on every login and refresh. Nothing else
-    // removes them (@nestjs/schedule is not a dependency of this service).
+    // Purge every expired row on each login and refresh, not only this
+    // user's. Rotated rows now stay until they expire, so a per-user purge
+    // would let an inactive user's rows pile up for ever. The set is bounded
+    // by the refresh token lifetime (7 days by default) and the delete is
+    // served by the expiresAt index. Nothing else removes them
+    // (@nestjs/schedule is not a dependency of this service).
     await db.refreshToken.deleteMany({
-      where: { userId, expiresAt: { lt: new Date() } },
+      where: { expiresAt: { lt: new Date() } },
     });
 
     return {

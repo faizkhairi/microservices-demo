@@ -23,6 +23,9 @@ interface RefreshRow {
   token: string;
   userId: string;
   expiresAt: Date;
+  /** A row without one (pushed by a test) is its own family, like the column default. */
+  familyId?: string;
+  rotatedAt?: Date | null;
 }
 
 /** Lets other in-flight requests run, so two concurrent calls really interleave. */
@@ -61,9 +64,27 @@ function createFakePrisma() {
         if (refreshTokens.some((r) => r.token === data.token)) {
           throw new Error('Unique constraint failed on the fields: (`token`)');
         }
-        const row = { id: `rt-${++seq}`, ...data };
+        const id = `rt-${++seq}`;
+        // A missing familyId takes the column default: a family of its own.
+        const row = { rotatedAt: null, ...data, id, familyId: data.familyId ?? `fam-${id}` };
         refreshTokens.push(row);
         return row;
+      },
+      // The conditional update rotation relies on. Like one SQL statement,
+      // matching and writing happen with no gap in between.
+      updateMany: async ({
+        where,
+        data,
+      }: {
+        where: { id: string; rotatedAt: null };
+        data: { rotatedAt: Date };
+      }) => {
+        await tick();
+        const hit = refreshTokens.filter(
+          (r) => r.id === where.id && (r.rotatedAt ?? null) === where.rotatedAt,
+        );
+        hit.forEach((r) => Object.assign(r, data));
+        return { count: hit.length };
       },
       // Like Prisma, deleting a row that is already gone throws P2025.
       delete: async ({ where }: { where: { id: string } }) => {
@@ -77,7 +98,13 @@ function createFakePrisma() {
       deleteMany: async ({
         where,
       }: {
-        where: { id?: string; token?: string; userId?: string; expiresAt?: { lt: Date } };
+        where: {
+          id?: string;
+          token?: string;
+          userId?: string;
+          familyId?: string;
+          expiresAt?: { lt: Date };
+        };
       }) => {
         await tick();
         let count = 0;
@@ -87,6 +114,7 @@ function createFakePrisma() {
             (where.id === undefined || r.id === where.id) &&
             (where.token === undefined || r.token === where.token) &&
             (where.userId === undefined || r.userId === where.userId) &&
+            (where.familyId === undefined || (r.familyId ?? r.id) === where.familyId) &&
             (where.expiresAt === undefined || r.expiresAt < where.expiresAt.lt)
           ) {
             refreshTokens.splice(i, 1);
@@ -240,7 +268,7 @@ describe('Auth endpoints over HTTP', () => {
     ).toBe(200);
   });
 
-  it('lets exactly one of two concurrent refreshes win and answers the other with 401, not 500', async () => {
+  it('answers one of two concurrent refreshes with 200 and the other with 401, not 500, and revokes the family as reuse', async () => {
     const { refreshToken, user } = await registerAndLogin('race@example.com');
     // Hold both lookups until both requests have arrived, so both read the
     // row before either consumes it. Without this the second request can
@@ -266,38 +294,61 @@ describe('Auth endpoints over HTTP', () => {
     }
 
     expect([a.status, b.status].sort()).toEqual([200, 401]);
-    // Losing the race is not a missing token, so it does not warn.
-    expect(warn).not.toHaveBeenCalled();
-    // The winner's new refresh token is the only row left for this user.
+    // The loser is reuse, not a missing token: one warning, naming the family.
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0][0])).toContain(`Refresh token reuse for user ${user.id}`);
+    // The loser revoked the family, so the winner's new refresh token is gone
+    // too (strict reading of the BCP: no grace window).
     const winner = a.status === 200 ? a : b;
-    const rows = prisma.refreshTokens.filter((r) => r.userId === user.id);
-    expect(rows.map((r) => r.token)).toEqual([winner.json.refreshToken]);
+    expect(prisma.refreshTokens.filter((r) => r.userId === user.id)).toHaveLength(0);
+    expect(
+      (await call('POST', '/auth/refresh', { body: { refreshToken: winner.json.refreshToken } }))
+        .status,
+    ).toBe(401);
+    // The winner's access token is not revoked: it lives until it expires.
     expect((await call('GET', '/auth/me', { token: winner.json.accessToken })).status).toBe(200);
   });
 
-  it('answers a replayed, already rotated refresh token with 401, logs it and keeps the other sessions', async () => {
+  it('answers a replayed, already rotated refresh token with 401, revokes its family and keeps the other sessions', async () => {
     const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
     const { refreshToken: first, user } = await registerAndLogin('reuse@example.com');
     const rotated = await call('POST', '/auth/refresh', { body: { refreshToken: first } });
     expect(rotated.status).toBe(200);
-    // A second session of the same user must survive the replay.
+    // A second session of the same user is a family of its own and must
+    // survive the replay.
     const other = await call('POST', '/auth/login', {
       body: { email: 'reuse@example.com', password: 'correct-horse-battery' },
     });
-    expect(prisma.refreshTokens.filter((r) => r.userId === user.id)).toHaveLength(2);
+    // The rotated row stays (marked), plus its successor, plus the second login.
+    expect(prisma.refreshTokens.filter((r) => r.userId === user.id)).toHaveLength(3);
+    const familyId = prisma.refreshTokens.find((r) => r.token === first)?.familyId;
+    expect(familyId).toBeDefined();
+    expect(prisma.refreshTokens.find((r) => r.token === rotated.json.refreshToken)?.familyId).toBe(
+      familyId,
+    );
+    expect(prisma.refreshTokens.find((r) => r.token === other.json.refreshToken)?.familyId).not.toBe(
+      familyId,
+    );
 
     const replay = await call('POST', '/auth/refresh', { body: { refreshToken: first } });
 
     expect(replay.status).toBe(401);
-    expect(prisma.refreshTokens.filter((r) => r.userId === user.id)).toHaveLength(2);
+    // The replayed token and its successor are gone, the other session is not.
+    expect(prisma.refreshTokens.filter((r) => r.userId === user.id).map((r) => r.token)).toEqual([
+      other.json.refreshToken,
+    ]);
     expect(warn).toHaveBeenCalledTimes(1);
-    expect(String(warn.mock.calls[0][0])).toContain(`Refresh token not found for user ${user.id}`);
+    expect(String(warn.mock.calls[0][0])).toContain(`Refresh token reuse for user ${user.id}`);
+    expect(String(warn.mock.calls[0][0])).toContain(String(familyId));
     expect(String(warn.mock.calls[0][0])).not.toContain(first);
-    for (const token of [rotated.json.refreshToken, other.json.refreshToken]) {
-      expect((await call('POST', '/auth/refresh', { body: { refreshToken: token } })).status).toBe(
-        200,
-      );
-    }
+    expect(
+      (await call('POST', '/auth/refresh', { body: { refreshToken: rotated.json.refreshToken } }))
+        .status,
+    ).toBe(401);
+    expect(
+      (await call('POST', '/auth/refresh', { body: { refreshToken: other.json.refreshToken } }))
+        .status,
+    ).toBe(200);
   });
 
   it('does not revoke other users when a token is replayed', async () => {
@@ -326,6 +377,21 @@ describe('Auth endpoints over HTTP', () => {
       expect(prisma.refreshTokens.filter((r) => r.userId === user.id).map((r) => r.token)).toEqual([
         other.json.refreshToken,
       ]);
+    });
+
+    it('revokes the whole family when the token given is one that was already rotated', async () => {
+      const { refreshToken: first, user } = await registerAndLogin('rotated-logout@example.com');
+      const rotated = await call('POST', '/auth/refresh', { body: { refreshToken: first } });
+      expect(rotated.status).toBe(200);
+
+      const res = await call('POST', '/auth/logout', { body: { refreshToken: first } });
+
+      expect(res.status).toBe(200);
+      expect(prisma.refreshTokens.filter((r) => r.userId === user.id)).toHaveLength(0);
+      expect(
+        (await call('POST', '/auth/refresh', { body: { refreshToken: rotated.json.refreshToken } }))
+          .status,
+      ).toBe(401);
     });
 
     it('answers 200 for a token that was never issued, the same as for a real one', async () => {
@@ -430,7 +496,7 @@ describe('Auth endpoints over HTTP', () => {
     });
   });
 
-  it("purges only the user's own expired refresh rows on login and on refresh", async () => {
+  it("purges every user's expired refresh rows on login and on refresh", async () => {
     const a = await registerAndLogin('purge-a@example.com');
     const b = await registerAndLogin('purge-b@example.com');
     const expiredRow = (id: string, userId: string) => ({
@@ -448,17 +514,23 @@ describe('Auth endpoints over HTTP', () => {
 
     expect(login.status).toBe(200);
     expect(ids()).not.toContain('old-a1');
-    expect(ids()).toContain('old-b1');
+    // Another user's expired row goes too: rotated rows stay until they
+    // expire, so a per-user purge would leave inactive users' rows for ever.
+    expect(ids()).not.toContain('old-b1');
     // The fresh tokens are never purged.
     expect(prisma.refreshTokens.filter((r) => r.userId === a.user.id)).toHaveLength(2);
+    expect(prisma.refreshTokens.filter((r) => r.userId === b.user.id)).toHaveLength(1);
 
-    prisma.refreshTokens.push(expiredRow('old-a2', a.user.id));
+    prisma.refreshTokens.push(expiredRow('old-a2', a.user.id), expiredRow('old-b2', b.user.id));
     const refreshed = await call('POST', '/auth/refresh', {
       body: { refreshToken: login.json.refreshToken },
     });
 
     expect(refreshed.status).toBe(200);
     expect(ids()).not.toContain('old-a2');
-    expect(ids()).toContain('old-b1');
+    expect(ids()).not.toContain('old-b2');
+    // A rotated row that has not expired yet is kept: it is what makes a
+    // replay recognisable.
+    expect(prisma.refreshTokens.some((r) => r.token === login.json.refreshToken)).toBe(true);
   });
 });
