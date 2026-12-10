@@ -67,7 +67,7 @@ Every published port is bound to `127.0.0.1`. `GET /search` requires a user acce
 
 - [Docker](https://www.docker.com/get-started) 20.10+
 - [Docker Compose](https://docs.docker.com/compose/install/) 2.0+
-- [Node.js](https://nodejs.org/) 20+ (for local development)
+- [Node.js](https://nodejs.org/) 24 (see `.nvmrc`, for local development)
 - [pnpm](https://pnpm.io/) 8+ (optional)
 
 ### Run the Full Stack
