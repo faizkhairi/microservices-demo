@@ -73,7 +73,7 @@ describe('ProxyController circuit breaking', () => {
     expect(request).toHaveBeenCalledWith(
       expect.objectContaining({
         method: 'GET',
-        url: 'http://task-service:4003/api/tasks/abc?a=1',
+        url: 'http://task-service:4003/tasks/abc?a=1',
         headers: { authorization: 'Bearer t' },
       }),
     );
@@ -218,7 +218,7 @@ describe('ProxyController circuit breaking', () => {
         makeRes() as unknown as Response,
       );
 
-      expect(request.mock.calls[0][0].url).toBe('http://task-service:4003/api/tasks/a%2Fb/c?x=1&y=%2F');
+      expect(request.mock.calls[0][0].url).toBe('http://task-service:4003/tasks/a%2Fb/c?x=1&y=%2F');
     });
 
     it.each([
@@ -231,7 +231,7 @@ describe('ProxyController circuit breaking', () => {
 
       await controller.proxyTasks(makeReq(target), makeRes() as unknown as Response);
 
-      expect(request.mock.calls[0][0].url).toBe('http://task-service:4003/api/tasks/a');
+      expect(request.mock.calls[0][0].url).toBe('http://task-service:4003/tasks/a');
     });
 
     it('keeps a literal backslash or hash inside its segment, as it was before the URL parser', async () => {
@@ -242,8 +242,8 @@ describe('ProxyController circuit breaking', () => {
       await controller.proxyTasks(makeReq('/api/tasks/a\\..\\b'), makeRes() as unknown as Response);
 
       expect(request.mock.calls.map((c) => c[0].url)).toEqual([
-        'http://task-service:4003/api/tasks/a%5Cb/c%23d',
-        'http://task-service:4003/api/tasks/a%5C..%5Cb',
+        'http://task-service:4003/tasks/a%5Cb/c%23d',
+        'http://task-service:4003/tasks/a%5C..%5Cb',
       ]);
     });
 
@@ -527,7 +527,7 @@ describe('ProxyController circuit breaking', () => {
 
   it('isolates services: one open circuit does not affect the others', async () => {
     request.mockImplementation(({ url }: { url: string }) =>
-      url.includes('/api/tasks/') ? reply(502) : reply(200, { from: 'users' }),
+      url.includes('/tasks/') ? reply(502) : reply(200, { from: 'users' }),
     );
 
     for (let i = 0; i < 10; i++) await call('proxyTasks');
@@ -573,7 +573,7 @@ describe('ProxyController circuit breaking', () => {
     const res = await call('proxyTasks', 'probe-path');
 
     expect(request).toHaveBeenCalledWith(
-      expect.objectContaining({ url: 'http://task-service:4003/api/tasks/probe-path?a=1' }),
+      expect.objectContaining({ url: 'http://task-service:4003/tasks/probe-path?a=1' }),
     );
     expect(res.status).toHaveBeenCalledWith(200);
     expect(res.json).toHaveBeenCalledWith({ recovered: true });

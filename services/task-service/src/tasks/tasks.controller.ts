@@ -82,17 +82,4 @@ export class TasksController {
   async remove(@Param('id') id: string, @Request() req) {
     return this.tasksService.remove(id, req.user.userId);
   }
-
-  /**
-   * GET /tasks/health
-   * Health check endpoint
-   */
-  @Get('health')
-  health() {
-    return {
-      service: 'task-service',
-      status: 'healthy',
-      timestamp: new Date().toISOString(),
-    };
-  }
 }

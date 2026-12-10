@@ -290,7 +290,9 @@ export class ProxyController {
     res: Response,
   ) {
     const { subPath, query } = this.downstreamPath(req, target.prefix);
-    const url = `${target.url}/api/${target.prefix}${subPath ? `/${subPath}` : ''}${query}`;
+    // The services mount their controllers at the bare prefix, so the gateway's
+    // `/api` segment is not part of the downstream path.
+    const url = `${target.url}/${target.prefix}${subPath ? `/${subPath}` : ''}${query}`;
 
     const forwardHeaders = forwardableHeaders(req.headers as Record<string, string>);
 

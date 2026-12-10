@@ -1,3 +1,7 @@
+import { AuthGuard } from '@nestjs/passport';
+import { GUARDS_METADATA } from '@nestjs/common/constants';
+import { TasksModule } from './tasks.module';
+import { TasksHealthController } from './tasks-health.controller';
 import * as http from 'http';
 import { AddressInfo } from 'net';
 import { INestApplication } from '@nestjs/common';
@@ -115,5 +119,73 @@ describe('TasksController authentication', () => {
 
     expect(await get('/tasks', token)).toBe(401);
     expect(findAll).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * `GET /tasks/health` is a liveness route and must answer without a token, while
+ * every task route stays behind the JWT guard. The health route is in its own controller,
+ * registered before TasksController, otherwise `GET /tasks/:id` would capture "health".
+ */
+describe('TasksController health route', () => {
+  let app: INestApplication;
+  let base: string;
+  let tasksService: Record<'create' | 'findAll' | 'findOne' | 'update' | 'remove', jest.Mock>;
+
+  beforeAll(async () => {
+    tasksService = {
+      create: jest.fn().mockResolvedValue({ id: '1' }),
+      findAll: jest.fn().mockResolvedValue({ data: [] }),
+      findOne: jest.fn().mockResolvedValue({ id: '1' }),
+      update: jest.fn().mockResolvedValue({ id: '1' }),
+      remove: jest.fn().mockResolvedValue({ id: '1' }),
+    };
+    const moduleRef = await Test.createTestingModule({
+      imports: [PassportModule, JwtModule.register({ secret: getJwtSecret() })],
+      // The module's own list and order, so the test fails if the health
+      // controller stops being registered ahead of TasksController.
+      controllers: Reflect.getMetadata('controllers', TasksModule),
+      providers: [JwtStrategy, { provide: TasksService, useValue: tasksService }],
+    }).compile();
+    app = moduleRef.createNestApplication();
+    await app.listen(0);
+    base = `http://127.0.0.1:${(app.getHttpServer().address() as AddressInfo).port}`;
+  });
+
+  afterAll(async () => {
+    await app.close();
+  });
+
+  it('answers GET /tasks/health with 200 and no token', async () => {
+    const res = await fetch(`${base}/tasks/health`);
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual(
+      expect.objectContaining({ service: 'task-service', status: 'healthy' }),
+    );
+    expect(tasksService.findOne).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['POST', '/tasks'],
+    ['GET', '/tasks'],
+    ['GET', '/tasks/1'],
+    ['PATCH', '/tasks/1'],
+    ['DELETE', '/tasks/1'],
+  ])('still answers %s %s with 401 and no token', async (method, path) => {
+    const res = await fetch(`${base}${path}`, {
+      method,
+      headers: { 'content-type': 'application/json' },
+      body: method === 'POST' || method === 'PATCH' ? '{}' : undefined,
+    });
+
+    expect(res.status).toBe(401);
+    for (const fn of Object.values(tasksService)) expect(fn).not.toHaveBeenCalled();
+  });
+
+  it('keeps the JWT guard on the whole TasksController, so new routes are guarded by default', () => {
+    // @nestjs/passport memoizes AuthGuard per strategy, so this is the same class.
+    expect(Reflect.getMetadata(GUARDS_METADATA, TasksController)).toEqual([AuthGuard('jwt')]);
+    expect(Reflect.getMetadata(GUARDS_METADATA, TasksHealthController)).toBeUndefined();
   });
 });

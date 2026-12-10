@@ -4,6 +4,7 @@ import { JwtModule } from '@nestjs/jwt';
 import { CacheModule } from '@nestjs/cache-manager';
 import { redisStore } from 'cache-manager-ioredis-yet';
 import { UsersController } from './users.controller';
+import { UsersHealthController } from './users-health.controller';
 import { UsersService } from './users.service';
 import { JwtStrategy } from '../auth/jwt.strategy';
 import { getJwtSecret } from '../auth/jwt-secret';
@@ -27,7 +28,7 @@ import { getJwtSecret } from '../auth/jwt-secret';
       }),
     }),
   ],
-  controllers: [UsersController],
+  controllers: [UsersHealthController, UsersController],
   providers: [UsersService, JwtStrategy],
   exports: [UsersService],
 })

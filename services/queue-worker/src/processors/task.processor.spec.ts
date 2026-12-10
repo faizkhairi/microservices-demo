@@ -119,4 +119,15 @@ describe('TaskProcessor', () => {
       ),
     ).rejects.toBe(failure);
   });
+
+  it('rethrows the error when the notification call fails for a task.completed job', async () => {
+    const failure = new Error('notification-service unreachable');
+    mockedAxios.post.mockRejectedValue(failure);
+
+    await expect(
+      processor.process(
+        makeJob('task.completed', { userId: 'user-1', taskId: 'task-1', title: 'Write tests' }),
+      ),
+    ).rejects.toBe(failure);
+  });
 });
