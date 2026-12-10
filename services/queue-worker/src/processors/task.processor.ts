@@ -7,6 +7,18 @@ import { withJobSpan } from './trace-context';
 /** The outbox relay passes a row id (a UUID) as the BullMQ job id. */
 const RELAY_JOB_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** Longest title put in a message: the send route caps a message at 2000 characters. */
+const MAX_TITLE_LENGTH = 500;
+/** Longest slice of the server's reason kept in an UnrecoverableError message. */
+const MAX_REASON_LENGTH = 200;
+/** A call that hangs fails the attempt instead of holding the job. */
+const REQUEST_TIMEOUT_MS = 10000;
+
+const shortTitle = (title: unknown): string => {
+  const text = String(title ?? '');
+  return text.length > MAX_TITLE_LENGTH ? text.slice(0, MAX_TITLE_LENGTH) + '...' : text;
+};
+
 @Processor('task')
 export class TaskProcessor extends WorkerHost {
   async process(job: Job<any, any, string>): Promise<any> {
@@ -43,22 +55,48 @@ export class TaskProcessor extends WorkerHost {
   }
 
   /**
-   * Decide what a failed send means for the job. A 4xx other than 408 and 429
-   * will fail the same way on every attempt (a bad request, a bad token), so
-   * the job fails at once. No response (network error, timeout), a 5xx, 408 and
-   * 429 are rethrown unchanged so BullMQ retries them with backoff.
+   * Decide what a failed send means for the job.
+   *
+   * - An error that is not an axios error (for example a missing
+   *   SERVICE_JWT_SECRET while signing the token, or a bug) is deterministic,
+   *   so the job fails at once.
+   * - A 4xx other than 408 and 429 fails at once as well. That includes 401 and
+   *   403 on purpose: the token is signed fresh on every attempt, so a 401 means
+   *   a secret or audience mismatch that a retry cannot fix and an operator
+   *   must. The message carries a capped slice of the server's reason.
+   * - No response (network error, timeout), a 5xx, 408 and 429 are rethrown
+   *   unchanged so BullMQ retries them with backoff.
    */
   private classify(error: any): Error {
-    const status = error?.response?.status;
+    if (!error?.isAxiosError) {
+      return new UnrecoverableError(`Job failed outside the notification call: ${error?.message ?? error}`);
+    }
+    const status = error.response?.status;
     if (typeof status === 'number' && status >= 400 && status < 500 && status !== 408 && status !== 429) {
-      return new UnrecoverableError(`Notification service rejected the request (HTTP ${status}): ${error.message}`);
+      return new UnrecoverableError(
+        `Notification service rejected the request (HTTP ${status}): ${error.message}${this.reason(error.response?.data)}`,
+      );
     }
     return error;
   }
 
+  /** A capped slice of the response body, as `; reason: ...`, or nothing. */
+  private reason(data: unknown): string {
+    let text: string | undefined;
+    try {
+      text = typeof data === 'string' ? data : JSON.stringify(data);
+    } catch {
+      text = undefined;
+    }
+    return text ? `; reason: ${text.slice(0, MAX_REASON_LENGTH)}` : '';
+  }
+
   /** The notification service requires a JWT on every route that writes. */
   private authConfig() {
-    return { headers: { Authorization: `Bearer ${signServiceToken()}` } };
+    return {
+      headers: { Authorization: `Bearer ${signServiceToken()}` },
+      timeout: REQUEST_TIMEOUT_MS,
+    };
   }
 
   /**
@@ -77,7 +115,7 @@ export class TaskProcessor extends WorkerHost {
           type: 'INFO',
           channel: 'IN_APP',
           subject: 'New Task Created',
-          message: `Your task "${title}" has been created successfully!`,
+          message: `Your task "${shortTitle(title)}" has been created successfully!`,
           ...this.eventId(job),
         },
         this.authConfig(),
@@ -106,7 +144,7 @@ export class TaskProcessor extends WorkerHost {
           type: 'SUCCESS',
           channel: 'IN_APP',
           subject: 'Task Completed',
-          message: `Congratulations! You completed "${title}"`,
+          message: `Congratulations! You completed "${shortTitle(title)}"`,
           ...this.eventId(job),
         },
         this.authConfig(),

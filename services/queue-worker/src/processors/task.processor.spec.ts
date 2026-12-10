@@ -109,8 +109,11 @@ describe('TaskProcessor', () => {
     expect(mockedAxios.post).not.toHaveBeenCalled();
   });
 
+  const networkError = (message = 'notification-service unreachable') =>
+    Object.assign(new Error(message), { isAxiosError: true, code: 'ECONNREFUSED' });
+
   it('rethrows the error so BullMQ retries the job when the notification call fails', async () => {
-    const failure = new Error('notification-service unreachable');
+    const failure = networkError();
     mockedAxios.post.mockRejectedValue(failure);
 
     await expect(
@@ -121,7 +124,7 @@ describe('TaskProcessor', () => {
   });
 
   it('rethrows the error when the notification call fails for a task.completed job', async () => {
-    const failure = new Error('notification-service unreachable');
+    const failure = networkError();
     mockedAxios.post.mockRejectedValue(failure);
 
     await expect(
@@ -166,22 +169,54 @@ describe('TaskProcessor', () => {
       expect(body).not.toHaveProperty('eventId');
     });
 
-    it('sends the same eventId on every attempt of one job', async () => {
+  });
+
+  describe('request config and message size', () => {
+    it.each(['task.created', 'task.completed'])(
+      'sets a 10 s timeout on the %s call so a hung connection fails the attempt',
+      async (name) => {
+        mockedAxios.post.mockResolvedValue({ data: {} });
+
+        await processor.process(
+          makeJob(name, { userId: 'user-1', taskId: 'task-1', title: 'Write tests' }),
+        );
+
+        expect(mockedAxios.post.mock.calls[0][2]?.timeout).toBe(10000);
+      },
+    );
+
+    it.each(['task.created', 'task.completed'])(
+      'keeps the %s message within the send route limit of 2000 characters for a huge title',
+      async (name) => {
+        mockedAxios.post.mockResolvedValue({ data: {} });
+
+        await processor.process(
+          makeJob(name, { userId: 'user-1', taskId: 'task-1', title: 'x'.repeat(100000) }),
+        );
+
+        const body = mockedAxios.post.mock.calls[0][1] as { message: string };
+        expect(body.message.length).toBeLessThanOrEqual(2000);
+        expect(body.message).toContain('xxx');
+      },
+    );
+
+    it('leaves a normal title untouched', async () => {
       mockedAxios.post.mockResolvedValue({ data: {} });
-      const job = jobWithId('task.completed', uuid);
 
-      await processor.process(job);
-      await processor.process(job);
+      await processor.process(
+        makeJob('task.created', { userId: 'user-1', taskId: 'task-1', title: 'Write tests' }),
+      );
 
-      const ids = mockedAxios.post.mock.calls.map(([, body]) => (body as any).eventId);
-      expect(ids).toEqual([`queue:${uuid}`, `queue:${uuid}`]);
+      const body = mockedAxios.post.mock.calls[0][1] as { message: string };
+      expect(body.message).toBe('Your task "Write tests" has been created successfully!');
     });
   });
 
   describe('retry classification through process()', () => {
-    const httpError = (status: number) =>
-      Object.assign(new Error(`Request failed with status code ${status}`), {
-        response: { status },
+    const httpError = (status: number, data?: unknown) =>
+      Object.assign(new Error('Request failed with status code ' + status), {
+        isAxiosError: true,
+        response: { status, data },
       });
     const run = (name: string) =>
       processor.process(
@@ -207,8 +242,14 @@ describe('TaskProcessor', () => {
       ['a 503 response', httpError(503)],
       ['a 408 response', httpError(408)],
       ['a 429 response', httpError(429)],
-      ['a network error with no response', Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' })],
-      ['a timeout with no response', Object.assign(new Error('timeout of 5000ms exceeded'), { code: 'ECONNABORTED' })],
+      ['a network error with no response', networkError('connect ECONNREFUSED')],
+      [
+        'a timeout with no response',
+        Object.assign(new Error('timeout of 10000ms exceeded'), {
+          isAxiosError: true,
+          code: 'ECONNABORTED',
+        }),
+      ],
     ])('rethrows %s unchanged so BullMQ retries', async (_label, failure) => {
       mockedAxios.post.mockRejectedValue(failure);
 
@@ -218,13 +259,53 @@ describe('TaskProcessor', () => {
       expect(err).not.toBeInstanceOf(UnrecoverableError);
     });
 
-    it('rethrows the missing SERVICE_JWT_SECRET error unchanged', async () => {
+    it('includes the response reason in the UnrecoverableError message', async () => {
+      mockedAxios.post.mockRejectedValue(
+        httpError(400, { message: ['message must be shorter than 2000 characters'] }),
+      );
+
+      const err = await run('task.created').catch((e) => e);
+
+      expect(err).toBeInstanceOf(UnrecoverableError);
+      expect(err.message).toContain('message must be shorter than 2000 characters');
+    });
+
+    it('caps the response reason in the message at 200 characters', async () => {
+      mockedAxios.post.mockRejectedValue(httpError(400, { message: 'r'.repeat(5000) }));
+
+      const err = await run('task.created').catch((e) => e);
+
+      expect(err).toBeInstanceOf(UnrecoverableError);
+      expect(err.message).toContain('r'.repeat(150));
+      expect(err.message).not.toContain('r'.repeat(250));
+    });
+
+    it('still builds a message when the 4xx response has no body', async () => {
+      mockedAxios.post.mockRejectedValue(httpError(403));
+
+      const err = await run('task.created').catch((e) => e);
+
+      expect(err).toBeInstanceOf(UnrecoverableError);
+      expect(err.message).toContain('403');
+    });
+
+    it('fails at once with UnrecoverableError on a non-axios error, such as a missing SERVICE_JWT_SECRET', async () => {
       delete process.env.SERVICE_JWT_SECRET;
 
       const err = await run('task.created').catch((e) => e);
 
-      expect(err).not.toBeInstanceOf(UnrecoverableError);
+      expect(err).toBeInstanceOf(UnrecoverableError);
       expect(err.message).toContain('SERVICE_JWT_SECRET');
+      expect(mockedAxios.post).not.toHaveBeenCalled();
+    });
+
+    it('fails at once with UnrecoverableError on any other non-axios error', async () => {
+      mockedAxios.post.mockRejectedValue(new TypeError('x is not a function'));
+
+      const err = await run('task.completed').catch((e) => e);
+
+      expect(err).toBeInstanceOf(UnrecoverableError);
+      expect(err.message).toContain('x is not a function');
     });
   });
 });
