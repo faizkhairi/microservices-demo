@@ -19,12 +19,12 @@ describe('SearchController authentication', () => {
   const secret = process.env.JWT_SECRET as string;
   const sign = (
     claims: object,
-    opts: { secret?: string; issuer?: string | null; algorithm?: jwt.Algorithm } = {},
+    opts: { secret?: string; issuer?: string | null; algorithm?: jwt.Algorithm; expiresIn?: number } = {},
   ) =>
     jwt.sign(claims, opts.secret ?? secret, {
       algorithm: opts.algorithm ?? 'HS256',
       ...(opts.issuer === null ? {} : { issuer: opts.issuer ?? 'auth-service' }),
-      expiresIn: '5m',
+      expiresIn: opts.expiresIn ?? 300,
     });
   const accessToken = () => sign({ sub: 'user-1', email: 'u1@example.com' });
 
@@ -73,11 +73,52 @@ describe('SearchController authentication', () => {
     expect(search).toHaveBeenCalledWith('', 'user-1');
   });
 
-  it('does not pass a repeated q on to the search', async () => {
-    const res = await get('/search?q=a&q=b', accessToken());
+  describe('q must be a single string of at most 256 characters', () => {
+    it.each([
+      ['repeated', '/search?q=a&q=b'],
+      ['an object', '/search?q[a]=b'],
+      ['an array', '/search?q[]=a'],
+    ])('returns 400 when q is %s', async (_label, path) => {
+      const res = await get(path, accessToken());
 
-    expect(res.status).toBe(200);
-    expect(search).toHaveBeenCalledWith('', 'user-1');
+      expect(res.status).toBe(400);
+      expect(search).not.toHaveBeenCalled();
+    });
+
+    it('returns 400 when q is longer than 256 characters', async () => {
+      const res = await get(`/search?q=${'a'.repeat(257)}`, accessToken());
+
+      expect(res.status).toBe(400);
+      expect(search).not.toHaveBeenCalled();
+    });
+
+    it('accepts a q of exactly 256 characters', async () => {
+      const res = await get(`/search?q=${'a'.repeat(256)}`, accessToken());
+
+      expect(res.status).toBe(200);
+      expect(search).toHaveBeenCalledWith('a'.repeat(256), 'user-1');
+    });
+  });
+
+  it('rejects an expired token', async () => {
+    const res = await get('/search?q=a', sign({ sub: 'user-1', email: 'u1@example.com' }, { expiresIn: -60 }));
+
+    expect(res.status).toBe(401);
+    expect(search).not.toHaveBeenCalled();
+  });
+
+  it('rejects a token with no sub', async () => {
+    const res = await get('/search?q=a', sign({ email: 'u1@example.com' }));
+
+    expect(res.status).toBe(401);
+    expect(search).not.toHaveBeenCalled();
+  });
+
+  it('rejects a non-Bearer Authorization header', async () => {
+    const res = await fetch(`${base}/search?q=a`, { headers: { authorization: 'Basic x' } });
+
+    expect(res.status).toBe(401);
+    expect(search).not.toHaveBeenCalled();
   });
 
   it('rejects a refresh token', async () => {

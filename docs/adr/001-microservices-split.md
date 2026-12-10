@@ -22,9 +22,9 @@ index. No service reads another service's database. Clients talk to the gateway,
 which proxies the auth, user, task and notification APIs, with two exceptions.
 The WebSocket client in `examples/websocket-client.html` connects to the
 notification service on port 4004 directly, because the gateway proxies HTTP
-only. The search service (port 4005) is also reached directly. `GET /search` requires a
-user access token and searches only that user's tasks (a `userId` query
-parameter is rejected), and every published port is bound to `127.0.0.1`.
+only. The search service (port 4005) is also reached directly. `GET /search`
+requires a user access token and searches only that user's tasks (a `userId`
+query parameter is rejected), and every published port is bound to `127.0.0.1`.
 
 ## Consequences
 
