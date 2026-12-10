@@ -542,7 +542,7 @@ turnkey production system.
 
 **What is tested:** Jest unit tests cover the security- and correctness-sensitive
 logic in each service: auth-service (password hashing, JWT issue/verify, login
-failure paths), api-gateway's circuit breaker (open/fallback/half-open recovery),
+failure paths; its refresh token spec against a real PostgreSQL runs in CI only), api-gateway's circuit breaker (open/fallback/half-open recovery),
 task-service, user-service, and notification-service CRUD with ownership checks,
 queue-worker's job dispatch and failure propagation, and search-service's query
 construction. Trivial passthrough controllers and DTOs are not separately unit
@@ -586,14 +586,31 @@ tested.
   access token that was already issued stays valid until it expires, up to 15
   minutes, including after a logout. Rotated rows stay in the table until they
   expire (7 days by default). Expired rows of every user are deleted in
-  batches of 1000 (at most 5 batches) after a login or refresh has committed,
-  as a best-effort step: a purge failure is logged and never fails the
-  request.
+  batches of 1000 (at most 5 batches) by a purge that a login or refresh
+  starts after it has committed. The purge runs in the background, so the
+  request never waits for it, and only one runs per instance at a time. It
+  picks rows with `FOR UPDATE SKIP LOCKED`, so it never waits on a family
+  delete, and only rows that expired more than a minute ago, so a database
+  clock that runs ahead of the service clock cannot remove a row whose token
+  still verifies. A purge failure is logged and never fails the request.
 - Refresh tokens are stored as SHA-256 hashes, so a leaked database holds no
-  usable token. Tokens stored in plaintext by the previous version no longer
-  match: each affected user gets a 401 once on refresh and signs in again.
-- There is no rate limit on `/auth/*`, at the gateway or in the service (no
-  throttler is installed), so login and refresh attempts are not throttled.
+  usable token. The migration hashes the tokens that the previous version
+  stored in plaintext (`encode(sha256(convert_to("token", 'UTF8')), 'hex')`,
+  the same value the service computes), so existing sessions survive the
+  deploy. During a rolling deploy, pods still on the old image cannot match
+  the hashed rows: their users get a 401 and log in again. Rows that old pods
+  insert after the migration stay plaintext, never match a new pod, and expire
+  within 7 days. Rolling back to the old image signs everyone out once,
+  because it cannot match any hashed row.
+- Neither the gateway nor the auth service rate-limits `/auth/*` (no nginx or
+  ingress rule and no throttler), so login and refresh attempts are not
+  throttled. A refresh holds a pooled database connection while it waits for
+  its family lock. The wait is bounded by the interactive transaction timeout,
+  which this service leaves at Prisma's default of 5 seconds, so a burst of
+  refreshes of one family can occupy connections for that long.
+- The client address in the refresh warnings is `req.ip`: the address of the
+  immediate peer (the gateway when behind it), because the service does not
+  enable Express `trust proxy`.
 - No multi-node deployment testing: the Kubernetes manifests and Helm chart
   are provided and dry-run validated, but have not been exercised against a
   real multi-node cluster under load.
