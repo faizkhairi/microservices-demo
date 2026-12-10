@@ -1,3 +1,6 @@
+import { GUARDS_METADATA } from '@nestjs/common/constants';
+import { TasksModule } from './tasks.module';
+import { TasksHealthController } from './tasks-health.controller';
 import * as http from 'http';
 import { AddressInfo } from 'net';
 import { INestApplication } from '@nestjs/common';
@@ -120,8 +123,8 @@ describe('TasksController authentication', () => {
 
 /**
  * `GET /tasks/health` is a liveness route and must answer without a token, while
- * every task route stays behind the JWT guard. The health route is declared
- * before `GET /tasks/:id`, otherwise ':id' would capture "health".
+ * every task route stays behind the JWT guard. The health route is in its own controller,
+ * registered before TasksController, otherwise `GET /tasks/:id` would capture "health".
  */
 describe('TasksController health route', () => {
   let app: INestApplication;
@@ -138,7 +141,9 @@ describe('TasksController health route', () => {
     };
     const moduleRef = await Test.createTestingModule({
       imports: [PassportModule, JwtModule.register({ secret: getJwtSecret() })],
-      controllers: [TasksController],
+      // The module's own list and order, so the test fails if the health
+      // controller stops being registered ahead of TasksController.
+      controllers: Reflect.getMetadata('controllers', TasksModule),
       providers: [JwtStrategy, { provide: TasksService, useValue: tasksService }],
     }).compile();
     app = moduleRef.createNestApplication();
@@ -175,5 +180,10 @@ describe('TasksController health route', () => {
 
     expect(res.status).toBe(401);
     for (const fn of Object.values(tasksService)) expect(fn).not.toHaveBeenCalled();
+  });
+
+  it('keeps the JWT guard on the whole TasksController, so new routes are guarded by default', () => {
+    expect(Reflect.getMetadata(GUARDS_METADATA, TasksController)).toHaveLength(1);
+    expect(Reflect.getMetadata(GUARDS_METADATA, TasksHealthController)).toBeUndefined();
   });
 });
