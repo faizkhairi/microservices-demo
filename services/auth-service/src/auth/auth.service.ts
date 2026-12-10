@@ -33,16 +33,22 @@ const MAX_LOGGED_CLIENT_VALUE = 200;
 /**
  * Make a client-supplied value safe for one log line: C0 and C1 control
  * characters, the Unicode line and paragraph separators (a newline of any
- * kind would start a forged log line) and the zero width and bidirectional
+ * kind would start a forged log line) and the invisible and bidirectional
  * formatting characters (they hide text or reorder it when the line is read)
  * become spaces, and the length is capped. The caller quotes the result with
  * JSON.stringify, so a quote in the value cannot close the field and start a
  * forged one.
+ *
+ * Node decodes HTTP header bytes as latin1, so a header value never holds a
+ * code point above U+00FF: a UTF-8 U+202E arrives as the three code points
+ * U+00E2, U+0080 and U+00AE. Within a header, the C1 range and U+00AD (soft
+ * hyphen, invisible) are the reachable ones. The ranges above U+00FF guard
+ * callers that pass a string that did not come from a header.
  */
 const forLog = (value: string | undefined) =>
   (value ?? 'unknown')
     // eslint-disable-next-line no-control-regex
-    .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff]/g, ' ')
+    .replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff]/g, ' ')
     .slice(0, MAX_LOGGED_CLIENT_VALUE);
 
 /** The client part of a warning; empty without a context. */

@@ -735,6 +735,10 @@ describe('AuthService', () => {
       ['U+202E right-to-left override', '\u202e'],
       ['U+2066 left-to-right isolate', '\u2066'],
       ['U+FEFF byte order mark', '\ufeff'],
+      ['U+00AD soft hyphen', '\u00ad'],
+      ['U+061C Arabic letter mark', '\u061c'],
+      ['U+2060 word joiner', '\u2060'],
+      ['U+206F nominal digit shapes', '\u206f'],
     ])('replaces %s in the user agent with a space', async (_label, separator) => {
       const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
       prisma.refreshToken.findUnique.mockResolvedValue(null);
