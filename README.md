@@ -582,7 +582,9 @@ tested.
   reuse as well, because the first call already rotated the token: that user
   is signed out too. Rotation and revocation are serialised per family with a
   Postgres advisory lock, so a revocation always sees a successor that a
-  rotation in flight inserted. Revocation covers refresh tokens only: an
+  rotation in flight inserted. A request that cannot get that lock within 2
+  seconds (`lock_timeout`) answers 503 ("Refresh is busy, retry") and changes
+  nothing. Revocation covers refresh tokens only: an
   access token that was already issued stays valid until it expires, up to 15
   minutes, including after a logout. Rotated rows stay in the table until they
   expire (7 days by default). Expired rows of every user are deleted in
@@ -592,12 +594,15 @@ tested.
   picks rows with `FOR UPDATE SKIP LOCKED`, so it never waits on a family
   delete, and only rows that expired more than a minute ago, so a database
   clock that runs ahead of the service clock cannot remove a row whose token
-  still verifies. A purge failure is logged and never fails the request.
+  still verifies. Each purge batch runs with a 5 second `statement_timeout`,
+  so a stuck statement is cancelled instead of blocking later purges on that
+  instance. A purge failure is logged and never fails the request.
 - Refresh tokens are stored as SHA-256 hashes, so a leaked database holds no
   usable token. The migration hashes the tokens that the previous version
   stored in plaintext (`encode(sha256(convert_to("token", 'UTF8')), 'hex')`,
   the same value the service computes), so existing sessions survive the
-  deploy. During a rolling deploy, pods still on the old image cannot match
+  deploy. The statement skips values that are already 64 hex characters, so
+  running it again leaves hashed rows unchanged. During a rolling deploy, pods still on the old image cannot match
   the hashed rows: their users get a 401 and log in again. Rows that old pods
   insert after the migration stay plaintext, never match a new pod, and expire
   within 7 days. Rolling back to the old image signs everyone out once,
@@ -605,9 +610,9 @@ tested.
 - Neither the gateway nor the auth service rate-limits `/auth/*` (no nginx or
   ingress rule and no throttler), so login and refresh attempts are not
   throttled. A refresh holds a pooled database connection while it waits for
-  its family lock. The wait is bounded by the interactive transaction timeout,
-  which this service leaves at Prisma's default of 5 seconds, so a burst of
-  refreshes of one family can occupy connections for that long.
+  its family lock. The wait is bounded by `lock_timeout` of 2 seconds, after
+  which the request answers 503, so a burst of refreshes of one family can
+  occupy connections for at most that long each.
 - The client address in the refresh warnings is `req.ip`: the address of the
   immediate peer (the gateway when behind it), because the service does not
   enable Express `trust proxy`.
