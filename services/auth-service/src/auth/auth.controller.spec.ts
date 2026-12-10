@@ -6,6 +6,7 @@ import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuthModule } from './auth.module';
+import { AuthService } from './auth.service';
 import { getJwtSecret } from './jwt-secret';
 
 /**
@@ -49,14 +50,16 @@ function createFakePrisma() {
     // behaviour (advisory lock, call order, rollback) is pinned by the
     // in-memory table in auth.service.spec.ts, not here.
     $transaction: async <T>(fn: (tx: any) => Promise<T>) => fn(fake),
-    // The advisory lock is a no-op here; the purge deletes expired rows.
+    // The advisory lock is a no-op here; the purge deletes rows that expired
+    // more than a minute ago, like the real statement.
     $executeRaw: async (strings: TemplateStringsArray) => {
       const sql = strings.join('?');
       if (!sql.includes('DELETE FROM "refresh_tokens"')) return 0;
       await tick();
       let count = 0;
+      const cutoff = new Date(Date.now() - 60_000);
       for (let i = refreshTokens.length - 1; i >= 0; i--) {
-        if (refreshTokens[i].expiresAt < new Date()) {
+        if (refreshTokens[i].expiresAt < cutoff) {
           refreshTokens.splice(i, 1);
           count++;
         }
@@ -155,6 +158,12 @@ describe('Auth endpoints over HTTP', () => {
   let app: INestApplication;
   let port: number;
   let prisma: ReturnType<typeof createFakePrisma>;
+  let authService: AuthService;
+
+  /** The purge runs in the background after a login or refresh: wait for it. */
+  const purgeDone = async () => {
+    await authService['purgeInFlight'];
+  };
 
   beforeAll(async () => {
     prisma = createFakePrisma();
@@ -173,6 +182,7 @@ describe('Auth endpoints over HTTP', () => {
     app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
     await app.listen(0);
     port = (app.getHttpServer().address() as AddressInfo).port;
+    authService = app.get(AuthService);
   });
 
   // Spies on Logger.prototype must never outlive the test that made them, even
@@ -188,11 +198,11 @@ describe('Auth endpoints over HTTP', () => {
   function call(
     method: string,
     path: string,
-    opts: { token?: string; body?: unknown } = {},
+    opts: { token?: string; body?: unknown; headers?: Record<string, string> } = {},
   ): Promise<{ status: number; json: any }> {
     return new Promise((resolve, reject) => {
       const data = opts.body === undefined ? undefined : JSON.stringify(opts.body);
-      const headers: Record<string, string | number> = {};
+      const headers: Record<string, string | number> = { ...opts.headers };
       if (opts.token) headers.authorization = `Bearer ${opts.token}`;
       if (data !== undefined) {
         headers['content-type'] = 'application/json';
@@ -291,7 +301,11 @@ describe('Auth endpoints over HTTP', () => {
     ).toBe(200);
   });
 
-  it('answers one of two concurrent refreshes with 200 and the other with 401, not 500, and revokes the family as reuse', async () => {
+  // The fake has no locks and no isolation, so this checks the HTTP outcome of
+  // two concurrent refreshes (200 then 401, no rows left), not database
+  // isolation. The advisory lock is pinned in auth.service.spec.ts and run
+  // against a real Postgres in auth.service.pg.spec.ts.
+  it('HTTP outcome of two concurrent refreshes of one token: one 200, one 401 (not 500), and no rows left for the user', async () => {
     const { refreshToken, user } = await registerAndLogin('race@example.com');
     // Hold both lookups until both requests have arrived, so both read the
     // row before either consumes it. Without this the second request can
@@ -372,6 +386,44 @@ describe('Auth endpoints over HTTP', () => {
       (await call('POST', '/auth/refresh', { body: { refreshToken: other.json.refreshToken } }))
         .status,
     ).toBe(200);
+  });
+
+  it('puts the client address and user agent of a replayed refresh request in the reuse warning, and never the token or its hash', async () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+    const { refreshToken: first } = await registerAndLogin('context@example.com');
+    await call('POST', '/auth/refresh', { body: { refreshToken: first } });
+
+    const replay = await call('POST', '/auth/refresh', {
+      body: { refreshToken: first },
+      headers: { 'user-agent': 'demo-client/3.1' },
+    });
+
+    expect(replay.status).toBe(401);
+    expect(warn).toHaveBeenCalledTimes(1);
+    const message = String(warn.mock.calls[0][0]);
+    expect(message).toContain('Refresh token reuse');
+    // The request came from the loopback address; Express may report it as
+    // an IPv4-mapped IPv6 address.
+    expect(message).toMatch(/ip (::ffff:)?127\.0\.0\.1,/);
+    expect(message).toContain('demo-client/3.1');
+    expect(message).not.toContain(first);
+    expect(message).not.toContain(sha(first));
+  });
+
+  it('puts the client in the not-found warning of a refresh after logout', async () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+    const { refreshToken } = await registerAndLogin('context-gone@example.com');
+    await call('POST', '/auth/logout', { body: { refreshToken } });
+
+    const res = await call('POST', '/auth/refresh', {
+      body: { refreshToken },
+      headers: { 'user-agent': 'demo-client/3.1' },
+    });
+
+    expect(res.status).toBe(401);
+    const message = String(warn.mock.calls[0][0]);
+    expect(message).toContain('Refresh token not found');
+    expect(message).toContain('demo-client/3.1');
   });
 
   it('does not revoke other users when a token is replayed', async () => {
@@ -560,13 +612,16 @@ describe('Auth endpoints over HTTP', () => {
   it("purges every user's expired refresh rows on login and on refresh", async () => {
     const a = await registerAndLogin('purge-a@example.com');
     const b = await registerAndLogin('purge-b@example.com');
+    // Expired more than the one minute margin the purge keeps.
     const expiredRow = (id: string, userId: string) => ({
       id,
       token: `${id}-token`,
       userId,
-      expiresAt: new Date(Date.now() - 60_000),
+      expiresAt: new Date(Date.now() - 120_000),
     });
     const ids = () => prisma.refreshTokens.map((r) => r.id);
+    // A purge left over from the logins above would swallow the next start.
+    await purgeDone();
     prisma.refreshTokens.push(expiredRow('old-a1', a.user.id), expiredRow('old-b1', b.user.id));
 
     const login = await call('POST', '/auth/login', {
@@ -574,6 +629,8 @@ describe('Auth endpoints over HTTP', () => {
     });
 
     expect(login.status).toBe(200);
+    // The purge is not part of the request: wait for it before looking.
+    await purgeDone();
     expect(ids()).not.toContain('old-a1');
     // Another user's expired row goes too: rotated rows stay until they
     // expire, so a per-user purge would leave inactive users' rows for ever.
@@ -583,11 +640,13 @@ describe('Auth endpoints over HTTP', () => {
     expect(prisma.refreshTokens.filter((r) => r.userId === b.user.id)).toHaveLength(1);
 
     prisma.refreshTokens.push(expiredRow('old-a2', a.user.id), expiredRow('old-b2', b.user.id));
+    await purgeDone();
     const refreshed = await call('POST', '/auth/refresh', {
       body: { refreshToken: login.json.refreshToken },
     });
 
     expect(refreshed.status).toBe(200);
+    await purgeDone();
     expect(ids()).not.toContain('old-a2');
     expect(ids()).not.toContain('old-b2');
     // A rotated row that has not expired yet is kept: it is what makes a

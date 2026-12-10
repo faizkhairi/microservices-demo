@@ -21,6 +21,32 @@ const REFRESH_TOKEN_TYP = 'refresh';
 const PURGE_BATCH_SIZE = 1000;
 const PURGE_MAX_BATCHES = 5;
 
+/** Where a request came from, for log lines only. Never used for a decision. */
+export interface RequestContext {
+  ip?: string;
+  userAgent?: string;
+}
+
+/** Longest client value written to a log line. */
+const MAX_LOGGED_CLIENT_VALUE = 200;
+
+/**
+ * Make a client-supplied value safe for one log line: control characters (a
+ * newline would start a forged log line) become spaces and the length is
+ * capped.
+ */
+const forLog = (value: string | undefined) =>
+  (value ?? 'unknown')
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .slice(0, MAX_LOGGED_CLIENT_VALUE);
+
+/** The client part of a warning; empty without a context. */
+const describeClient = (context?: RequestContext) =>
+  context
+    ? ` (ip ${forLog(context.ip)}, user agent "${forLog(context.userAgent)}")`
+    : '';
+
 /**
  * Refresh tokens are stored as the hex SHA-256 of the token string, never the
  * string itself, so a leaked database (or backup) holds no usable token. The
@@ -32,6 +58,9 @@ const hashToken = (token: string) => createHash('sha256').update(token).digest('
 @Injectable()
 export class AuthService {
   private readonly logger = new Logger(AuthService.name);
+
+  /** The purge started by this instance that has not finished yet, if any. */
+  private purgeInFlight: Promise<void> | null = null;
 
   constructor(
     private prisma: PrismaService,
@@ -99,7 +128,7 @@ export class AuthService {
 
     // Generate tokens
     const tokens = await this.generateTokens(this.prisma, user.id, user.email);
-    await this.purgeExpired();
+    this.startPurge();
 
     return {
       message: 'Login successful',
@@ -143,10 +172,14 @@ export class AuthService {
    * revocation) is only a 401 and a warning: with no row there is no family
    * to revoke. Tokens are looked up by their SHA-256 hash.
    *
+   * `context` (client address and user agent) is added to the warnings so a
+   * revocation can be traced. It is only logged, and the token and its hash
+   * never are.
+   *
    * Revocation applies to refresh tokens only. An access token that was
    * already issued stays valid until its own expiry, 15 minutes by default.
    */
-  async refreshTokens(refreshToken: string) {
+  async refreshTokens(refreshToken: string, context?: RequestContext) {
     // The token must be a genuine refresh token: valid signature and expiry,
     // and the `refresh` marker, so an access token cannot be replayed here.
     let claims: { sub?: string; typ?: string };
@@ -206,10 +239,11 @@ export class AuthService {
         return { kind: 'reused' as const, familyId: storedToken.familyId };
       }
 
-      // Defence in depth: verify() above already rejects an expired JWT, and
-      // the row expires with it. This only matters if the stored expiry and
-      // the token's own exp ever disagree. An expired row is never marked
-      // rotated; the purge removes it.
+      // Defensive and unreachable in normal operation: the row's expiresAt is
+      // the token's own exp, and verify() above already rejected an expired
+      // JWT. It only matters if the two ever disagree. An expired row is never
+      // marked rotated; the purge removes it. The caller gets the same 401 as
+      // for every other refresh failure.
       if (storedToken.expiresAt < new Date()) {
         return { kind: 'expired' as const };
       }
@@ -236,27 +270,25 @@ export class AuthService {
       return { kind: 'rotated' as const, tokens };
     });
 
-    // The user id and family id are logged, never the token itself.
+    // The user id, family id and client are logged, never the token or its hash.
     if (outcome.kind === 'not-found') {
       this.logger.warn(
-        `Refresh token not found for user ${userId} (logged out or revoked)`,
+        `Refresh token not found for user ${userId} (logged out or revoked)${describeClient(context)}`,
       );
     }
     if (outcome.kind === 'reused') {
       this.logger.warn(
-        `Refresh token reuse for user ${userId}: family ${outcome.familyId} revoked`,
+        `Refresh token reuse for user ${userId}: family ${outcome.familyId} revoked${describeClient(context)}`,
       );
       throw new UnauthorizedException('Invalid refresh token');
-    }
-    if (outcome.kind === 'expired') {
-      throw new UnauthorizedException('Refresh token expired');
     }
     if (outcome.kind !== 'rotated') {
       throw new UnauthorizedException('Invalid refresh token');
     }
 
-    // After the commit and best effort: a purge problem never fails a refresh.
-    await this.purgeExpired();
+    // The transaction has committed. The purge runs in the background, so the
+    // caller never waits for it and a purge problem never fails a refresh.
+    this.startPurge();
 
     return {
       message: 'Token refreshed successfully',
@@ -392,25 +424,50 @@ export class AuthService {
   }
 
   /**
-   * Delete expired rows of every user, after the login or refresh has
-   * committed and outside its transaction. Rotated rows now stay until they
-   * expire, so a per-user purge would let an inactive user's rows pile up for
-   * ever. The table is bounded by the refresh token lifetime (7 days by
-   * default); the delete is served by the expiresAt index and runs in small
-   * batches so it never holds a long lock. Nothing else removes the rows
-   * (@nestjs/schedule is not a dependency of this service).
+   * Start a purge without waiting for it. Only one runs per instance: while
+   * one is in flight another call does nothing, so a burst of logins cannot
+   * pile up purges on the pool. purgeExpired never rejects, so the promise
+   * needs no catch here.
+   */
+  private startPurge() {
+    if (this.purgeInFlight) return;
+    this.purgeInFlight = this.purgeExpired().finally(() => {
+      this.purgeInFlight = null;
+    });
+  }
+
+  /**
+   * Delete expired rows of every user. It is started after a login or refresh
+   * has committed, outside its transaction and without being awaited (see
+   * startPurge). Rotated rows now stay until they expire, so a per-user purge
+   * would let an inactive user's rows pile up for ever. The table is bounded
+   * by the refresh token lifetime (7 days by default); the delete is served by
+   * the expiresAt index and runs in small batches so it never holds a long
+   * lock. Nothing else removes the rows (@nestjs/schedule is not a dependency
+   * of this service).
+   *
+   * The batch is picked with FOR UPDATE SKIP LOCKED, so the purge never waits
+   * for a row that a family delete or a rotation holds (no lock wait, so no
+   * deadlock with them) and two purges on different instances take different
+   * rows. Only rows that expired more than a minute ago are deleted. The
+   * database clock is compared with `expiresAt`, which was computed from the
+   * application clock, and a JWT verifies until its exp by the application
+   * clock, so a database clock ahead by less than the margin cannot remove a
+   * row whose token still verifies.
    *
    * Best effort: a failure is logged and swallowed, because a purge problem
    * must never fail a login or a refresh. `expiresAt` is a timestamp without
    * time zone holding UTC, so the clock is converted to UTC before comparing.
    */
-  private async purgeExpired() {
+  private async purgeExpired(): Promise<void> {
     try {
       for (let batch = 0; batch < PURGE_MAX_BATCHES; batch++) {
         const deleted = await this.prisma.$executeRaw`
           DELETE FROM "refresh_tokens" WHERE "id" IN (
             SELECT "id" FROM "refresh_tokens"
-            WHERE "expiresAt" < (now() AT TIME ZONE 'UTC') LIMIT ${PURGE_BATCH_SIZE}
+            WHERE "expiresAt" < (now() AT TIME ZONE 'UTC') - interval '1 minute'
+            ORDER BY "expiresAt" LIMIT ${PURGE_BATCH_SIZE}
+            FOR UPDATE SKIP LOCKED
           )`;
         if (deleted < PURGE_BATCH_SIZE) break;
       }
