@@ -379,8 +379,8 @@ KAFKA_BROKERS=kafka:29092
 2. **`task.completed`**: Send a congratulations notification
 
 Jobs are retried: each is added with `attempts: 8` and an exponential `backoff`
-with a 2 s base and jitter 0.5, about 3 minutes in total on average and 4 at
-most, and each call has a 10 s timeout. A 4xx response other than 408 and 429, or
+with a 2 s base and jitter 0.5, about 2 to 4 minutes in total (127 s to 254 s), about 3 on
+average, and each call has a 10 s timeout. A 4xx response other than 408 and 429, or
 an error that is not an HTTP error, fails the job at once (`UnrecoverableError`).
 The send route dedupes by event id (`queue:<job id>`) and answers a repeat with
 `{ id, deduped: true }` (409 if the id belongs to another user), so the realtime

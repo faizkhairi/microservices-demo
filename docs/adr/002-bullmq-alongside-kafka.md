@@ -33,7 +33,7 @@ services consume in their own consumer groups.
 - Jobs are retried. Each job is added with `attempts: 8` and an exponential
   `backoff` with a 2 s base and jitter 0.5 (waits of 2, 4, 8 ... 128 s, each
   cut by up to half), so a failing notification call is retried for about
-  3 minutes on average and 4 at most. Each call has a 10 s timeout. The worker
+  2 to 4 minutes (127 s to 254 s), about 3 on average. Each call has a 10 s timeout. The worker
   rethrows the error so BullMQ retries it. It throws BullMQ's
   `UnrecoverableError` for a 4xx response other than 408 and 429, and for an
   error that is not an HTTP error at all (for example a missing
