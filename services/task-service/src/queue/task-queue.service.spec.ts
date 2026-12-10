@@ -63,7 +63,8 @@ describe('TaskQueueService', () => {
     });
 
     it('sets no default attempts on the queue itself', () => {
-      const queueOptions = (Queue as unknown as jest.Mock).mock.calls.at(-1)?.[1] as
+      const queueCalls = (Queue as unknown as jest.Mock).mock.calls;
+      const queueOptions = queueCalls[queueCalls.length - 1]?.[1] as
         | { defaultJobOptions?: Record<string, unknown> }
         | undefined;
 
