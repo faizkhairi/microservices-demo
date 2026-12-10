@@ -49,7 +49,7 @@ async function bootstrap() {
   await app.listen(port);
 
   console.log(`🔔 Notification Service running on http://localhost:${port}`);
-  console.log(`📨 Kafka consumer subscribed to task.created, task.updated, task.deleted`);
+  console.log(`📨 Kafka consumer subscribed to task.updated, task.deleted`);
   console.log(`🔌 WebSocket namespace: ws://localhost:${port}/notifications`);
 }
 

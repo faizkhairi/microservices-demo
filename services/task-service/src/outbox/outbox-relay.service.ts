@@ -11,7 +11,7 @@ export interface OutboxRow {
   channel: 'KAFKA' | 'BULLMQ';
   eventType: string;
   aggregateId: string;
-  payload: Record<string, string>;
+  payload: Record<string, string | boolean>;
   attempts: number;
   /** Per-task publish order (BIGSERIAL). Sent to consumers as a number. */
   seq?: bigint | number | null;
@@ -320,7 +320,11 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async dispatch(row: OutboxRow): Promise<void> {
-    const { userId, taskId, title } = row.payload;
+    // Only the KAFKA task.updated payload carries a boolean; the BullMQ job
+    // payloads are strings, so the coercion below is a no-op for them.
+    const userId = String(row.payload.userId);
+    const taskId = String(row.payload.taskId);
+    const title = String(row.payload.title);
 
     if (row.channel === 'KAFKA') {
       // seq lets consumers version their writes, so a late copy of an older

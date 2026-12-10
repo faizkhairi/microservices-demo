@@ -60,7 +60,7 @@ async function main() {
 
   const notificationPromise = waitForEvent(socket, 'notification');
 
-  console.log('4) Creating task (Kafka -> notification -> WebSocket)...');
+  console.log('4) Creating task (queue worker -> notification -> WebSocket)...');
   const taskRes = await fetch(`${TASK_URL}/tasks`, {
     method: 'POST',
     headers: {

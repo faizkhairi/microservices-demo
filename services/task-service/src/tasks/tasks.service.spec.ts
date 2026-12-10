@@ -249,7 +249,13 @@ describe('TasksService', () => {
             channel: 'KAFKA',
             eventType: 'task.updated',
             aggregateId: 'task-1',
-            payload: { userId: ownerId, taskId: 'task-1', title: 'Renamed', status: TaskStatus.PENDING },
+            payload: {
+              userId: ownerId,
+              taskId: 'task-1',
+              title: 'Renamed',
+              status: TaskStatus.PENDING,
+              becameCompleted: false,
+            },
           },
         ],
       });
@@ -283,6 +289,13 @@ describe('TasksService', () => {
           'KAFKA:task.updated',
         ]);
         expect(rows[0].payload).toEqual({ userId: ownerId, taskId: 'task-1', title: 'Write tests' });
+        expect(rows[1].payload).toEqual({
+          userId: ownerId,
+          taskId: 'task-1',
+          title: 'Write tests',
+          status: TaskStatus.COMPLETED,
+          becameCompleted: true,
+        });
       });
 
       it('adds no completion job when the task is already completed in the database', async () => {
