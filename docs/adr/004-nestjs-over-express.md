@@ -24,8 +24,11 @@ module, and providers are replaced with mocks at the module boundary.
   new service is quick to read.
 - Dependency injection makes the unit tests straightforward: Prisma, Kafka
   and queue clients are replaced with mocks without patching modules.
-- Cross-cutting concerns (guards, interceptors, pipes) have a defined place.
-  The gateway's metrics interceptor is an example.
+- Cross-cutting concerns (guards, middleware, pipes) have a defined place.
+  The notification service's `service-jwt` guard and the gateway's metrics
+  middleware are examples. The metrics are middleware, not an interceptor,
+  because an interceptor only runs once a handler has matched and would miss
+  the 404 for an unknown path.
 - NestJS is still Express underneath here, so Express behaviour leaks
   through. For example, wildcard route syntax in a controller is handled by
   the Express version's path matcher, not by NestJS, and has to be tested

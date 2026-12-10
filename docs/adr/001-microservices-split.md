@@ -18,10 +18,13 @@ Run one deployable per bounded area: `api-gateway`, `auth-service`,
 `queue-worker`. Each service has its own `package.json`, its own Dockerfile
 and its own tests. Services that persist relational data (auth, user, task,
 notification) own a separate PostgreSQL database; search owns an Elasticsearch
-index. No service reads another service's database. Browsers talk to the gateway,
-which proxies to the services, with one exception: the WebSocket client in
-`examples/websocket-client.html` connects to the notification service on port
-4004 directly, because the gateway proxies HTTP only.
+index. No service reads another service's database. Clients talk to the gateway,
+which proxies the auth, user, task and notification APIs, with two exceptions.
+The WebSocket client in `examples/websocket-client.html` connects to the
+notification service on port 4004 directly, because the gateway proxies HTTP
+only. The search service (port 4005) is also reached directly: it has no
+authentication, so it is for local use only and every published port is bound
+to `127.0.0.1`.
 
 ## Consequences
 

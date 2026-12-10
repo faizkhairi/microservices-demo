@@ -1,8 +1,8 @@
 # Architecture Decision Records
 
 Short records of the decisions that shape this repository: what was decided,
-why, and what it costs. Each record uses the same four sections: Context,
-Decision, Consequences, Alternatives.
+why, and what it costs. Each record has Context, Decision, Consequences and
+Alternatives sections, and may add Known limitations.
 
 | # | Decision |
 |---|----------|
