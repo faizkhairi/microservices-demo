@@ -50,7 +50,7 @@ export class AuthController {
 
   /**
    * POST /auth/logout
-   * Logout user by deleting refresh token
+   * Logout user: revokes the token's family
    */
   @Post('logout')
   @HttpCode(HttpStatus.OK)
