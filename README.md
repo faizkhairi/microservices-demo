@@ -51,11 +51,12 @@ Every published port is bound to `127.0.0.1`. The Search Service is unauthentica
 |-----------|---------|
 | **4x PostgreSQL 16** | One database per service (microservices pattern) |
 | **Redis 7** | BullMQ job queue + cache-aside reads |
-| **Kafka + Zookeeper** | Event streaming bus (`task.events` topic) |
+| **Kafka + Zookeeper** | Event streaming bus (`task.created`, `task.updated` and `task.deleted` topics) |
 | **Elasticsearch 8** | Full-text search index, synced via Kafka |
 | **Prometheus + Grafana** | Metrics scraping and dashboards |
+| **Jaeger** | Trace backend and UI (OpenTelemetry, OTLP over HTTP) |
 | **Mailpit** | Email testing in development |
-| **Docker Compose** | Orchestrating 17 containers |
+| **Docker Compose** | Orchestrating 19 containers |
 | **Kubernetes manifests** | Production deployment (`k8s/` + Helm chart) |
 
 ---
@@ -96,6 +97,9 @@ docker compose up --build
 # Services will be available at:
 # - API Gateway: http://localhost:4000
 # - Mailpit UI: http://localhost:8025 (email testing)
+# - Jaeger UI: http://localhost:16686 (traces)
+# - Prometheus: http://localhost:9090
+# - Grafana: http://localhost:3001 (password from GRAFANA_ADMIN_PASSWORD)
 ```
 
 **First-time setup:** Docker will build all 7 services + databases. This takes ~5-10 minutes.
@@ -117,9 +121,10 @@ docker compose up --build
 
 ### DevOps & Observability
 - **Docker**: Containerization
-- **Docker Compose**: Multi-container orchestration (17 containers)
+- **Docker Compose**: Multi-container orchestration (19 containers)
 - **Kubernetes + Helm**: Production deployment manifests and chart
 - **Prometheus + Grafana**: Metrics scraping and dashboards
+- **OpenTelemetry + Jaeger**: Distributed tracing with span redaction
 - **GitHub Actions**: CI/CD pipeline
 - **Mailpit**: Email testing (catches all emails in dev)
 
@@ -214,9 +219,10 @@ npm test
 
 ### Message-Driven Architecture
 - ✅ **BullMQ + Redis**: Async job processing; jobs run once, no retry or dead-letter queue is configured (see ADR 002)
-- ✅ **Kafka event bus**: `task.created` / `task.updated` / `task.deleted` topic consumed by Notification and Search services independently
+- ✅ **Kafka event bus**: `task.created`, `task.updated` and `task.deleted` topics consumed by the Notification and Search services independently
+- ✅ **Transactional outbox**: Task Service writes each change and its events in one database transaction. A relay publishes them to Kafka and BullMQ at least once, retrying with backoff and dead-lettering after repeated failures. Consumers drop repeats (see ADR 005 and "Outbox operations" below)
 - ✅ **Real-time notifications**: Socket.IO WebSocket gateway pushes in-app alerts on Kafka events
-- ✅ **Decoupled services**: Task Service publishes events; it never calls Notification or Search directly
+- ✅ **Decoupled services**: Task Service publishes events through the outbox; it never calls Notification or Search directly
 
 ### Search & Caching
 - ✅ **Elasticsearch full-text search**: Search Service indexes tasks via Kafka consumer, exposes `GET /search?q=` on port 4005 directly (not routed through the gateway)
@@ -224,14 +230,14 @@ npm test
 
 ### Resilience
 - ✅ **Circuit breaker (opossum)**: API Gateway trips a per-service circuit when a service is unreachable, times out or answers 502/503/504 (at least half of the calls failing once 10 have been seen); other statuses, 500 included, pass through and do not count. Exposes `GET /health/circuit`
-- ✅ **Health checks**: Every service has a `/health` endpoint
+- ✅ **Health checks**: Every service that listens on HTTP has a `/health` endpoint (the queue worker has none)
 
 ### Security
 - ✅ **JWT authentication**: Stateless auth with 15-minute access tokens, HS256 only
 - ✅ **Refresh tokens**: 7-day expiration for secure re-authentication
 - ✅ **Refresh rotation**: Each refresh token works once. A token with a valid signature but no stored row gets a 401 and a warning with the user id, and nothing else is revoked. The cause is unknown: it could be a logout, a double submit or a replay
 - ✅ **Bcrypt password hashing**: Industry-standard (salt rounds: 10)
-- ✅ **Owner-only access**: Users can only access their own data
+- ✅ **Ownership checks**: Tasks and notifications are scoped to their owner, and a profile can only be updated or deleted by its owner. Any signed-in user can read any profile (`GET /users`, `GET /users/:id`)
 
 ### Observability
 - ✅ **Prometheus metrics**: `/metrics` endpoint on API Gateway in Prometheus format (request rate, latency histograms); Prometheus scrapes only that service
@@ -403,14 +409,11 @@ docker compose up
 
 ### Staging/Production
 
-**Option 1: Docker Compose on VPS**
-```bash
-# On server (Ubuntu/Debian)
-docker compose -f docker-compose.prod.yml up -d
+**Option 1: Docker Compose on a single host**
 
-# Services use production environment variables
-# PostgreSQL, Redis, and services run in containers
-```
+The repository ships one compose file, `docker-compose.yml`, written for local
+use: it publishes every port on `127.0.0.1` and has no production profile. A
+single-host deployment would need its own compose file and secrets handling.
 
 **Option 2: Kubernetes (EKS/GKE/AKS)**
 ```bash
@@ -419,16 +422,18 @@ kubectl apply --dry-run=client -R -f k8s/
 
 # Deploy to a real cluster. JWT_SECRET (32 characters or more) is required:
 # auth, user, task and notification services refuse to start without it.
+# SERVICE_JWT_SECRET (also 32 or more, and different from JWT_SECRET) is
+# required by queue-worker and notification-service.
 # Copy k8s/secrets/app-secrets.yaml.example to k8s/secrets/app-secrets.yaml,
-# set JWT_SECRET and the database URLs, and apply it before the deployments.
+# set both secrets and the database URLs, and apply it before the deployments.
 # Order: namespace first, then the Secret and ConfigMap the pods read, then the rest.
 kubectl apply -f k8s/namespace.yaml
 kubectl apply -f k8s/secrets/app-secrets.yaml
 kubectl apply -f k8s/configmaps/
 kubectl apply -R -f k8s/
 
-# Or via Helm: secrets.jwtSecret and the four secrets.*DatabaseUrl values have
-# no default, and rendering fails until they are set (keep them in a values file
+# Or via Helm: secrets.jwtSecret, secrets.serviceJwtSecret and the four
+# secrets.*DatabaseUrl values have no default, and rendering fails until they are set (keep them in a values file
 # outside git, here secrets.values.yaml)
 helm lint helm/microservices-demo/ -f secrets.values.yaml
 helm install microservices-demo helm/microservices-demo/ -n microservices-demo --create-namespace \
@@ -448,7 +453,7 @@ helm install microservices-demo helm/microservices-demo/ -n microservices-demo -
 ```
 1. Client submits the registration form
    ↓
-2. POST /auth/register → API Gateway
+2. POST /api/auth/register → API Gateway
    ↓
 3. API Gateway → Auth Service
    ↓
@@ -461,19 +466,23 @@ helm install microservices-demo helm/microservices-demo/ -n microservices-demo -
 ```
 1. Client creates a task
    ↓
-2. POST /tasks → API Gateway (forwards the Authorization header; the Task Service validates it)
+2. POST /api/tasks → API Gateway (forwards the Authorization header; the Task Service validates it)
    ↓
 3. API Gateway → Task Service
    ↓
-4. Task Service:
+4. Task Service, in one database transaction:
    - Saves task to task_db
-   - Publishes "task.created" job to BullMQ
+   - Writes two outbox rows: a BullMQ "task.created" job and a Kafka "task.created" event
    ↓
-5. Queue Worker (background):
+5. Outbox relay (inside Task Service, polls about once a second):
+   - Enqueues the job in Redis and publishes the event to Kafka, then marks each row sent
+   - Retries a failed row with backoff and dead-letters it after the last attempt
+   ↓
+6. Queue Worker (background):
    - Picks up job from Redis
-   - Calls Notification Service
+   - Calls Notification Service with a short-lived service token
    ↓
-6. Notification Service:
+7. Notification Service:
    - Saves notification to notification_db
    - Publishes live update via Socket.IO (`/notifications` namespace)
    - Sends email via Mailpit (when email channel is used)
@@ -512,10 +521,10 @@ Try it locally with `examples/websocket-client.html`.
 ## 🎯 What This Demonstrates
 
 ✅ **Microservices expertise**: Service decomposition, API Gateway, database per service
-✅ **Message-driven architecture**: BullMQ job queues + Kafka event streaming for async processing
+✅ **Message-driven architecture**: BullMQ job queues + Kafka event streaming, published through a transactional outbox
 ✅ **Search & caching**: Elasticsearch full-text search, Redis cache-aside with invalidation
 ✅ **Resilience patterns**: Circuit breaker (opossum) to prevent cascading failures
-✅ **Observability**: Prometheus metrics + Grafana dashboards
+✅ **Observability**: Prometheus metrics + Grafana dashboards + OpenTelemetry traces in Jaeger
 ✅ **Modern stack mastery**: NestJS, Prisma, PostgreSQL, Redis, Kafka, Elasticsearch
 ✅ **DevOps capabilities**: Docker Compose, Kubernetes manifests, Helm chart
 ✅ **Enterprise patterns**: JWT auth, circuit breaking, health checks
