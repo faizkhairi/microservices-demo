@@ -4,7 +4,6 @@ import {
   ConflictException,
   UnauthorizedException,
   NotFoundException,
-  ServiceUnavailableException,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Prisma } from '@prisma/client';
@@ -33,15 +32,17 @@ const MAX_LOGGED_CLIENT_VALUE = 200;
 
 /**
  * Make a client-supplied value safe for one log line: C0 and C1 control
- * characters and the Unicode line and paragraph separators (a newline of any
- * kind would start a forged log line) become spaces and the length is capped.
- * The caller quotes the result with JSON.stringify, so a quote in the value
- * cannot close the field and start a forged one.
+ * characters, the Unicode line and paragraph separators (a newline of any
+ * kind would start a forged log line) and the zero width and bidirectional
+ * formatting characters (they hide text or reorder it when the line is read)
+ * become spaces, and the length is capped. The caller quotes the result with
+ * JSON.stringify, so a quote in the value cannot close the field and start a
+ * forged one.
  */
 const forLog = (value: string | undefined) =>
   (value ?? 'unknown')
     // eslint-disable-next-line no-control-regex
-    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, ' ')
+    .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff]/g, ' ')
     .slice(0, MAX_LOGGED_CLIENT_VALUE);
 
 /** The client part of a warning; empty without a context. */
@@ -182,7 +183,7 @@ export class AuthService {
    * because it may have changed or gone while waiting.
    *
    * A refresh that cannot get the family lock within 2 seconds (lock_timeout)
-   * answers 503 and changes nothing; the client retries.
+   * answers 409 and changes nothing; the client retries.
    *
    * A genuine refresh token with no row (removed by a logout or an earlier
    * revocation) is only a 401 and a warning: with no row there is no family
@@ -234,7 +235,7 @@ export class AuthService {
         return { kind: 'not-found' as const };
       }
 
-      await this.lockFamily(tx, found.familyId);
+      await this.lockFamily(tx, found.familyId, 'Refresh already in progress, retry');
 
       // Read again under the lock: a concurrent rotation or logout may have
       // changed the row, or removed it, while this request waited.
@@ -336,7 +337,7 @@ export class AuthService {
       if (!storedToken) {
         return;
       }
-      await this.lockFamily(tx, storedToken.familyId);
+      await this.lockFamily(tx, storedToken.familyId, 'Logout already in progress, retry');
       await tx.refreshToken.deleteMany({
         where: { familyId: storedToken.familyId },
       });
@@ -432,26 +433,34 @@ export class AuthService {
    * that a rotation inserted. `hashtext` maps the family id to an int; two
    * families sharing a hash only wait for each other, which is harmless.
    *
-   * The wait is bounded by `lock_timeout` (2 seconds, set for the rest of the
-   * transaction), which Postgres also applies to advisory lock waits. A wait
-   * that runs out is answered with a 503 and the caller retries: it is not a
-   * token problem, so it is neither a 401 nor a revocation, and the
-   * transaction rolls back with nothing changed. Without the bound a waiter
-   * would hold its pooled connection until the Prisma interactive transaction
-   * timeout (5 seconds by default) cancelled it.
+   * The wait is bounded by `lock_timeout` (2 seconds), which Postgres also
+   * applies to advisory lock waits. `SET LOCAL` lasts until the transaction
+   * ends, so the setting is put back to the default as soon as the lock is
+   * held: only the advisory wait is bounded, and a later row lock wait (the
+   * family delete, the rotation update) is not cut short by it. A wait that
+   * runs out is answered with 409 and the caller retries: another request for
+   * the same family is in progress. It is not a token problem, so it is
+   * neither a 401 nor a revocation, and the transaction rolls back with
+   * nothing changed. It is a 409 and not a 503 because the API gateway keeps
+   * one circuit breaker per downstream service and counts 502, 503 and 504 as
+   * failures, so one busy family would count against the whole auth service.
+   * Without the bound a waiter would hold its pooled connection until the
+   * Prisma interactive transaction timeout (5 seconds by default) cancelled
+   * it.
    *
    * `$executeRaw`, not `$queryRaw`: the function returns void, which
    * `$queryRaw` cannot deserialize, while `$executeRaw` discards the result.
    */
-  private async lockFamily(tx: Prisma.TransactionClient, familyId: string) {
+  private async lockFamily(tx: Prisma.TransactionClient, familyId: string, busyMessage: string) {
     await tx.$executeRaw`SET LOCAL lock_timeout = '2s'`;
     try {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${familyId}))`;
     } catch (err) {
       if (!isLockTimeout(err)) throw err;
       this.logger.warn(`Timed out waiting for the lock of token family ${familyId}`);
-      throw new ServiceUnavailableException('Refresh is busy, retry');
+      throw new ConflictException(busyMessage);
     }
+    await tx.$executeRaw`SET LOCAL lock_timeout = DEFAULT`;
   }
 
   /**
