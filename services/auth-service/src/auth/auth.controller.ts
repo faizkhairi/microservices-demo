@@ -5,10 +5,12 @@ import {
   Body,
   UseGuards,
   Request,
+  Req,
   HttpCode,
   HttpStatus,
 } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
+import type { Request as ExpressRequest } from 'express';
 import { AuthService } from './auth.service';
 import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
@@ -40,17 +42,21 @@ export class AuthController {
 
   /**
    * POST /auth/refresh
-   * Refresh access token using refresh token
+   * Refresh access token using refresh token. The client address and user
+   * agent go to the service for its log lines only.
    */
   @Post('refresh')
   @HttpCode(HttpStatus.OK)
-  async refresh(@Body() refreshTokenDto: RefreshTokenDto) {
-    return this.authService.refreshTokens(refreshTokenDto.refreshToken);
+  async refresh(@Body() refreshTokenDto: RefreshTokenDto, @Req() req: ExpressRequest) {
+    return this.authService.refreshTokens(refreshTokenDto.refreshToken, {
+      ip: req.ip,
+      userAgent: req.headers['user-agent'],
+    });
   }
 
   /**
    * POST /auth/logout
-   * Logout user by deleting refresh token
+   * Logout user: revokes the token's family
    */
   @Post('logout')
   @HttpCode(HttpStatus.OK)

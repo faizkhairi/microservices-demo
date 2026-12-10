@@ -140,19 +140,25 @@ model User {
 }
 
 model RefreshToken {
-  id        String   @id @default(uuid())
+  id        String    @id @default(uuid())
   userId    String
-  token     String   @unique
+  token     String    @unique  // SHA-256 hex of the token, never the token itself
   expiresAt DateTime
-  createdAt DateTime @default(now())
+  createdAt DateTime  @default(now())
+  familyId  String    @default(dbgenerated("(gen_random_uuid())::text"))  // one per login, shared by its rotated successors
+  rotatedAt DateTime?  // set when the token is exchanged; the row stays so a replay is recognised
+
+  @@index([userId])
+  @@index([familyId])
+  @@index([expiresAt])
 }
 ```
 
 **API Endpoints** (the service's own paths; through the gateway each one is prefixed with `/api`):
 - `POST /auth/register`: Create new user (password → bcrypt hash)
 - `POST /auth/login`: Email + password → JWT access token (15min) + refresh token (7d)
-- `POST /auth/refresh`: Refresh token → new access token and new refresh token. The old refresh token is deleted, so each one works once. A valid refresh token with no stored row gets a 401 and a warning; no other session is revoked, and there is no token family
-- `POST /auth/logout`: Invalidate refresh token
+- `POST /auth/refresh`: Refresh token → new access token and new refresh token in the same family. The old row is marked rotated, so each token works once. Presenting a rotated token (reuse) deletes its whole family, logs a warning and answers 401; the user's other families (other devices) are untouched. Two concurrent refreshes of one token, or a retry after a lost response, count as reuse, so clients must single-flight their refresh. Rotation and revocation are serialised per family (a Postgres advisory lock, with the row read again after the lock). A request that cannot get the lock within 2 seconds (`lock_timeout`) answers 409 and changes nothing (not 503: the gateway's circuit breaker counts 502, 503 and 504 as failures of the whole downstream service, and one busy family must not count against every user). Clients must retry a 409 from `/auth/refresh` or `/auth/logout` explicitly, because generic retry middleware usually retries only 503 and 429. Lock contention is a 4xx, so it is invisible to 5xx alerts and to the breaker; the trace is the warning log line "Timed out waiting for the lock of token family". A valid refresh token with no stored row (logged out or revoked) is only a 401 and a warning. The warnings carry the client address and user agent (the controller passes `req.ip` and the `user-agent` header; never the token or its hash). A row whose stored expiry has passed while its JWT still verifies gets the same 401 ("Invalid refresh token"); that check is defensive and unreachable in normal operation, because `expiresAt` equals the JWT `exp`
+- `POST /auth/logout`: Delete the whole family of the given refresh token (under the same family lock; a wait past `lock_timeout` answers 409), whether that token is current or already rotated. An unknown token is a no-op success. Access tokens already issued stay valid until they expire, up to 15 minutes
 - `GET /auth/me`: Get current user from JWT (protected)
 
 **Token Structure:** HS256 only, verified with `iss: auth-service`. The access token:
@@ -566,7 +572,7 @@ microservices-demo/
 
 ### Authentication
 - **JWT tokens** with 15-minute expiration, HS256 only, issuer `auth-service`
-- **Refresh tokens** stored in auth_db with 7-day expiration. Each one works once: refreshing deletes the old row and issues a new pair. A token with a valid signature but no row gets a 401 and a warning. Reuse is not told apart from a logout or a double submit, so it is not contained, and there is no token family
+- **Refresh tokens** stored in auth_db with 7-day expiration, rotated in families (OAuth 2.0 Security BCP). Each one works once: refreshing marks the old row rotated and issues a new pair in the same family. Reuse of a rotated token, or the losing side of a concurrent refresh, deletes the whole family and answers 401. There is no grace window, so a thief who wins a race does not keep the family, and a sequential retry after a lost response is reuse too. Rotation and revocation are serialised per family, so a revocation always sees a successor inserted by a rotation in flight. Only the SHA-256 hash of a token is stored. The migration hashes the plaintext rows of the previous version with the same expression the service uses (`encode(sha256(convert_to("token", 'UTF8')), 'hex')`), so existing sessions survive the deploy; the statement skips values that are already 64 hex characters, so running it again leaves hashed rows unchanged. During a rolling deploy, pods still on the old image cannot match hashed rows (their users get a 401 and log in again), rows those pods insert after the migration stay plaintext and expire within 7 days, and rolling back to the old image signs everyone out once. A purge that a login or refresh starts after it has committed deletes expired rows of every user in batches. It runs in the background (one per instance at a time), skips rows locked by a family delete (`FOR UPDATE SKIP LOCKED`), runs each batch under a 5 second `statement_timeout`, leaves rows that expired less than a minute ago so clock skew cannot remove a row whose JWT still verifies, and is best effort: a failed purge is logged and never fails the request. An access token that was already issued stays valid until it expires, up to 15 minutes, after a revocation or a logout
 - **Bcrypt** password hashing (salt rounds: 10)
 - **Token validation** in each service that has protected routes, with the shared secret (the gateway does not validate tokens)
 - **Secrets fail fast**: `JWT_SECRET` and `SERVICE_JWT_SECRET` have no default. A service refuses to start with fewer than 32 characters, fewer than 10 distinct characters, a placeholder or a repeated pattern. Compose also requires `POSTGRES_PASSWORD` and `GRAFANA_ADMIN_PASSWORD`
@@ -583,8 +589,9 @@ microservices-demo/
 - **Service-to-service auth:** the queue worker has no user token, so it signs a 60-second JWT (`typ: service`, `iss: queue-worker`, `aud: notification-service`) with `SERVICE_JWT_SECRET` for its calls to the notification service. That secret is held only by the queue worker and the notification service and must differ from `JWT_SECRET`, so a service that verifies user tokens cannot mint service tokens. The notification service rejects user tokens on the send route with 401
 
 ### Rate Limiting
-- Not implemented at the gateway; a throttler would be the usual addition
-- Brute-force protection on the login endpoint would need it
+- Neither the gateway nor the auth service rate-limits `/auth/*`: there is no nginx or ingress rule and no throttler is installed. A throttler would be the usual addition
+- Brute-force protection on the login endpoint, and any limit on refresh attempts, would need it
+- A refresh holds a pooled database connection while it waits for its family lock. The wait is bounded by `lock_timeout` of 2 seconds, after which the request answers 409
 
 ### CORS
 - Allowed origin set with `CORS_ORIGIN` at the API Gateway (default `http://localhost:3000`)
@@ -632,7 +639,8 @@ configuration in this repository.
 
 ### Integration Tests
 - Some specs boot a Nest app on an ephemeral port and call it over real HTTP with `node:http` (Supertest is not a dependency)
-- Not yet in the repository: database integration tests (for example with Testcontainers)
+- Auth service: `auth.service.pg.spec.ts` runs the real service against a real PostgreSQL (rotation, reuse, the purge, also from a session whose time zone is not UTC, the migration's hash expression and a second run of it). Two concurrent refreshes alone do not prove the advisory lock, because row locks give the same outcome. The lock tests hold the family lock in a separate transaction and check that a refresh and a logout stay pending until it is released, that a reuse racing a refresh of its successor leaves no row of the family, that a wait past `lock_timeout` answers 409 with the token row unchanged, and that a row lock wait after the family lock is held is not cut short by that limit; a no-op lock fails them. It is skipped unless `AUTH_PG_TEST_DATABASE_URL` is set, and the `migrations` CI job sets it
+- Not yet in the repository: database integration tests for the other services (for example with Testcontainers)
 
 ### E2E Tests (planned, not in the repository)
 - Browser tests for critical user flows, for example with Playwright:

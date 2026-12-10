@@ -408,6 +408,24 @@ describe('ProxyController circuit breaking', () => {
     expect(request).toHaveBeenCalledTimes(6);
   });
 
+  it('relays a 409 with its status and body unchanged and does not count it as a breaker failure', async () => {
+    const body = { statusCode: 409, message: 'Refresh already in progress, retry', error: 'Conflict' };
+    request.mockReturnValue(reply(409, body));
+
+    // A busy token family answers 409 to any caller, so twelve of them must
+    // not be able to open the circuit for the whole auth service.
+    for (let i = 0; i < 12; i++) {
+      const res = await call('proxyAuth', 'refresh');
+      expect(res.status).toHaveBeenLastCalledWith(409);
+      expect(res.json).toHaveBeenLastCalledWith(body);
+    }
+
+    const [state] = breaker.getStates();
+    expect(state.state).toBe('closed');
+    expect(state.stats.failures).toBe(0);
+    expect(request).toHaveBeenCalledTimes(12);
+  });
+
   it.each([500, 501, 505])(
     'relays a %i answer without counting it as a breaker failure',
     async (status) => {

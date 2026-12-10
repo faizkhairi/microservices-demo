@@ -1,10 +1,13 @@
+import { createHash } from 'crypto';
 import * as http from 'http';
 import { AddressInfo } from 'net';
 import { Global, INestApplication, Logger, Module, ValidationPipe } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuthModule } from './auth.module';
+import { AuthService } from './auth.service';
 import { getJwtSecret } from './jwt-secret';
 
 /**
@@ -23,12 +26,20 @@ interface RefreshRow {
   token: string;
   userId: string;
   expiresAt: Date;
+  /** A row without one (pushed by a test) is its own family, like the column default. */
+  familyId?: string;
+  rotatedAt?: Date | null;
 }
+
+/** The SHA-256 hex the service stores in place of the token. */
+const sha = (token: string) => createHash('sha256').update(token).digest('hex');
 
 /** Lets other in-flight requests run, so two concurrent calls really interleave. */
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 function createFakePrisma() {
+  /** When set, taking a family advisory lock fails with this error. */
+  let lockFailure: Error | null = null;
   const users: UserRow[] = [];
   const refreshTokens: RefreshRow[] = [];
   let seq = 0;
@@ -37,8 +48,34 @@ function createFakePrisma() {
     refreshTokens,
     /** Test hook run at the start of every refresh token lookup. */
     beforeFind: null as null | (() => Promise<void>),
-    // No isolation or rollback: enough to expose a race, which is the point.
-    $transaction: async <T>(fn: (tx: any) => Promise<T>) => fn(fake),
+    // No isolation, no rollback and no locks. This fake pins the HTTP shape
+    // only (status codes, bodies, what is left in the table). The isolation
+    // behaviour (advisory lock, call order, rollback) is pinned by the
+    // in-memory table in auth.service.spec.ts, not here.
+    // The purge runs its statements as a batch (an array); a callback is a
+    // refresh or logout transaction.
+    $transaction: async <T>(fn: ((tx: any) => Promise<T>) | Promise<unknown>[]) =>
+      Array.isArray(fn) ? Promise.all(fn) : fn(fake),
+    // The lock settings and the advisory lock are no-ops here; the purge deletes rows that expired
+    // more than a minute ago, like the real statement.
+    setLockFailure: (error: Error | null) => {
+      lockFailure = error;
+    },
+    $executeRaw: async (strings: TemplateStringsArray) => {
+      const sql = strings.join('?');
+      if (lockFailure && sql.includes('pg_advisory_xact_lock')) throw lockFailure;
+      if (!sql.includes('DELETE FROM "refresh_tokens"')) return 0;
+      await tick();
+      let count = 0;
+      const cutoff = new Date(Date.now() - 60_000);
+      for (let i = refreshTokens.length - 1; i >= 0; i--) {
+        if (refreshTokens[i].expiresAt < cutoff) {
+          refreshTokens.splice(i, 1);
+          count++;
+        }
+      }
+      return count;
+    },
     user: {
       findUnique: async ({ where }: { where: { id?: string; email?: string } }) =>
         users.find((u) => (where.id ? u.id === where.id : u.email === where.email)) ?? null,
@@ -49,10 +86,12 @@ function createFakePrisma() {
       },
     },
     refreshToken: {
-      findUnique: async ({ where }: { where: { token: string } }) => {
+      findUnique: async ({ where }: { where: { token?: string; id?: string } }) => {
         await fake.beforeFind?.();
         await tick();
-        const row = refreshTokens.find((r) => r.token === where.token);
+        const row = refreshTokens.find((r) =>
+          where.id !== undefined ? r.id === where.id : r.token === where.token,
+        );
         if (!row) return null;
         return { ...row, user: users.find((u) => u.id === row.userId) };
       },
@@ -61,9 +100,27 @@ function createFakePrisma() {
         if (refreshTokens.some((r) => r.token === data.token)) {
           throw new Error('Unique constraint failed on the fields: (`token`)');
         }
-        const row = { id: `rt-${++seq}`, ...data };
+        const id = `rt-${++seq}`;
+        // A missing familyId takes the column default: a family of its own.
+        const row = { rotatedAt: null, ...data, id, familyId: data.familyId ?? `fam-${id}` };
         refreshTokens.push(row);
         return row;
+      },
+      // The conditional update rotation relies on. Like one SQL statement,
+      // matching and writing happen with no gap in between.
+      updateMany: async ({
+        where,
+        data,
+      }: {
+        where: { id: string; rotatedAt: null };
+        data: { rotatedAt: Date };
+      }) => {
+        await tick();
+        const hit = refreshTokens.filter(
+          (r) => r.id === where.id && (r.rotatedAt ?? null) === where.rotatedAt,
+        );
+        hit.forEach((r) => Object.assign(r, data));
+        return { count: hit.length };
       },
       // Like Prisma, deleting a row that is already gone throws P2025.
       delete: async ({ where }: { where: { id: string } }) => {
@@ -77,7 +134,13 @@ function createFakePrisma() {
       deleteMany: async ({
         where,
       }: {
-        where: { id?: string; token?: string; userId?: string; expiresAt?: { lt: Date } };
+        where: {
+          id?: string;
+          token?: string;
+          userId?: string;
+          familyId?: string;
+          expiresAt?: { lt: Date };
+        };
       }) => {
         await tick();
         let count = 0;
@@ -87,6 +150,7 @@ function createFakePrisma() {
             (where.id === undefined || r.id === where.id) &&
             (where.token === undefined || r.token === where.token) &&
             (where.userId === undefined || r.userId === where.userId) &&
+            (where.familyId === undefined || (r.familyId ?? r.id) === where.familyId) &&
             (where.expiresAt === undefined || r.expiresAt < where.expiresAt.lt)
           ) {
             refreshTokens.splice(i, 1);
@@ -104,6 +168,12 @@ describe('Auth endpoints over HTTP', () => {
   let app: INestApplication;
   let port: number;
   let prisma: ReturnType<typeof createFakePrisma>;
+  let authService: AuthService;
+
+  /** The purge runs in the background after a login or refresh: wait for it. */
+  const purgeDone = async () => {
+    await authService['purgeInFlight'];
+  };
 
   beforeAll(async () => {
     prisma = createFakePrisma();
@@ -122,6 +192,7 @@ describe('Auth endpoints over HTTP', () => {
     app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
     await app.listen(0);
     port = (app.getHttpServer().address() as AddressInfo).port;
+    authService = app.get(AuthService);
   });
 
   // Spies on Logger.prototype must never outlive the test that made them, even
@@ -137,11 +208,11 @@ describe('Auth endpoints over HTTP', () => {
   function call(
     method: string,
     path: string,
-    opts: { token?: string; body?: unknown } = {},
+    opts: { token?: string; body?: unknown; headers?: Record<string, string> } = {},
   ): Promise<{ status: number; json: any }> {
     return new Promise((resolve, reject) => {
       const data = opts.body === undefined ? undefined : JSON.stringify(opts.body);
-      const headers: Record<string, string | number> = {};
+      const headers: Record<string, string | number> = { ...opts.headers };
       if (opts.token) headers.authorization = `Bearer ${opts.token}`;
       if (data !== undefined) {
         headers['content-type'] = 'application/json';
@@ -240,7 +311,11 @@ describe('Auth endpoints over HTTP', () => {
     ).toBe(200);
   });
 
-  it('lets exactly one of two concurrent refreshes win and answers the other with 401, not 500', async () => {
+  // The fake has no locks and no isolation, so this checks the HTTP outcome of
+  // two concurrent refreshes (200 then 401, no rows left), not database
+  // isolation. The advisory lock is pinned in auth.service.spec.ts and run
+  // against a real Postgres in auth.service.pg.spec.ts.
+  it('HTTP outcome of two concurrent refreshes of one token: one 200, one 401 (not 500), and no rows left for the user', async () => {
     const { refreshToken, user } = await registerAndLogin('race@example.com');
     // Hold both lookups until both requests have arrived, so both read the
     // row before either consumes it. Without this the second request can
@@ -266,38 +341,99 @@ describe('Auth endpoints over HTTP', () => {
     }
 
     expect([a.status, b.status].sort()).toEqual([200, 401]);
-    // Losing the race is not a missing token, so it does not warn.
-    expect(warn).not.toHaveBeenCalled();
-    // The winner's new refresh token is the only row left for this user.
+    // The loser is reuse, not a missing token: one warning, naming the family.
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0][0])).toContain(`Refresh token reuse for user ${user.id}`);
+    // The loser revoked the family, so the winner's new refresh token is gone
+    // too (strict reading of the BCP: no grace window).
     const winner = a.status === 200 ? a : b;
-    const rows = prisma.refreshTokens.filter((r) => r.userId === user.id);
-    expect(rows.map((r) => r.token)).toEqual([winner.json.refreshToken]);
+    expect(prisma.refreshTokens.filter((r) => r.userId === user.id)).toHaveLength(0);
+    expect(
+      (await call('POST', '/auth/refresh', { body: { refreshToken: winner.json.refreshToken } }))
+        .status,
+    ).toBe(401);
+    // The winner's access token is not revoked: it lives until it expires.
     expect((await call('GET', '/auth/me', { token: winner.json.accessToken })).status).toBe(200);
   });
 
-  it('answers a replayed, already rotated refresh token with 401, logs it and keeps the other sessions', async () => {
+  it('answers a replayed, already rotated refresh token with 401, revokes its family and keeps the other sessions', async () => {
     const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
     const { refreshToken: first, user } = await registerAndLogin('reuse@example.com');
     const rotated = await call('POST', '/auth/refresh', { body: { refreshToken: first } });
     expect(rotated.status).toBe(200);
-    // A second session of the same user must survive the replay.
+    // A second session of the same user is a family of its own and must
+    // survive the replay.
     const other = await call('POST', '/auth/login', {
       body: { email: 'reuse@example.com', password: 'correct-horse-battery' },
     });
-    expect(prisma.refreshTokens.filter((r) => r.userId === user.id)).toHaveLength(2);
+    // The rotated row stays (marked), plus its successor, plus the second login.
+    expect(prisma.refreshTokens.filter((r) => r.userId === user.id)).toHaveLength(3);
+    const familyId = prisma.refreshTokens.find((r) => r.token === sha(first))?.familyId;
+    expect(familyId).toBeDefined();
+    expect(prisma.refreshTokens.find((r) => r.token === sha(rotated.json.refreshToken))?.familyId).toBe(
+      familyId,
+    );
+    expect(prisma.refreshTokens.find((r) => r.token === sha(other.json.refreshToken))?.familyId).not.toBe(
+      familyId,
+    );
 
     const replay = await call('POST', '/auth/refresh', { body: { refreshToken: first } });
 
     expect(replay.status).toBe(401);
-    expect(prisma.refreshTokens.filter((r) => r.userId === user.id)).toHaveLength(2);
+    // The replayed token and its successor are gone, the other session is not.
+    expect(prisma.refreshTokens.filter((r) => r.userId === user.id).map((r) => r.token)).toEqual([
+      sha(other.json.refreshToken),
+    ]);
     expect(warn).toHaveBeenCalledTimes(1);
-    expect(String(warn.mock.calls[0][0])).toContain(`Refresh token not found for user ${user.id}`);
+    expect(String(warn.mock.calls[0][0])).toContain(`Refresh token reuse for user ${user.id}`);
+    expect(String(warn.mock.calls[0][0])).toContain(String(familyId));
     expect(String(warn.mock.calls[0][0])).not.toContain(first);
-    for (const token of [rotated.json.refreshToken, other.json.refreshToken]) {
-      expect((await call('POST', '/auth/refresh', { body: { refreshToken: token } })).status).toBe(
-        200,
-      );
-    }
+    expect(
+      (await call('POST', '/auth/refresh', { body: { refreshToken: rotated.json.refreshToken } }))
+        .status,
+    ).toBe(401);
+    expect(
+      (await call('POST', '/auth/refresh', { body: { refreshToken: other.json.refreshToken } }))
+        .status,
+    ).toBe(200);
+  });
+
+  it('puts the client address and user agent of a replayed refresh request in the reuse warning, and never the token or its hash', async () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+    const { refreshToken: first } = await registerAndLogin('context@example.com');
+    await call('POST', '/auth/refresh', { body: { refreshToken: first } });
+
+    const replay = await call('POST', '/auth/refresh', {
+      body: { refreshToken: first },
+      headers: { 'user-agent': 'demo-client/3.1' },
+    });
+
+    expect(replay.status).toBe(401);
+    expect(warn).toHaveBeenCalledTimes(1);
+    const message = String(warn.mock.calls[0][0]);
+    expect(message).toContain('Refresh token reuse');
+    // The request came from the loopback address; Express may report it as
+    // an IPv4-mapped IPv6 address.
+    expect(message).toMatch(/ip "(::ffff:)?127\.0\.0\.1",/);
+    expect(message).toContain('demo-client/3.1');
+    expect(message).not.toContain(first);
+    expect(message).not.toContain(sha(first));
+  });
+
+  it('puts the client in the not-found warning of a refresh after logout', async () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+    const { refreshToken } = await registerAndLogin('context-gone@example.com');
+    await call('POST', '/auth/logout', { body: { refreshToken } });
+
+    const res = await call('POST', '/auth/refresh', {
+      body: { refreshToken },
+      headers: { 'user-agent': 'demo-client/3.1' },
+    });
+
+    expect(res.status).toBe(401);
+    const message = String(warn.mock.calls[0][0]);
+    expect(message).toContain('Refresh token not found');
+    expect(message).toContain('demo-client/3.1');
   });
 
   it('does not revoke other users when a token is replayed', async () => {
@@ -324,8 +460,23 @@ describe('Auth endpoints over HTTP', () => {
       expect(second.status).toBe(200);
       expect(second.json).toEqual(first.json);
       expect(prisma.refreshTokens.filter((r) => r.userId === user.id).map((r) => r.token)).toEqual([
-        other.json.refreshToken,
+        sha(other.json.refreshToken),
       ]);
+    });
+
+    it('revokes the whole family when the token given is one that was already rotated', async () => {
+      const { refreshToken: first, user } = await registerAndLogin('rotated-logout@example.com');
+      const rotated = await call('POST', '/auth/refresh', { body: { refreshToken: first } });
+      expect(rotated.status).toBe(200);
+
+      const res = await call('POST', '/auth/logout', { body: { refreshToken: first } });
+
+      expect(res.status).toBe(200);
+      expect(prisma.refreshTokens.filter((r) => r.userId === user.id)).toHaveLength(0);
+      expect(
+        (await call('POST', '/auth/refresh', { body: { refreshToken: rotated.json.refreshToken } }))
+          .status,
+      ).toBe(401);
     });
 
     it('answers 200 for a token that was never issued, the same as for a real one', async () => {
@@ -379,7 +530,7 @@ describe('Auth endpoints over HTTP', () => {
       );
       prisma.refreshTokens.push({
         id: 'rt-foreign',
-        token: foreign,
+        token: sha(foreign),
         userId: user.id,
         expiresAt: new Date(Date.now() + 60_000),
       });
@@ -395,7 +546,7 @@ describe('Auth endpoints over HTTP', () => {
     function storeRow(userId: string, token: string) {
       prisma.refreshTokens.push({
         id: `rt-edge-${prisma.refreshTokens.length}`,
-        token,
+        token: sha(token),
         userId,
         expiresAt: new Date(Date.now() + 60_000),
       });
@@ -430,16 +581,107 @@ describe('Auth endpoints over HTTP', () => {
     });
   });
 
-  it("purges only the user's own expired refresh rows on login and on refresh", async () => {
+  describe('a family lock wait that times out', () => {
+    const lockTimeout = () =>
+      new Prisma.PrismaClientKnownRequestError('Raw query failed. Code: `55P03`.', {
+        code: 'P2010',
+        clientVersion: 'test',
+        meta: { code: '55P03', message: 'ERROR: canceling statement due to lock timeout' },
+      });
+
+    afterEach(() => prisma.setLockFailure(null));
+
+    it('answers refresh with 409 and a retry message, leaves the row alone, and the same token works once the lock is free', async () => {
+      jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+      const { refreshToken, user } = await registerAndLogin('lock-timeout-refresh@example.com');
+      prisma.setLockFailure(lockTimeout());
+
+      const res = await call('POST', '/auth/refresh', { body: { refreshToken } });
+
+      expect(res.status).toBe(409);
+      expect(res.json).toEqual({
+        statusCode: 409,
+        message: 'Refresh already in progress, retry',
+        error: 'Conflict',
+      });
+      const rows = prisma.refreshTokens.filter((r) => r.userId === user.id);
+      expect(rows).toHaveLength(1);
+      expect(rows[0].rotatedAt ?? null).toBeNull();
+
+      prisma.setLockFailure(null);
+      const retry = await call('POST', '/auth/refresh', { body: { refreshToken } });
+      expect(retry.status).toBe(200);
+      await purgeDone();
+    });
+
+    it('answers logout with 409 and a retry message, and keeps the family', async () => {
+      jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+      const { refreshToken, user } = await registerAndLogin('lock-timeout-logout@example.com');
+      prisma.setLockFailure(lockTimeout());
+
+      const res = await call('POST', '/auth/logout', { body: { refreshToken } });
+
+      expect(res.status).toBe(409);
+      expect(res.json).toEqual({
+        statusCode: 409,
+        message: 'Logout already in progress, retry',
+        error: 'Conflict',
+      });
+      expect(prisma.refreshTokens.filter((r) => r.userId === user.id)).toHaveLength(1);
+    });
+  });
+
+  it('stores only the SHA-256 hash of a refresh token, and the issued token still works', async () => {
+    const { refreshToken, user } = await registerAndLogin('hashed@example.com');
+
+    const rows = prisma.refreshTokens.filter((r) => r.userId === user.id);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].token).toBe(sha(refreshToken));
+    expect(rows[0].token).not.toBe(refreshToken);
+    expect(rows[0].token).toMatch(/^[0-9a-f]{64}$/);
+    expect((await call('POST', '/auth/refresh', { body: { refreshToken } })).status).toBe(200);
+  });
+
+  it('answers 401 for a refresh token that an old deploy stored as plaintext, and the user logs in again', async () => {
+    const { refreshToken, user } = await registerAndLogin('plaintext@example.com');
+    // Put the row back the way the previous version stored it.
+    const row = prisma.refreshTokens.find((r) => r.userId === user.id);
+    if (row) row.token = refreshToken;
+
+    const res = await call('POST', '/auth/refresh', { body: { refreshToken } });
+
+    expect(res.status).toBe(401);
+    const login = await call('POST', '/auth/login', {
+      body: { email: 'plaintext@example.com', password: 'correct-horse-battery' },
+    });
+    expect(login.status).toBe(200);
+    expect((await call('POST', '/auth/refresh', { body: { refreshToken: login.json.refreshToken } })).status).toBe(
+      200,
+    );
+  });
+
+  it.each(['/auth/refresh', '/auth/logout'])(
+    'answers %s with 400 when the refresh token is longer than 2048 characters',
+    async (path) => {
+      const res = await call('POST', path, { body: { refreshToken: 'a'.repeat(2049) } });
+
+      expect(res.status).toBe(400);
+    },
+  );
+
+  it("purges every user's expired refresh rows on login and on refresh", async () => {
     const a = await registerAndLogin('purge-a@example.com');
     const b = await registerAndLogin('purge-b@example.com');
+    // Expired more than the one minute margin the purge keeps.
     const expiredRow = (id: string, userId: string) => ({
       id,
       token: `${id}-token`,
       userId,
-      expiresAt: new Date(Date.now() - 60_000),
+      expiresAt: new Date(Date.now() - 120_000),
     });
     const ids = () => prisma.refreshTokens.map((r) => r.id);
+    // A purge left over from the logins above would swallow the next start.
+    await purgeDone();
     prisma.refreshTokens.push(expiredRow('old-a1', a.user.id), expiredRow('old-b1', b.user.id));
 
     const login = await call('POST', '/auth/login', {
@@ -447,18 +689,28 @@ describe('Auth endpoints over HTTP', () => {
     });
 
     expect(login.status).toBe(200);
+    // The purge is not part of the request: wait for it before looking.
+    await purgeDone();
     expect(ids()).not.toContain('old-a1');
-    expect(ids()).toContain('old-b1');
+    // Another user's expired row goes too: rotated rows stay until they
+    // expire, so a per-user purge would leave inactive users' rows for ever.
+    expect(ids()).not.toContain('old-b1');
     // The fresh tokens are never purged.
     expect(prisma.refreshTokens.filter((r) => r.userId === a.user.id)).toHaveLength(2);
+    expect(prisma.refreshTokens.filter((r) => r.userId === b.user.id)).toHaveLength(1);
 
-    prisma.refreshTokens.push(expiredRow('old-a2', a.user.id));
+    prisma.refreshTokens.push(expiredRow('old-a2', a.user.id), expiredRow('old-b2', b.user.id));
+    await purgeDone();
     const refreshed = await call('POST', '/auth/refresh', {
       body: { refreshToken: login.json.refreshToken },
     });
 
     expect(refreshed.status).toBe(200);
+    await purgeDone();
     expect(ids()).not.toContain('old-a2');
-    expect(ids()).toContain('old-b1');
+    expect(ids()).not.toContain('old-b2');
+    // A rotated row that has not expired yet is kept: it is what makes a
+    // replay recognisable.
+    expect(prisma.refreshTokens.some((r) => r.token === sha(login.json.refreshToken))).toBe(true);
   });
 });

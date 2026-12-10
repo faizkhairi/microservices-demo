@@ -268,6 +268,17 @@ jobs:
           npx prisma migrate deploy
           npx prisma migrate diff --from-migrations prisma/migrations --to-schema-datamodel prisma/schema.prisma --shadow-database-url "$PG_URL"/auth_db_shadow --exit-code
 
+      # Runs the real AuthService against the auth database migrated above.
+      # A skipped spec would still exit 0, so the result file is checked.
+      - name: Auth service integration spec (real Postgres)
+        working-directory: services/auth-service
+        env:
+          AUTH_PG_TEST_DATABASE_URL: ${{ env.PG_URL }}/auth_db
+        run: |
+          npx prisma generate
+          npx jest auth.service.pg.spec --ci --json --outputFile="$RUNNER_TEMP/auth-pg-spec.json"
+          node -e "const r = require(process.env.RUNNER_TEMP + '/auth-pg-spec.json'); console.log(r.numPassedTests + ' passed, ' + r.numPendingTests + ' skipped'); if (r.numPassedTests === 0 || r.numPendingTests > 0 || r.numFailedTests > 0) process.exit(1)"
+
       - name: User service migrations
         working-directory: services/user-service
         env:

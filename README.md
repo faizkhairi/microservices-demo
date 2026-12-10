@@ -235,7 +235,7 @@ npm test
 ### Security
 - ✅ **JWT authentication**: Stateless auth with 15-minute access tokens, HS256 only
 - ✅ **Refresh tokens**: 7-day expiration for secure re-authentication
-- ✅ **Refresh rotation**: Each refresh token works once. A token with a valid signature but no stored row gets a 401 and a warning with the user id, and nothing else is revoked. The cause is unknown: it could be a logout, a double submit or a replay
+- ✅ **Refresh rotation with reuse detection**: Each refresh token works once, and tokens rotate in families (one per login). Presenting a token that was already rotated revokes its whole family and answers 401, so a thief and the owner are both signed out. The same user's other devices are not affected. Logout also revokes the family, and rotation and revocation are serialised per family. Tokens are stored as SHA-256 hashes. Clients must refresh with a single request in flight, because two concurrent refreshes of one token, or a retry after a lost response, count as reuse
 - ✅ **Bcrypt password hashing**: Industry-standard (salt rounds: 10)
 - ✅ **Ownership checks**: Tasks and notifications are scoped to their owner, and a profile can only be updated or deleted by its owner. Any signed-in user can read any profile (`GET /users`, `GET /users/:id`)
 - ✅ **Secret scanning**: CI runs a gitleaks scan of the full git history on every push to main, every pull request and once a week, using the rules in `.gitleaks.toml`
@@ -542,7 +542,7 @@ turnkey production system.
 
 **What is tested:** Jest unit tests cover the security- and correctness-sensitive
 logic in each service: auth-service (password hashing, JWT issue/verify, login
-failure paths), api-gateway's circuit breaker (open/fallback/half-open recovery),
+failure paths; its refresh token spec against a real PostgreSQL runs in CI only), api-gateway's circuit breaker (open/fallback/half-open recovery),
 task-service, user-service, and notification-service CRUD with ownership checks,
 queue-worker's job dispatch and failure propagation, and search-service's query
 construction. Trivial passthrough controllers and DTOs are not separately unit
@@ -574,15 +574,56 @@ tested.
   verifies user tokens cannot mint service tokens. Compose also refuses to
   start without `POSTGRES_PASSWORD` and `GRAFANA_ADMIN_PASSWORD`, and publishes
   every datastore port on 127.0.0.1 only. There is no vault/KMS integration.
-- Refresh token reuse is not detected or contained. A refresh token with no
-  stored row is logged, cause unknown (a logout, a double submit or a
-  replay look the same). There is no token family, so if a thief rotates a
-  stolen refresh token before the owner does, the thief holds a valid chain
-  until it expires or is logged out, and the owner's later attempt only
-  produces a 401 and a warning.
-  Revoking the whole family on reuse (the OAuth 2.0 Security BCP approach)
-  needs a `familyId` or `rotatedFromId` column on the refresh token table.
-  That schema change is pending a decision and is not done.
+- Refresh token reuse revokes the whole token family, and that has costs.
+  Two concurrent refreshes of one token count as reuse (there is no grace
+  window, because a grace window would let a thief who wins the race keep the
+  family), so a client with several tabs must share one refresh request or
+  its user is signed out. A sequential retry after a lost response counts as
+  reuse as well, because the first call already rotated the token: that user
+  is signed out too. Rotation and revocation are serialised per family with a
+  Postgres advisory lock, so a revocation always sees a successor that a
+  rotation in flight inserted. A request that cannot get that lock within 2
+  seconds (`lock_timeout`) answers 409 ("Refresh already in progress, retry";
+  logout says "Logout already in progress, retry") and changes nothing. It is
+  not a 503 because the gateway's circuit breaker counts 502, 503 and 504 as
+  failures of a whole downstream service, so one busy family would count
+  against every user. Clients must retry a 409 from `/auth/refresh` or
+  `/auth/logout` explicitly, because generic retry middleware usually retries
+  only 503 and 429. Lock contention is a 4xx, so it is invisible to 5xx alerts
+  and to the breaker; the trace is the warning log line "Timed out waiting for
+  the lock of token family". Revocation covers refresh tokens only: an
+  access token that was already issued stays valid until it expires, up to 15
+  minutes, including after a logout. Rotated rows stay in the table until they
+  expire (7 days by default). Expired rows of every user are deleted in
+  batches of 1000 (at most 5 batches) by a purge that a login or refresh
+  starts after it has committed. The purge runs in the background, so the
+  request never waits for it, and only one runs per instance at a time. It
+  picks rows with `FOR UPDATE SKIP LOCKED`, so it never waits on a family
+  delete, and only rows that expired more than a minute ago, so a database
+  clock that runs ahead of the service clock cannot remove a row whose token
+  still verifies. Each purge batch runs with a 5 second `statement_timeout`,
+  so a stuck statement is cancelled instead of blocking later purges on that
+  instance. A purge failure is logged and never fails the request.
+- Refresh tokens are stored as SHA-256 hashes, so a leaked database holds no
+  usable token. The migration hashes the tokens that the previous version
+  stored in plaintext (`encode(sha256(convert_to("token", 'UTF8')), 'hex')`,
+  the same value the service computes), so existing sessions survive the
+  deploy. The statement skips values that are already 64 hex characters, so
+  running it again leaves hashed rows unchanged. During a rolling deploy,
+  pods still on the old image cannot match the hashed rows: their users get a
+  401 and log in again. Rows that old pods insert after the migration stay
+  plaintext, never match a new pod, and expire within 7 days. Rolling back to
+  the old image signs everyone out once, because it cannot match any hashed
+  row.
+- Neither the gateway nor the auth service rate-limits `/auth/*` (no nginx or
+  ingress rule and no throttler), so login and refresh attempts are not
+  throttled. A refresh holds a pooled database connection while it waits for
+  its family lock. The wait is bounded by `lock_timeout` of 2 seconds, after
+  which the request answers 409, so a burst of refreshes of one family can
+  occupy connections for at most that long each.
+- The client address in the refresh warnings is `req.ip`: the address of the
+  immediate peer (the gateway when behind it), because the service does not
+  enable Express `trust proxy`.
 - No multi-node deployment testing: the Kubernetes manifests and Helm chart
   are provided and dry-run validated, but have not been exercised against a
   real multi-node cluster under load.
