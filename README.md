@@ -28,7 +28,7 @@ API Gateway (NestJS): Routing, Circuit Breaker    Search Service :4005
    DB    DB     DB
 
 Kafka event bus (task.created / updated / deleted): Task publishes;
-Notification and Search consume.
+Search consumes all three, Notification consumes updated and deleted.
 ```
 
 ### Services
@@ -218,10 +218,10 @@ npm test
 - ✅ **Service decomposition**: Clear domain boundaries (auth, users, tasks, notifications, search)
 
 ### Message-Driven Architecture
-- ✅ **BullMQ + Redis**: Async job processing; jobs retry with backoff (8 attempts, 2 s exponential base with jitter, about 2 to 4 minutes of backoff, about 3 on average, plus up to 10 s per attempt), and a 4xx other than 408 and 429, or a non-HTTP error, fails at once. The send route dedupes by event id (`{ id, deduped: true }` for a repeat, 409 if the id belongs to another user), so a retried call pushes at most once. Deploy notification-service before queue-worker: the old route rejects `eventId` with 400, which the worker treats as terminal. There is no separate dead-letter queue: a job that fails for good stays in BullMQ's failed set, which is unbounded on purpose because replay needs it. The Kafka consumer's separate notification is unaffected (see ADR 002)
-- ✅ **Kafka event bus**: `task.created`, `task.updated` and `task.deleted` topics consumed by the Notification and Search services independently
+- ✅ **BullMQ + Redis**: Async job processing; jobs retry with backoff (8 attempts, 2 s exponential base with jitter, about 2 to 4 minutes of backoff, about 3 on average, plus up to 10 s per attempt), and a 4xx other than 408 and 429, or a non-HTTP error, fails at once. The send route dedupes by event id (`{ id, deduped: true }` for a repeat, 409 if the id belongs to another user), so a retried call pushes at most once. Deploy notification-service before queue-worker: the old route rejects `eventId` with 400, which the worker treats as terminal. There is no separate dead-letter queue: a job that fails for good stays in BullMQ's failed set, which is unbounded on purpose because replay needs it. The worker is the only sender of the create and complete notifications, so a job that fails for good sends nothing until it is replayed, and a job lost in Redis after the relay marked its row sent is not sent at all (see ADR 002)
+- ✅ **Kafka event bus**: `task.created`, `task.updated` and `task.deleted` topics: Search consumes all three, Notification consumes `task.updated` and `task.deleted`, each in its own consumer group. Each task change notifies the user once: the queue worker sends the create and completion notifications, and the Kafka consumer sends the edit and delete ones (it skips an update that completed the task). A PATCH that edits and completes in one call gives one notification ("Congratulations"); two concurrent completes give the winner's "Congratulations" plus the loser's "updated to COMPLETED"
 - ✅ **Transactional outbox**: Task Service writes each change and its events in one database transaction. A relay publishes them to Kafka and BullMQ at least once, retrying with backoff and dead-lettering after repeated failures. Consumers drop repeats (see ADR 005 and "Outbox operations" below)
-- ✅ **Real-time notifications**: Socket.IO WebSocket gateway pushes in-app alerts on Kafka events
+- ✅ **Real-time notifications**: Socket.IO WebSocket gateway pushes in-app alerts for each task change
 - ✅ **Decoupled services**: Task Service publishes events through the outbox; it never calls Notification or Search directly
 
 ### Search & Caching
@@ -473,7 +473,7 @@ helm install microservices-demo helm/microservices-demo/ -n microservices-demo -
    ↓
 4. Task Service, in one database transaction:
    - Saves task to task_db
-   - Writes two outbox rows: a BullMQ "task.created" job and a Kafka "task.created" event
+   - Writes two outbox rows: a BullMQ "task.created" job (delivers the notification) and a Kafka "task.created" event (consumed by Search, not by Notification)
    ↓
 5. Outbox relay (inside Task Service, polls about once a second):
    - Enqueues the job in Redis and publishes the event to Kafka, then marks each row sent
@@ -498,7 +498,7 @@ helm install microservices-demo helm/microservices-demo/ -n microservices-demo -
    ↓
 2. Server joins socket to room user:{userId}
    ↓
-3. When Kafka emits task.created / task.updated / task.deleted
+3. When the queue worker delivers a create or completion, or Kafka emits task.updated / task.deleted
    - Notification Service persists in-app notification
    - Same payload is pushed to connected clients in that user room
 ```

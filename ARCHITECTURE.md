@@ -288,8 +288,8 @@ model OutboxEvent {
 
 **Business Logic:**
 - Create, update and delete write the task row and its outbox rows in one database transaction, so a committed change cannot lose its events and a failed one announces nothing
-- Create: a `task.created` BullMQ job (Queue Worker sends a notification) and a `task.created` Kafka event
-- Update: a `task.updated` Kafka event, plus a `task.completed` BullMQ job when the status first becomes `COMPLETED`
+- Create: a `task.created` BullMQ job (Queue Worker sends the notification) and a `task.created` Kafka event (Search indexes it)
+- Update: a `task.updated` Kafka event carrying `becameCompleted`, plus a `task.completed` BullMQ job (Queue Worker sends the completion notification) when the status first becomes `COMPLETED`
 - Delete: a `task.deleted` Kafka event
 - The relay (inside the Task Service) claims one due row at a time with `FOR UPDATE SKIP LOCKED`, publishes it under a timeout and marks it sent. A failed row is retried with exponential backoff (1 s base, 300 s cap) and dead-lettered (`failedAt`) after 24 attempts. Rows of one task and channel are published in `seq` order. Sent rows are purged after `OUTBOX_RETENTION_HOURS` (168). Delivery is at-least-once: consumers drop repeats by event id (notification service: its Kafka consumer, and its `/notifications/send` route, which the worker calls with `queue:<job id>`), job id (BullMQ) and external version (search service, `seq`). Replay of dead-lettered rows is described in the README ("Outbox operations"); the decision is in [ADR 005](./docs/adr/005-outbox-over-saga.md)
 
@@ -317,7 +317,7 @@ KAFKA_BROKERS=kafka:29092
 - PostgreSQL (notification_db)
 - Nodemailer (SMTP)
 - Mailpit (dev email testing)
-- Kafka consumer for `task.created`, `task.updated` and `task.deleted` (stores an in-app notification per event) and a Socket.IO gateway (`/notifications` namespace) that pushes them to the user's room
+- Kafka consumer for `task.updated` and `task.deleted` (stores an in-app notification per event; an update with `becameCompleted: true` is skipped because the `task.completed` job delivers it) and a Socket.IO gateway (`/notifications` namespace) that pushes them to the user's room
 
 **Database Schema:**
 ```prisma
@@ -542,9 +542,9 @@ microservices-demo/
 7. Notification Service:
    - Creates in-app notification in notification_db
    ↓
-8. Kafka consumers (independent of steps 6 and 7):
-   - Notification Service stores an in-app notification per event id
+8. Kafka consumer (independent of steps 6 and 7):
    - Search Service indexes the task in Elasticsearch with `seq` as the version
+   - Notification Service does not consume `task.created`: step 7 is the only create notification
 ```
 
 ### 3. Get User Profile Flow
