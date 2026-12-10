@@ -83,7 +83,10 @@ without the flag (from an older producer) is treated as an ordinary edit.
   task and completing it again sets the flag again, so each completion
   notifies once.
 - During a rolling deploy, any mix of old and new versions gives at most the
-  earlier duplicate notification; nothing fails.
+  earlier duplicate notification; nothing fails. Events and outbox rows written
+  before the deploy carry no flag, so a completion among them can still notify
+  twice until they drain. From the deploy on, the notification consumer group
+  no longer reads the `task.created` topic; the job delivers that notification.
 - The system runs two messaging technologies, and an engineer has to know
   both. A task change can produce both a job and an event, so the producer
   writes to two systems (see [005](./005-outbox-over-saga.md)).

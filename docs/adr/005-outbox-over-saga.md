@@ -7,7 +7,7 @@ Date: 2026-12-09
 
 When a task is created, updated or deleted, the task service must change its
 own database and also tell other services: enqueue a job for the worker and
-publish an event for search and notifications. These are writes to three
+publish an event for search and for the edit and delete notifications. These are writes to three
 systems (PostgreSQL, Redis, Kafka) that cannot share a transaction. Writing
 the database first and publishing afterwards loses the event if the process
 stops in between. Publishing first and writing afterwards announces changes

@@ -40,6 +40,16 @@ describe('KafkaConsumerController', () => {
       });
     });
 
+    it('skips only on a boolean true: a string "true" still creates the notification', async () => {
+      const payload = { ...base, eventId: 'evt-4', becameCompleted: 'true' } as unknown as Parameters<
+        KafkaConsumerController['handleTaskUpdated']
+      >[0];
+
+      await controller.handleTaskUpdated(payload);
+
+      expect(notifications.createFromKafkaEvent).toHaveBeenCalledTimes(1);
+    });
+
     it('creates one notification when the flag is missing (event from an older producer)', async () => {
       await controller.handleTaskUpdated({ ...base, eventId: 'evt-3' });
 

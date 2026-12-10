@@ -20,6 +20,22 @@ export interface OutboxRow {
 }
 
 /**
+ * userId, taskId and title of a BullMQ row. A missing or non-string field
+ * fails the row, so the relay records the error and retries or dead-letters
+ * it, instead of queueing a job that carries no valid user.
+ */
+function jobFields(row: OutboxRow): [string, string, string] {
+  const read = (key: string): string => {
+    const value = row.payload[key];
+    if (typeof value !== 'string') {
+      throw new Error(`Outbox row ${row.id} (${row.eventType}) has no string ${key} in its payload`);
+    }
+    return value;
+  };
+  return [read('userId'), read('taskId'), read('title')];
+}
+
+/**
  * JSON cannot carry a bigint, so seq goes out as a number. That is exact up to
  * 2^53 - 1 (about 9e15 rows); beyond that the publish fails loudly rather than
  * sending a rounded version that would order events wrongly.
@@ -320,12 +336,6 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async dispatch(row: OutboxRow): Promise<void> {
-    // Only the KAFKA task.updated payload carries a boolean; the BullMQ job
-    // payloads are strings, so the coercion below is a no-op for them.
-    const userId = String(row.payload.userId);
-    const taskId = String(row.payload.taskId);
-    const title = String(row.payload.title);
-
     if (row.channel === 'KAFKA') {
       // seq lets consumers version their writes, so a late copy of an older
       // event cannot overwrite a newer one (search-service uses it as the
@@ -341,10 +351,10 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
     // BullMQ dedupes on jobId, so a replayed row does not enqueue a second job.
     switch (row.eventType) {
       case 'task.created':
-        await this.taskQueue.publishTaskCreated(userId, taskId, title, row.id);
+        await this.taskQueue.publishTaskCreated(...jobFields(row), row.id);
         return;
       case 'task.completed':
-        await this.taskQueue.publishTaskCompleted(userId, taskId, title, row.id);
+        await this.taskQueue.publishTaskCompleted(...jobFields(row), row.id);
         return;
       default:
         throw new Error(`Unknown BullMQ event type: ${row.eventType}`);

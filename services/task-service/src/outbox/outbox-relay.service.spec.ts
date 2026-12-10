@@ -156,6 +156,19 @@ describe('OutboxRelayService', () => {
       expect(tx.outboxEvent.update.mock.calls[0][0].data.lastError).toMatch(/seq/);
     });
 
+    it('passes a boolean payload field through unchanged', async () => {
+      feed(
+        row({
+          eventType: 'task.updated',
+          payload: { userId: 'u1', taskId: 'task-1', title: 'Write tests', status: 'COMPLETED', becameCompleted: true },
+        }),
+      );
+
+      await relay.processBatch();
+
+      expect(kafka.publish.mock.calls[0][2]).toMatchObject({ becameCompleted: true });
+    });
+
     it('leaves the payload as it was when a row has no seq', async () => {
       feed(row());
 
@@ -176,6 +189,15 @@ describe('OutboxRelayService', () => {
     expect(taskQueue.publishTaskCreated).toHaveBeenCalledWith('u1', 'task-1', 'Write tests', 'evt-2');
     expect(taskQueue.publishTaskCompleted).toHaveBeenCalledWith('u1', 'task-1', 'Write tests', 'evt-3');
     expect(kafka.publish).not.toHaveBeenCalled();
+  });
+
+  it('fails a BullMQ row whose payload lacks a string field, instead of queueing the job', async () => {
+    feed(row({ id: 'evt-4', channel: 'BULLMQ', eventType: 'task.created', payload: { taskId: 'task-1', title: 'Write tests' } }));
+
+    await relay.processBatch();
+
+    expect(taskQueue.publishTaskCreated).not.toHaveBeenCalled();
+    expect(tx.outboxEvent.update.mock.calls[0][0].data.lastError).toMatch(/no string userId/);
   });
 
   describe('transactions', () => {
