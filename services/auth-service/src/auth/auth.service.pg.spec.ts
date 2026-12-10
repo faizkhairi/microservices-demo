@@ -99,19 +99,30 @@ suite('AuthService against a real PostgreSQL', () => {
     );
 
   /**
-   * Waits until some session is blocked on an advisory lock (pg_locks has a
-   * row that is not granted), so a test can assert "still waiting" without
-   * guessing how long the request needs to reach the lock.
+   * Waits until a session is blocked on the advisory lock of this family
+   * (pg_locks has a row that is not granted), so a test can assert "still
+   * waiting" without guessing how long the request needs to reach the lock.
+   *
+   * pg_locks is cluster wide, so the poll is limited to this database and to
+   * the family's key. `pg_advisory_xact_lock(int8)` stores the high 32 bits of
+   * the key in `classid` and the low 32 bits in `objid`, with `objsubid` 1.
+   * `hashtext` returns an int4, which widens to int8 with its sign, so both
+   * halves are masked to 32 bits.
    */
-  const waitForBlockedAdvisoryLock = async () => {
+  const waitForBlockedAdvisoryLock = async (familyId: string) => {
     const deadline = Date.now() + 5_000;
     while (Date.now() < deadline) {
       const [row] = await prisma.$queryRaw<{ waiting: bigint }[]>`
-        SELECT count(*) AS waiting FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`;
+        SELECT count(*) AS waiting FROM pg_locks
+        WHERE locktype = 'advisory' AND NOT granted
+          AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+          AND objsubid = 1
+          AND classid = ((hashtext(${familyId})::bigint >> 32) & x'FFFFFFFF'::bigint)::oid
+          AND objid = (hashtext(${familyId})::bigint & x'FFFFFFFF'::bigint)::oid`;
       if (Number(row.waiting) > 0) return;
       await sleep(20);
     }
-    throw new Error('no session was waiting for an advisory lock within 5 s');
+    throw new Error('no session was waiting for the advisory lock of the family within 5 s');
   };
 
   /** Starts `call` and reports whether it has settled, without being awaited. */
@@ -226,13 +237,14 @@ suite('AuthService against a real PostgreSQL', () => {
     it('refresh waits while another transaction holds the family lock, and finishes after it is released', async () => {
       const { id, email } = await makeUser();
       const first = await login(email);
-      const holder = await holdFamilyLock(await familyOf(first.refreshToken));
+      const familyId = await familyOf(first.refreshToken);
+      const holder = await holdFamilyLock(familyId);
       let call: Promise<{ refreshToken: string }> | undefined;
       try {
         call = service.refreshTokens(first.refreshToken);
         const state = track(call);
 
-        await waitForBlockedAdvisoryLock();
+        await waitForBlockedAdvisoryLock(familyId);
 
         expect(state.settled).toBe(false);
         // Nothing was changed while it waited.
@@ -253,13 +265,14 @@ suite('AuthService against a real PostgreSQL', () => {
     it('logout waits while another transaction holds the family lock, and deletes the family after it is released', async () => {
       const { id, email } = await makeUser();
       const first = await login(email);
-      const holder = await holdFamilyLock(await familyOf(first.refreshToken));
+      const familyId = await familyOf(first.refreshToken);
+      const holder = await holdFamilyLock(familyId);
       let call: Promise<{ message: string }> | undefined;
       try {
         call = service.logout(first.refreshToken);
         const state = track(call);
 
-        await waitForBlockedAdvisoryLock();
+        await waitForBlockedAdvisoryLock(familyId);
 
         expect(state.settled).toBe(false);
         expect(await rowsOf(id)).toHaveLength(1);
@@ -357,8 +370,9 @@ suite('AuthService against a real PostgreSQL', () => {
       const { email } = await makeUser();
       const first = await login(email);
       const holder = await holdFamilyRows(await familyOf(first.refreshToken));
-      // The row lock outlasts the 2 s lock_timeout, so the limit would fire if it was still set.
-      const timer = setTimeout(holder.release, 2_500);
+      // The row lock outlasts the 2 s lock_timeout, so the limit would fire if it was still set,
+      // and it is released before the 5 s Prisma transaction timeout of the call under test.
+      const timer = setTimeout(holder.release, 3_000);
       let second: { refreshToken: string } | undefined;
       try {
         const startedAt = Date.now();
@@ -379,7 +393,7 @@ suite('AuthService against a real PostgreSQL', () => {
       const { id, email } = await makeUser();
       const first = await login(email);
       const holder = await holdFamilyRows(await familyOf(first.refreshToken));
-      const timer = setTimeout(holder.release, 2_500);
+      const timer = setTimeout(holder.release, 3_000);
       try {
         const startedAt = Date.now();
         await expect(service.logout(first.refreshToken)).resolves.toEqual({
