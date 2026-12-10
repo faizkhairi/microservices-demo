@@ -34,7 +34,8 @@ const MAX_LOGGED_CLIENT_VALUE = 200;
  * Make a client-supplied value safe for one log line: C0 and C1 control
  * characters, the Unicode line and paragraph separators (a newline of any
  * kind would start a forged log line) and the invisible and bidirectional
- * formatting characters (they hide text or reorder it when the line is read)
+ * formatting characters listed in the class below (they hide text or reorder
+ * it when the line is read)
  * become spaces, and the length is capped. The caller quotes the result with
  * JSON.stringify, so a quote in the value cannot close the field and start a
  * forged one.

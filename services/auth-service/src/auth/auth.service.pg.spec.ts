@@ -370,8 +370,9 @@ suite('AuthService against a real PostgreSQL', () => {
       const { email } = await makeUser();
       const first = await login(email);
       const holder = await holdFamilyRows(await familyOf(first.refreshToken));
-      // The row lock outlasts the 2 s lock_timeout, so the limit would fire if it was still set,
-      // and it is released before the 5 s Prisma transaction timeout of the call under test.
+      // The row lock outlasts the 2 s lock_timeout by a full second, so the limit would fire if
+      // it was still set, and it is released before the 5 s Prisma transaction timeout of the
+      // call under test.
       const timer = setTimeout(holder.release, 3_000);
       let second: { refreshToken: string } | undefined;
       try {
@@ -393,6 +394,7 @@ suite('AuthService against a real PostgreSQL', () => {
       const { id, email } = await makeUser();
       const first = await login(email);
       const holder = await holdFamilyRows(await familyOf(first.refreshToken));
+      // Held 1 s past the 2 s lock_timeout, as in the refresh test above.
       const timer = setTimeout(holder.release, 3_000);
       try {
         const startedAt = Date.now();

@@ -415,7 +415,7 @@ describe('ProxyController circuit breaking', () => {
     // A busy token family answers 409 to any caller, so twelve of them must
     // not be able to open the circuit for the whole auth service.
     for (let i = 0; i < 12; i++) {
-      const res = await call('proxyAuth');
+      const res = await call('proxyAuth', 'refresh');
       expect(res.status).toHaveBeenLastCalledWith(409);
       expect(res.json).toHaveBeenLastCalledWith(body);
     }
