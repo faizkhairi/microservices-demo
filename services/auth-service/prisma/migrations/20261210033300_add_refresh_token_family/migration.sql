@@ -20,4 +20,7 @@ CREATE INDEX "refresh_tokens_expiresAt_idx" ON "refresh_tokens"("expiresAt");
 -- UTF-8 bytes as lower-case hex. sha256(bytea) is built in from PostgreSQL 11,
 -- convert_to(..., 'UTF8') gives the same bytes Node hashes, and encode(..., 'hex')
 -- gives lower-case hex, so this expression yields the same 64 characters.
-UPDATE "refresh_tokens" SET "token" = encode(sha256(convert_to("token", 'UTF8')), 'hex');
+-- The WHERE clause skips tokens that are already 64 lower-case hex characters, so
+-- running the statement again leaves hashed rows unchanged instead of hashing the
+-- hash. A JWT always contains dots, so a plaintext token never matches it.
+UPDATE "refresh_tokens" SET "token" = encode(sha256(convert_to("token", 'UTF8')), 'hex') WHERE "token" !~ '^[0-9a-f]{64}$';

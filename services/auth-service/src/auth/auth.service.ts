@@ -4,6 +4,7 @@ import {
   ConflictException,
   UnauthorizedException,
   NotFoundException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Prisma } from '@prisma/client';
@@ -31,21 +32,33 @@ export interface RequestContext {
 const MAX_LOGGED_CLIENT_VALUE = 200;
 
 /**
- * Make a client-supplied value safe for one log line: control characters (a
- * newline would start a forged log line) become spaces and the length is
- * capped.
+ * Make a client-supplied value safe for one log line: C0 and C1 control
+ * characters and the Unicode line and paragraph separators (a newline of any
+ * kind would start a forged log line) become spaces and the length is capped.
+ * The caller quotes the result with JSON.stringify, so a quote in the value
+ * cannot close the field and start a forged one.
  */
 const forLog = (value: string | undefined) =>
   (value ?? 'unknown')
     // eslint-disable-next-line no-control-regex
-    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, ' ')
     .slice(0, MAX_LOGGED_CLIENT_VALUE);
 
 /** The client part of a warning; empty without a context. */
 const describeClient = (context?: RequestContext) =>
   context
-    ? ` (ip ${forLog(context.ip)}, user agent "${forLog(context.userAgent)}")`
+    ? ` (ip ${JSON.stringify(forLog(context.ip))}, user agent ${JSON.stringify(forLog(context.userAgent))})`
     : '';
+
+/**
+ * True for the error Prisma raises when a raw statement is cancelled by
+ * `lock_timeout`: a raw query error (P2010) that carries Postgres SQLSTATE
+ * 55P03 in its meta.
+ */
+const isLockTimeout = (err: unknown) =>
+  err instanceof Prisma.PrismaClientKnownRequestError &&
+  err.code === 'P2010' &&
+  (err.meta as { code?: unknown } | undefined)?.code === '55P03';
 
 /**
  * Refresh tokens are stored as the hex SHA-256 of the token string, never the
@@ -167,6 +180,9 @@ export class AuthService {
    * locked and never sees the successor the rotation inserts, so the thief
    * would keep a live token. The row is read again after the lock is taken,
    * because it may have changed or gone while waiting.
+   *
+   * A refresh that cannot get the family lock within 2 seconds (lock_timeout)
+   * answers 503 and changes nothing; the client retries.
    *
    * A genuine refresh token with no row (removed by a logout or an earlier
    * revocation) is only a 401 and a warning: with no row there is no family
@@ -416,24 +432,42 @@ export class AuthService {
    * that a rotation inserted. `hashtext` maps the family id to an int; two
    * families sharing a hash only wait for each other, which is harmless.
    *
+   * The wait is bounded by `lock_timeout` (2 seconds, set for the rest of the
+   * transaction), which Postgres also applies to advisory lock waits. A wait
+   * that runs out is answered with a 503 and the caller retries: it is not a
+   * token problem, so it is neither a 401 nor a revocation, and the
+   * transaction rolls back with nothing changed. Without the bound a waiter
+   * would hold its pooled connection until the Prisma interactive transaction
+   * timeout (5 seconds by default) cancelled it.
+   *
    * `$executeRaw`, not `$queryRaw`: the function returns void, which
    * `$queryRaw` cannot deserialize, while `$executeRaw` discards the result.
    */
   private async lockFamily(tx: Prisma.TransactionClient, familyId: string) {
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${familyId}))`;
+    await tx.$executeRaw`SET LOCAL lock_timeout = '2s'`;
+    try {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${familyId}))`;
+    } catch (err) {
+      if (!isLockTimeout(err)) throw err;
+      this.logger.warn(`Timed out waiting for the lock of token family ${familyId}`);
+      throw new ServiceUnavailableException('Refresh is busy, retry');
+    }
   }
 
   /**
    * Start a purge without waiting for it. Only one runs per instance: while
    * one is in flight another call does nothing, so a burst of logins cannot
-   * pile up purges on the pool. purgeExpired never rejects, so the promise
-   * needs no catch here.
+   * pile up purges on the pool. purgeExpired catches its own failures, but its
+   * catch block logs, and a logger that throws would reject the promise; the
+   * final catch keeps that from becoming an unhandled rejection.
    */
   private startPurge() {
     if (this.purgeInFlight) return;
-    this.purgeInFlight = this.purgeExpired().finally(() => {
-      this.purgeInFlight = null;
-    });
+    this.purgeInFlight = this.purgeExpired()
+      .catch(() => undefined)
+      .finally(() => {
+        this.purgeInFlight = null;
+      });
   }
 
   /**
@@ -455,6 +489,10 @@ export class AuthService {
    * clock, so a database clock ahead by less than the margin cannot remove a
    * row whose token still verifies.
    *
+   * Each batch runs in its own short transaction with `SET LOCAL
+   * statement_timeout = '5s'`, so a stuck statement is cancelled and clears
+   * `purgeInFlight` instead of blocking every later purge on this instance.
+   *
    * Best effort: a failure is logged and swallowed, because a purge problem
    * must never fail a login or a refresh. `expiresAt` is a timestamp without
    * time zone holding UTC, so the clock is converted to UTC before comparing.
@@ -462,13 +500,16 @@ export class AuthService {
   private async purgeExpired(): Promise<void> {
     try {
       for (let batch = 0; batch < PURGE_MAX_BATCHES; batch++) {
-        const deleted = await this.prisma.$executeRaw`
-          DELETE FROM "refresh_tokens" WHERE "id" IN (
-            SELECT "id" FROM "refresh_tokens"
-            WHERE "expiresAt" < (now() AT TIME ZONE 'UTC') - interval '1 minute'
-            ORDER BY "expiresAt" LIMIT ${PURGE_BATCH_SIZE}
-            FOR UPDATE SKIP LOCKED
-          )`;
+        const [, deleted] = await this.prisma.$transaction([
+          this.prisma.$executeRaw`SET LOCAL statement_timeout = '5s'`,
+          this.prisma.$executeRaw`
+            DELETE FROM "refresh_tokens" WHERE "id" IN (
+              SELECT "id" FROM "refresh_tokens"
+              WHERE "expiresAt" < (now() AT TIME ZONE 'UTC') - interval '1 minute'
+              ORDER BY "expiresAt" LIMIT ${PURGE_BATCH_SIZE}
+              FOR UPDATE SKIP LOCKED
+            )`,
+        ]);
         if (deleted < PURGE_BATCH_SIZE) break;
       }
     } catch (err) {
