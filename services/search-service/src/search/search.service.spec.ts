@@ -25,19 +25,8 @@ describe('SearchService', () => {
   afterEach(() => jest.restoreAllMocks());
 
   describe('search', () => {
-    it('builds a multi_match query without a userId filter when none is provided', async () => {
+    it('always scopes the query to the given user', async () => {
       esService.search.mockResolvedValue({ hits: { total: { value: 2 }, hits: [{ _source: { title: 'a' } }] } });
-
-      await service.search('write tests');
-
-      const call = esService.search.mock.calls[0][0];
-      expect(call.query.bool.must).toEqual([
-        { multi_match: { query: 'write tests', fields: ['title'] } },
-      ]);
-    });
-
-    it('scopes the query to a single user when userId is provided', async () => {
-      esService.search.mockResolvedValue({ hits: { total: { value: 0 }, hits: [] } });
 
       await service.search('write tests', 'user-1');
 
@@ -48,6 +37,15 @@ describe('SearchService', () => {
       ]);
     });
 
+    it.each([undefined, null, ''])(
+      'refuses to search without a user (%p) instead of searching every user',
+      async (userId) => {
+        await expect(service.search('write tests', userId as any)).rejects.toThrow('userId');
+
+        expect(esService.search).not.toHaveBeenCalled();
+      },
+    );
+
     it('maps hits to their _source and reads total.value', async () => {
       esService.search.mockResolvedValue({
         hits: {
@@ -56,7 +54,7 @@ describe('SearchService', () => {
         },
       });
 
-      const result = await service.search('anything');
+      const result = await service.search('anything', 'user-1');
 
       expect(result).toEqual({
         total: 3,
@@ -67,7 +65,7 @@ describe('SearchService', () => {
     it('falls back to 0 total when Elasticsearch omits hits.total', async () => {
       esService.search.mockResolvedValue({ hits: { hits: [] } });
 
-      const result = await service.search('anything');
+      const result = await service.search('anything', 'user-1');
 
       expect(result.total).toBe(0);
     });
