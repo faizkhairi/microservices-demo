@@ -5,8 +5,8 @@ import { injectTraceContext } from './trace-context';
 /**
  * Per-job retry policy: 8 attempts, waiting 2 s, 4 s, 8 s ... 128 s between
  * them (254 s at most, about 4 minutes). Jitter 0.5 shortens each wait by up
- * to half, so many failed jobs do not retry in lockstep: about 3 minutes in
- * total on average. Set on each add and not as a queue default, so a job added
+ * to half, so many failed jobs do not retry in lockstep: 127 s at least (about
+ * 2 minutes), about 3 minutes on average. Set on each add and not as a queue default, so a job added
  * elsewhere keeps BullMQ's single attempt.
  *
  * Retrying a send is safe because the notification service dedupes by the

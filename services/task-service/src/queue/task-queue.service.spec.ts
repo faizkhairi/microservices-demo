@@ -50,7 +50,7 @@ describe('TaskQueueService', () => {
   // The worker retries a failed notification call: 8 attempts with a 2 s
   // exponential base (2+4+8+16+32+64+128 s of waits, 254 s at most). Jitter 0.5
   // shortens each wait by up to half, so retries do not arrive in lockstep:
-  // about 3 minutes on average, about 4 at most.
+  // 127 s at least, about 3 minutes on average, 254 s (about 4 minutes) at most.
   // That is safe because the send route dedupes by event id, and the job id
   // stays the same on every attempt. A 4xx other than 408 or 429 fails at once
   // in the worker. removeOnFail and removeOnComplete stay unset: a job that
