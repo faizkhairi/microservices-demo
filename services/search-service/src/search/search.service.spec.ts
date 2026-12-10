@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { SearchService } from './search.service';
 
 describe('SearchService', () => {
@@ -5,7 +6,6 @@ describe('SearchService', () => {
   let esService: {
     indices: { exists: jest.Mock; create: jest.Mock };
     index: jest.Mock;
-    update: jest.Mock;
     delete: jest.Mock;
     search: jest.Mock;
     cluster: { health: jest.Mock };
@@ -15,13 +15,14 @@ describe('SearchService', () => {
     esService = {
       indices: { exists: jest.fn(), create: jest.fn() },
       index: jest.fn().mockResolvedValue({}),
-      update: jest.fn().mockResolvedValue({}),
       delete: jest.fn().mockResolvedValue({}),
       search: jest.fn(),
       cluster: { health: jest.fn() },
     };
     service = new SearchService(esService as any);
   });
+  // A failed assertion must not leave a spy installed for the next test.
+  afterEach(() => jest.restoreAllMocks());
 
   describe('search', () => {
     it('builds a multi_match query without a userId filter when none is provided', async () => {
@@ -73,10 +74,35 @@ describe('SearchService', () => {
   });
 
   describe('deleteTask', () => {
-    it('swallows a delete failure (e.g. task was never indexed) instead of throwing', async () => {
-      esService.delete.mockRejectedValue(new Error('404 Not Found'));
+    it('treats a 404 (the task was never indexed) as success', async () => {
+      esService.delete.mockRejectedValue(Object.assign(new Error('Not Found'), { meta: { statusCode: 404 } }));
 
       await expect(service.deleteTask('missing-task')).resolves.toBeUndefined();
+    });
+
+    it('rethrows a server error, so the Kafka offset is not committed and the event is retried', async () => {
+      esService.delete.mockRejectedValue(Object.assign(new Error('unavailable'), { meta: { statusCode: 503 } }));
+
+      await expect(service.deleteTask('task-1', 4)).rejects.toThrow('unavailable');
+    });
+
+    it('rethrows an error with no status, such as a connection failure', async () => {
+      esService.delete.mockRejectedValue(Object.assign(new Error('connect ECONNREFUSED'), { name: 'ConnectionError' }));
+
+      await expect(service.deleteTask('task-1')).rejects.toThrow('ECONNREFUSED');
+    });
+
+    it('does not treat a 409 that is not a version conflict as a stale write: it is logged at error and skipped', async () => {
+      const errorSpy = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+      esService.delete.mockRejectedValue(
+        Object.assign(new Error('conflict'), {
+          meta: { statusCode: 409, body: { error: { type: 'some_other_conflict', reason: 'x' } } },
+        }),
+      );
+
+      await expect(service.deleteTask('task-1', 4)).resolves.toBeUndefined();
+
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('some_other_conflict'));
     });
   });
 
@@ -96,6 +122,25 @@ describe('SearchService', () => {
       await service.onModuleInit();
 
       expect(esService.indices.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('replayed events (at-least-once delivery)', () => {
+    it('indexes by task id, so delivering the same event twice overwrites one document', async () => {
+      await service.indexTask('task-1', 'user-1', 'Write tests', 'PENDING');
+      await service.indexTask('task-1', 'user-1', 'Write tests', 'PENDING');
+
+      const ids = esService.index.mock.calls.map((c) => c[0].id);
+      expect(ids).toEqual(['task-1', 'task-1']);
+      expect(esService.index.mock.calls[0][0].document).toEqual(
+        expect.objectContaining({ taskId: 'task-1', title: 'Write tests', status: 'PENDING' }),
+      );
+    });
+
+    it('treats a replayed delete as a no-op instead of failing', async () => {
+      esService.delete.mockRejectedValue({ meta: { statusCode: 404 } });
+
+      await expect(service.deleteTask('task-1')).resolves.toBeUndefined();
     });
   });
 });
