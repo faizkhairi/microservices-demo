@@ -389,7 +389,7 @@ npm run test:e2e
   arrives.
   Events already sitting in the topic without a `seq` take the same unversioned path.
 - **Documents indexed before `seq`.** A task document written before this change has an internal
-  version equal to its number of writes. The `seq` sequence starts at 1000000000, so every versioned event
+  version equal to its number of writes. `seq` values start above 1000000000, so every versioned event
   is above that version and the first one for an existing task is accepted, not swallowed as stale.
 
 ### DevOps
