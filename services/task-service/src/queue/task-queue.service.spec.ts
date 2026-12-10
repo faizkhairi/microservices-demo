@@ -12,13 +12,15 @@ describe('TaskQueueService', () => {
     service = new TaskQueueService();
   });
 
+  const retryOptions = { attempts: 8, backoff: { type: 'exponential', delay: 2000 } };
+
   it('uses the given job id so BullMQ ignores a replayed outbox row', async () => {
     await service.publishTaskCreated('u1', 't1', 'Title', 'evt-1');
 
     expect(add).toHaveBeenCalledWith(
       'task.created',
       { userId: 'u1', taskId: 't1', title: 'Title' },
-      { jobId: 'evt-1' },
+      { jobId: 'evt-1', ...retryOptions },
     );
   });
 
@@ -28,38 +30,45 @@ describe('TaskQueueService', () => {
     expect(add).toHaveBeenCalledWith(
       'task.completed',
       { userId: 'u1', taskId: 't1', title: 'Title' },
-      { jobId: 'evt-2' },
+      { jobId: 'evt-2', ...retryOptions },
     );
   });
 
-  it('adds the job without options when no job id is given', async () => {
+  it('adds the job with only the retry options when no job id is given', async () => {
     await service.publishTaskCreated('u1', 't1', 'Title');
 
     expect(add).toHaveBeenCalledWith(
       'task.created',
       { userId: 'u1', taskId: 't1', title: 'Title' },
-      undefined,
+      retryOptions,
     );
   });
 
-  // A failed job is not retried by BullMQ. The outbox relay redelivers only when
-  // adding the job fails: once the job is queued the row is marked sent, so a
-  // job whose notification call fails stays in BullMQ's failed set and that
-  // notification is not sent. Retrying it safely would need the notification
-  // send route to dedupe by event id, which it does not do today.
-  describe('no BullMQ retries', () => {
+  // The worker retries a failed notification call: 8 attempts with a 2 s
+  // exponential base, about 4 minutes in total (2+4+8+16+32+64+128 s of waits).
+  // That is safe because the send route dedupes by event id, and the job id
+  // stays the same on every attempt. A 4xx other than 408 or 429 fails at once
+  // in the worker. removeOnFail and removeOnComplete stay unset: a job that
+  // exhausts its attempts stays in the failed set, which replay needs.
+  describe('retries with backoff', () => {
     it.each([
       ['task.created with a job id', () => service.publishTaskCreated('u1', 't1', 'Title', 'evt-1')],
       ['task.created without a job id', () => service.publishTaskCreated('u1', 't1', 'Title')],
       ['task.completed with a job id', () => service.publishTaskCompleted('u1', 't1', 'Title', 'evt-2')],
       ['task.completed without a job id', () => service.publishTaskCompleted('u1', 't1', 'Title')],
-    ])('sets no attempts option on the job added for %s', async (_label, publish) => {
+    ])('adds the job for %s with 8 attempts and exponential backoff from 2 s', async (_label, publish) => {
       await publish();
 
       expect(add).toHaveBeenCalledTimes(1);
-      const options = add.mock.calls[0][2] as Record<string, unknown> | undefined;
-      expect(options ?? {}).not.toHaveProperty('attempts');
-      expect(options ?? {}).not.toHaveProperty('backoff');
+      expect(add.mock.calls[0][2]).toMatchObject(retryOptions);
+    });
+
+    it('keeps failed and completed jobs: removeOnFail and removeOnComplete stay unset', async () => {
+      await service.publishTaskCreated('u1', 't1', 'Title', 'evt-1');
+
+      const options = add.mock.calls[0][2] as Record<string, unknown>;
+      expect(options).not.toHaveProperty('removeOnFail');
+      expect(options).not.toHaveProperty('removeOnComplete');
     });
 
     it('sets no default attempts on the queue itself', () => {

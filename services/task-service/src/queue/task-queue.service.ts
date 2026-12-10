@@ -2,6 +2,23 @@ import { Injectable } from '@nestjs/common';
 import { Queue } from 'bullmq';
 import { injectTraceContext } from './trace-context';
 
+/**
+ * Per-job retry policy: 8 attempts, waiting 2 s, 4 s, 8 s ... 128 s between
+ * them, about 4 minutes in total. Set on each add and not as a queue default,
+ * so a job added elsewhere keeps BullMQ's single attempt.
+ *
+ * Retrying a send is safe because the notification service dedupes by the
+ * event id the worker derives from the job id, and the job id is the same on
+ * every attempt. The worker fails a 4xx other than 408 and 429 at once.
+ * `removeOnFail` and `removeOnComplete` stay unset: a job that exhausts its
+ * attempts stays in the failed set, which replay needs, so that set is
+ * unbounded.
+ */
+const RETRY_OPTIONS = {
+  attempts: 8,
+  backoff: { type: 'exponential', delay: 2000 },
+} as const;
+
 @Injectable()
 export class TaskQueueService {
   private taskQueue: Queue;
@@ -19,13 +36,14 @@ export class TaskQueueService {
   /**
    * Publish task.created job to queue.
    * `jobId` makes the add idempotent: BullMQ ignores a second job with the
-   * same id, so a replayed outbox row does not enqueue a duplicate.
+   * same id, so a replayed outbox row does not enqueue a duplicate. The job is
+   * retried with backoff if the notification call fails (see RETRY_OPTIONS).
    */
   async publishTaskCreated(userId: string, taskId: string, title: string, jobId?: string) {
     await this.taskQueue.add(
       'task.created',
       injectTraceContext({ userId, taskId, title }),
-      jobId ? { jobId } : undefined,
+      jobId ? { jobId, ...RETRY_OPTIONS } : RETRY_OPTIONS,
     );
     console.log(`📤 Published task.created job for task ${taskId}`);
   }
@@ -37,7 +55,7 @@ export class TaskQueueService {
     await this.taskQueue.add(
       'task.completed',
       injectTraceContext({ userId, taskId, title }),
-      jobId ? { jobId } : undefined,
+      jobId ? { jobId, ...RETRY_OPTIONS } : RETRY_OPTIONS,
     );
     console.log(`📤 Published task.completed job for task ${taskId}`);
   }
