@@ -2,6 +2,7 @@ import {
   Injectable,
   NotFoundException,
   ForbiddenException,
+  ConflictException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { EmailService } from '../email/email.service';
@@ -20,12 +21,45 @@ export class NotificationsService {
   ) {}
 
   /**
-   * Create a notification (called by Queue Worker or other services)
+   * Create a notification (called by Queue Worker or other services).
+   *
+   * A caller that retries sends an `eventId`, stored in the unique
+   * `sourceEventId` column. A repeated call with the same id creates nothing
+   * and answers `{ id, deduped: true }` (`id` is null if the first row was
+   * deleted since), with no email trigger and no realtime push, so a retried
+   * call notifies at most once. If the id belongs to another user's
+   * notification the answer is 409 and no row data is returned.
    */
   async create(createNotificationDto: CreateNotificationDto) {
-    const notification = await this.prisma.notification.create({
-      data: createNotificationDto,
-    });
+    const { eventId } = createNotificationDto;
+
+    let notification;
+    try {
+      notification = await this.prisma.notification.create({
+        data: {
+          userId: createNotificationDto.userId,
+          type: createNotificationDto.type,
+          channel: createNotificationDto.channel,
+          subject: createNotificationDto.subject,
+          message: createNotificationDto.message,
+          // Set only when present: a missing key keeps the column null.
+          ...(eventId ? { sourceEventId: eventId } : {}),
+        },
+      });
+    } catch (err) {
+      // The unique constraint on sourceEventId: this call was already handled.
+      if (eventId && this.isSourceEventIdViolation(err)) {
+        const existing = await this.prisma.notification.findUnique({
+          where: { sourceEventId: eventId },
+          select: { id: true, userId: true },
+        });
+        if (existing && existing.userId !== createNotificationDto.userId) {
+          throw new ConflictException('eventId is already used by another notification');
+        }
+        return { id: existing?.id ?? null, deduped: true as const };
+      }
+      throw err;
+    }
 
     // If email channel, send email
     if (createNotificationDto.channel === NotificationChannel.EMAIL) {
@@ -100,8 +134,8 @@ export class NotificationsService {
         },
       });
     } catch (err) {
-      // P2002: unique constraint on sourceEventId, so this event was already handled.
-      if (data.eventId && (err as { code?: string }).code === 'P2002') {
+      // The unique constraint on sourceEventId: this event was already handled.
+      if (data.eventId && this.isSourceEventIdViolation(err)) {
         return null;
       }
       throw err;
@@ -135,6 +169,19 @@ export class NotificationsService {
     return {
       message: 'Notification deleted successfully',
     };
+  }
+
+  /**
+   * True for a Prisma P2002 on the sourceEventId column only. A violation on
+   * another column is a real error and must surface. `meta.target` is an array
+   * of field names or, for some connectors, the index name as a string.
+   */
+  private isSourceEventIdViolation(err: unknown): boolean {
+    const e = err as { code?: string; meta?: { target?: unknown } } | null;
+    if (e?.code !== 'P2002') return false;
+    const target = e.meta?.target;
+    if (Array.isArray(target)) return target.includes('sourceEventId');
+    return typeof target === 'string' && target.includes('sourceEventId');
   }
 
   private pushRealtime(

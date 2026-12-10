@@ -73,8 +73,9 @@ Delivery is at-least-once, so consumers must be idempotent:
   setting one would let a replay enqueue a duplicate.
 - The notification service's Kafka consumer stores the event id in a unique
   column (`sourceEventId`) and ignores a second delivery. The
-  `/notifications/send` route the queue worker calls has no event id, so it
-  does not (see ADR 002).
+  `/notifications/send` route the queue worker calls dedupes the same way: the
+  worker sends `queue:<job id>` as `eventId` for a job whose id is an outbox
+  row id, which is what makes the BullMQ retries safe (see ADR 002).
 - The search service writes with Elasticsearch external versioning
   (`version = seq`). A late or repeated copy has a version that is not higher,
   gets a 409 `version_conflict`, and the consumer treats that as success. A
