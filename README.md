@@ -43,6 +43,8 @@ Notification and Search consume.
 | **Search Service** | 4005 | Elasticsearch full-text search (Kafka consumer), reached directly, not via the gateway |
 | **Queue Worker** | n/a | BullMQ background job processor |
 
+Every published port is bound to `127.0.0.1`. The Search Service is unauthenticated (it takes `userId` from the query string), so it is for local use only and must not be exposed beyond loopback.
+
 ### Infrastructure
 
 | Component | Purpose |
@@ -76,6 +78,17 @@ cd microservices-demo
 
 # Copy environment variables
 cp .env.example .env
+
+# Set JWT_SECRET, SERVICE_JWT_SECRET, POSTGRES_PASSWORD and GRAFANA_ADMIN_PASSWORD
+# in .env. All four are required and ship empty, so compose fails until you fill
+# them in. Both JWT secrets need 32+ characters and must be different values:
+# JWT_SECRET signs user tokens, SERVICE_JWT_SECRET only signs and verifies the
+# worker-to-notification token. Generate values, then paste each after its name=
+openssl rand -base64 48   # for JWT_SECRET
+openssl rand -base64 48   # for SERVICE_JWT_SECRET (run again, do not reuse)
+openssl rand -hex 24      # for POSTGRES_PASSWORD (URL-safe) and GRAFANA_ADMIN_PASSWORD
+# The start-up check only catches obvious placeholders and repeated patterns,
+# so always use generated values, never ones you typed.
 
 # Start all services with Docker Compose
 docker compose up --build
@@ -138,6 +151,9 @@ npm run dev  # Runs on port 4002
 For **local development** (services run on host, databases in Docker):
 
 ```bash
+# Use the POSTGRES_PASSWORD value from your .env (databases listen on 127.0.0.1 only)
+export POSTGRES_PASSWORD=<value from .env>
+
 # Auth Service
 cd services/auth-service && npm install
 DATABASE_URL="postgresql://postgres:${POSTGRES_PASSWORD}@localhost:5432/auth_db" npx prisma migrate dev
@@ -211,15 +227,164 @@ npm test
 - ✅ **Health checks**: Every service has a `/health` endpoint
 
 ### Security
-- ✅ **JWT authentication**: Stateless auth with 15-minute access tokens
+- ✅ **JWT authentication**: Stateless auth with 15-minute access tokens, HS256 only
 - ✅ **Refresh tokens**: 7-day expiration for secure re-authentication
+- ✅ **Refresh rotation**: Each refresh token works once. A token with a valid signature but no stored row gets a 401 and a warning with the user id, and nothing else is revoked. The cause is unknown: it could be a logout, a double submit or a replay
 - ✅ **Bcrypt password hashing**: Industry-standard (salt rounds: 10)
 - ✅ **Owner-only access**: Users can only access their own data
 
 ### Observability
-- ✅ **Prometheus metrics**: `/metrics` endpoint on API Gateway in Prometheus format; Prometheus scrapes only that service
+- ✅ **Prometheus metrics**: `/metrics` endpoint on API Gateway in Prometheus format (request rate, latency histograms); Prometheus scrapes only that service
+  - `/metrics` is open by default so the bundled Prometheus can scrape it. To require
+    `Authorization: Bearer <token>` (401 otherwise) and keep Prometheus scraping, do all three steps
+    (the compose file and `prometheus.yml` ship the needed lines commented out):
+    1. Set `METRICS_TOKEN=<secret>` in `.env`. Compose passes it to the gateway.
+    2. Write the same value to a file Prometheus can read, before starting the stack (compose would
+       create a directory if the file is missing). The file is git-ignored:
+       ```bash
+       printf '%s' '<secret>' > prometheus/metrics_token
+       ```
+    3. Uncomment the `metrics_token` volume line under `prometheus` in `docker-compose.yml`, and the
+       `authorization` block under the `api-gateway` job in `prometheus/prometheus.yml`.
+
+    Then recreate the `api-gateway` and `prometheus` containers. `curl localhost:4000/metrics` now
+    returns 401, and the Prometheus target `api-gateway` stays up.
 - ✅ **Grafana dashboards**: Auto-provisioned datasource + dashboard on container start
+- ✅ **Distributed tracing**: OpenTelemetry spans to Jaeger (UI on port 16686), off unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set; sensitive values are redacted before export, with documented limits (see ARCHITECTURE.md, Tracing and [ADR 006](./docs/adr/006-opentelemetry-tracing.md))
 - ✅ **Service-scoped logging**: NestJS `Logger` or console output to stdout; no structured logging library
+
+### Outbox operations
+- A task event that cannot be published after the retry schedule is dead-lettered (`failedAt` set) and kept
+  for inspection. The runtime image has `dist/` only, so replay runs the compiled script, in the container:
+  ```bash
+  node dist/outbox/outbox-replay.js <row id>        # one row
+  node dist/outbox/outbox-replay.js --all           # every dead-lettered row
+  node dist/outbox/outbox-replay.js --help
+  ```
+  From a source checkout use `npm run outbox:replay -- <row id>` (after `npm run build`) or
+  `npm run outbox:replay:dev -- <row id>` (ts-node).
+- **Ordering guard.** Once a row is dead-lettered, later events of the same task are published. Replaying the
+  dead row would deliver it after them, and consumers are idempotent but not order-safe (the search index
+  would re-index a deleted task). So replay **refuses** a row when a later row for the same task and channel
+  was already sent, prints why, and exits 1. The relay holds a row lock while it publishes and marks the row
+  sent only at commit, so a plain "was a later row sent?" query cannot see a later row that is in flight.
+  The check therefore runs in one READ COMMITTED transaction: it first locks the task's later rows
+  (`FOR UPDATE`, no `SKIP LOCKED`), which waits for an in-flight relay to commit, and then runs the
+  conditional `UPDATE` as a new statement with a fresh snapshot. A row that is not re-queued is reported
+  as refused; it stays dead-lettered unless someone else already changed it. Sent rows are purged after `OUTBOX_RETENTION_HOURS` (168 by
+  default), so a KAFKA row created before that window is refused too, because its later events may already be
+  gone and the check could not see them; `--force` replays it. `--all` replays the safe rows and lists the refused ones. Add
+  `--force` to replay a refused row anyway. BULLMQ rows skip the check: notification jobs are independent, so
+  late delivery is harmless. A replayed row whose job was already enqueued is ignored by BullMQ through the
+  job id, but only while BullMQ still holds that job. No `removeOnComplete` or `removeOnFail` is set today;
+  setting one would let a replay enqueue a duplicate.
+  Residual: the replay SQL (the `FOR UPDATE` lock read and the conditional `UPDATE`) has not run against a
+  real PostgreSQL, because there is no Docker in this environment. Its unit tests use a mocked `$transaction`,
+  `$queryRaw` and `$executeRaw`, and check the statement text by substring and the call order. They prove the
+  shape (lock first, then update, in one READ COMMITTED transaction), not the locking behaviour itself.
+  Replaying one row by id is refused when an earlier dead-lettered KAFKA row of the same task is not part of
+  the run, because sending the later row first would leave the earlier one out of order. The refusal names the
+  earlier row: replay it first, include it with `--all`, or use `--force`. `--all`, `--force` and BULLMQ rows
+  skip this lookup. `--all` replays the rows that were dead-lettered when it read them: a row that is
+  dead-lettered while the run is going is left for the next run, not re-checked per row.
+  Run the replay with the relay's environment: the retention refusal reads `OUTBOX_RETENTION_HOURS` and the
+  transaction timeout is derived from `OUTBOX_PUBLISH_TIMEOUT_MS` (the relay's lock hold plus a margin, so a
+  raised publish timeout is covered). Those are the only two variables read; another bad `OUTBOX_*` value does
+  not stop it. `--skip-retention` turns off the retention refusal alone and keeps the ordering check, for a
+  shell that cannot carry the relay's retention value when you know the later events were not purged.
+  `--force` skips both checks and reads neither variable (a forced run takes no row lock).
+  A row that fails (a timeout, a lost connection) does not end an `--all` run: the rows of other tasks are
+  still replayed and the BULLMQ and `--force` update still runs. Later KAFKA rows of the same task are
+  skipped and listed after a row that failed or was refused (for age or by the ordering guard), because
+  sending them first would leave the earlier row out of order. A failed row may be unchanged (a connection
+  lost at commit leaves its state unknown), so check its state before re-running. A row that is refused only because it is no longer dead-lettered (someone else already re-queued, sent or
+  deleted it) does not hold back the task's later rows. A row whose update changed nothing but which is still
+  dead-lettered, with the later event that blocked it no longer found (purged or deleted meanwhile), does
+  hold them back: check it, then re-run or use `--force`. BULLMQ and `--force` rows
+  are updated in one batch that reports a count only. When it changes fewer rows than it was given, a warning
+  gives the count and the ids tried: the ids are the rows tried and the outcome per row is unknown. A row that
+  someone else re-queued or deleted at the same time gives the same warning, and the exit code is 1. The exit
+  code is also 1 when any row was refused or failed.
+  Residual: a later row inserted after the lock read, and claimed by the relay before the `UPDATE` runs, is
+  invisible to both statements, so the dead row can still be re-queued and delivered after it. The window is
+  the gap between the two statements; closing it would need a lock that also blocks the relay's claim for
+  the task, which the CLI does not take.
+  Known limit of the relay, not changed here: only rows that are still pending (not sent, not dead-lettered)
+  hold back a task's later rows. A dead row that is re-queued and dies again no longer holds back the later
+  rows of its task that were already re-queued, so they can be published ahead of it. `--all` does not help
+  here: it re-queues the later rows too. Fix the cause first, then replay the task's earliest dead row alone
+  and wait for it to be sent before replaying the next one.
+
+- **Producer ordering.** The Kafka producer is idempotent with one request in flight and 5 retries
+  (acks=all is forced). That orders sends that are in flight or queued on one producer, and makes a retry
+  of one batch safe. It does not order a send the relay gave up on against later events once that send has
+  failed and is waiting to retry: its retry takes a later sequence number and can land after later events
+  of the task, within about ten seconds. A producer on another replica is not ordered against it at all.
+  This gap is closed on the consumer side. Every task event carries the outbox row `seq` (a JSON number,
+  exact up to 2^53-1; a larger value fails the publish rather than being rounded), and search-service
+  indexes and deletes with Elasticsearch external versioning (`version = seq`). A late copy with a lower
+  `seq` gets a 409 `version_conflict`, which the consumer logs at debug and treats as success. A delete
+  leaves a tombstone for `index.gc_deletes` (60 s by default, left unchanged), which covers the retry
+  window, so a late `task.created` cannot resurrect a deleted task. notification-service drops repeats by
+  event id.
+  Residuals: a late copy more than 60 s after a delete is not caught; events without a `seq` (published
+  before this change) are written unversioned, with a one-time warning; and the tombstone and 409
+  behaviour is as documented by Elasticsearch but has not been run against a live cluster.
+  Version conflicts are counted and reported in one warning at most every 60 s (the count since the previous
+  warning, plus the latest task, seq and stored version); every conflict is also logged at debug. The count is
+  reported with the next conflict after the interval, because there is no timer to flush it. The stored
+  version in that warning is read from the conflict's reason text ("current version [N] is higher or
+  equal ..."), which Elasticsearch does not expose as a field. It is best effort: when the text does not
+  match, the warning says "stored version unknown", and nothing else depends on the parse.
+
+- **Failed index and delete writes.** search-service has no skip or dead-letter handling, so a handler that
+  throws makes kafkajs retry the same offset, and a message that can never succeed would stall its partition.
+  A failed write is therefore classified. It is rethrown (retried) when a retry can help: 429, 5xx, 408,
+  401 and 403; a missing index (404 `index_not_found_exception`) on an index write, and a closed index (400
+  `index_closed_exception`) on an index write or a delete, which are cluster-state faults that clear once the
+  index is created or opened (a delete that gets a 404, including a missing index, is a success); and a client error with no status that
+  describes the connection or the server, matched by name (table below). Any other 4xx (400 mapping error, 413, a
+  409 that is not a version conflict, a 404 of another type) and any other error with no status (a
+  `TypeError`, or a client `SerializationError` or `ConfigurationError`, which are raised on our side and
+  fail the same way every time) is logged at error with the task id, seq, and the status and error type or
+  the error name and message, and dropped so the partition moves on. A dropped event is not recovered by
+  this service: it stays in the Kafka log only. A 404 on delete and a version conflict are success.
+  A Kafka message whose payload is not an object with the string fields the producer always sends is
+  logged at error (with topic, partition and offset when available) and dropped, because a throw there
+  would retry the same offset for ever.
+  401 and 403 are retried on purpose: they mean a credentials or configuration fault that a fix clears, and
+  dropping every event meanwhile would lose data. The cost is that the partition stalls until the fault is
+  fixed. An operator sees it as the same error repeating in the search-service log and the consumer group
+  lag growing on `task.*` topics, with no new documents indexed. This has not been run against a live Kafka.
+  The same applies to `ProductNotSupportedError` and `DeserializationError`: they are retried because the
+  cause is infrastructure, but if it is permanent (a proxy or the wrong server at the Elasticsearch URL, for
+  example) the partition stalls exactly as it does for 401 and 403, until an operator fixes the URL or the
+  proxy. The operator sees the same error repeating in the search-service log (kafkajs logs each failed attempt with the
+  error name and message) and the consumer group lag growing on `task.*` topics, with no new documents indexed.
+
+  Client errors with no status, by class name (read from `@elastic/transport` 8.x, `lib/errors.js`,
+  `Transport.js` and `Serializer.js`):
+
+  | Class | Raised when | Handling |
+  |---|---|---|
+  | `ConnectionError`, `TimeoutError`, `NoLivingConnectionsError` | no answer from any node | retried |
+  | `RequestAbortedError` | a dropped socket, or a response over the client size limit (no abort signal is passed) | retried |
+  | `ProductNotSupportedError` | a 2xx without the `x-elastic-product` header: a proxy or the wrong server at the URL | retried |
+  | `DeserializationError` | the response body is not JSON (a proxy error page, a truncated reply) | retried |
+  | `SerializationError` | our request body cannot be serialised (the event itself) | dropped, logged at error |
+  | `ConfigurationError` | the client is used or configured wrongly, raised on our side | dropped, logged at error |
+  | any other error with no status (for example `TypeError`) | a bug on our side | dropped, logged at error |
+
+- **Rolling out `seq`.** Finish the rollout of task-service (every replica sending `seq`) before relying on
+  the guarantee above. While an older replica still publishes events without `seq`, search-service writes
+  them unversioned, and Elasticsearch then bumps the stored version of an externally versioned document by
+  one. The next event of that task, whose `seq` is no higher than the bumped version, is rejected with a
+  409 and swallowed as stale, so the index can miss that update until a later event with a higher `seq`
+  arrives.
+  Events already sitting in the topic without a `seq` take the same unversioned path.
+- **Documents indexed before `seq`.** A task document written before this change has an internal
+  version equal to its number of writes. `seq` values start above 1000000000, so every versioned event
+  is above that version and the first one for an existing task is accepted, not swallowed as stale.
 
 ### DevOps
 - ✅ **Docker Compose**: One-command local environment (17 containers)
@@ -318,7 +483,8 @@ helm install microservices-demo helm/microservices-demo/ -n microservices-demo -
 ```
 1. Client opens a Socket.IO connection to Notification Service
    - Namespace: /notifications
-   - Auth: JWT in handshake auth.token
+   - Auth: JWT in handshake auth.token (or the Authorization header); a token in
+     the query string is rejected
    ↓
 2. Server joins socket to room user:{userId}
    ↓
@@ -387,11 +553,26 @@ tested.
 | queue-worker | ✅ enabled |
 
 **What is not hardened:**
-- Secrets management: the JWT secret, database and Grafana passwords and SMTP
-  config are read from plain environment variables. The services and compose
-  refuse to start without `JWT_SECRET` (32 characters or more),
-  `POSTGRES_PASSWORD` and `GRAFANA_ADMIN_PASSWORD`, and publish datastores on
-  127.0.0.1 only. There is no vault/KMS integration.
+- Secrets management: JWT secrets, DB credentials, and SMTP config are read
+  from plain environment variables. `JWT_SECRET` and `SERVICE_JWT_SECRET` have
+  no fallback: services refuse to start without a value of 32 or more
+  characters with at least 10 different ones, no leading or trailing
+  whitespace, not a placeholder such as `REPLACE-ME` or `changeme`, and not one
+  short pattern repeated. These checks catch obvious placeholders only, so
+  generate real values with `openssl rand -base64 48`. `SERVICE_JWT_SECRET`
+  reaches only queue-worker and notification-service, so a service that
+  verifies user tokens cannot mint service tokens. Compose also refuses to
+  start without `POSTGRES_PASSWORD` and `GRAFANA_ADMIN_PASSWORD`, and publishes
+  every datastore port on 127.0.0.1 only. There is no vault/KMS integration.
+- Refresh token reuse is not detected or contained. A refresh token with no
+  stored row is logged, cause unknown (a logout, a double submit or a
+  replay look the same). There is no token family, so if a thief rotates a
+  stolen refresh token before the owner does, the thief holds a valid chain
+  until it expires or is logged out, and the owner's later attempt only
+  produces a 401 and a warning.
+  Revoking the whole family on reuse (the OAuth 2.0 Security BCP approach)
+  needs a `familyId` or `rotatedFromId` column on the refresh token table.
+  That schema change is pending a decision and is not done.
 - No multi-node deployment testing: the Kubernetes manifests and Helm chart
   are provided and dry-run validated, but have not been exercised against a
   real multi-node cluster under load.

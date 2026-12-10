@@ -1,24 +1,34 @@
 import { Processor, WorkerHost } from '@nestjs/bullmq';
 import { Job } from 'bullmq';
 import axios from 'axios';
+import { signServiceToken } from '../auth/service-token';
+import { withJobSpan } from './trace-context';
 
 @Processor('task')
 export class TaskProcessor extends WorkerHost {
   async process(job: Job<any, any, string>): Promise<any> {
-    console.log(`📥 Processing job: ${job.name} (ID: ${job.id})`);
+    // Continue the trace of the request that enqueued this job.
+    return withJobSpan(job, async () => {
+      console.log(`📥 Processing job: ${job.name} (ID: ${job.id})`);
 
-    switch (job.name) {
-      case 'task.created':
-        await this.handleTaskCreated(job);
-        break;
+      switch (job.name) {
+        case 'task.created':
+          await this.handleTaskCreated(job);
+          break;
 
-      case 'task.completed':
-        await this.handleTaskCompleted(job);
-        break;
+        case 'task.completed':
+          await this.handleTaskCompleted(job);
+          break;
 
-      default:
-        console.log(`⚠️  Unknown job type: ${job.name}`);
-    }
+        default:
+          console.log(`⚠️  Unknown job type: ${job.name}`);
+      }
+    });
+  }
+
+  /** The notification service requires a JWT on every route that writes. */
+  private authConfig() {
+    return { headers: { Authorization: `Bearer ${signServiceToken()}` } };
   }
 
   /**
@@ -39,6 +49,7 @@ export class TaskProcessor extends WorkerHost {
           subject: 'New Task Created',
           message: `Your task "${title}" has been created successfully!`,
         },
+        this.authConfig(),
       );
 
       console.log(`✅ Sent notification for task ${taskId}`);
@@ -66,6 +77,7 @@ export class TaskProcessor extends WorkerHost {
           subject: 'Task Completed',
           message: `Congratulations! You completed "${title}"`,
         },
+        this.authConfig(),
       );
 
       console.log(`✅ Sent completion notification for task ${taskId}`);

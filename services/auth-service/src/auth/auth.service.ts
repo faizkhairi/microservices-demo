@@ -1,17 +1,26 @@
 import {
   Injectable,
+  Logger,
   ConflictException,
   UnauthorizedException,
   NotFoundException,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
+import { Prisma } from '@prisma/client';
+import { randomUUID } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
+import { USER_TOKEN_ISSUER } from './strategies/jwt.strategy';
 import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
 import * as bcrypt from 'bcrypt';
 
+/** `typ` claim on refresh tokens. User access tokens carry no `typ`. */
+const REFRESH_TOKEN_TYP = 'refresh';
+
 @Injectable()
 export class AuthService {
+  private readonly logger = new Logger(AuthService.name);
+
   constructor(
     private prisma: PrismaService,
     private jwtService: JwtService,
@@ -77,7 +86,7 @@ export class AuthService {
     }
 
     // Generate tokens
-    const tokens = await this.generateTokens(user.id, user.email);
+    const tokens = await this.generateTokens(this.prisma, user.id, user.email);
 
     return {
       message: 'Login successful',
@@ -90,59 +99,110 @@ export class AuthService {
   }
 
   /**
-   * Refresh access token using refresh token
+   * Refresh access token using refresh token.
+   *
+   * A missing row is logged, cause unknown. A genuine refresh token with no
+   * row (a logout, a double submit or a replay look the same) gets a 401 and
+   * a warning with the user id, and no other session is revoked. Reuse is not
+   * told apart from those, so it is not contained. The trade-off: if a thief
+   * rotates a stolen token before the owner does, the thief keeps a valid
+   * chain until it expires or is logged out, and the owner's later attempt is
+   * only a 401 and a warning. Revoking
+   * the whole family on reuse (OAuth 2.0 Security BCP) needs a `familyId` or
+   * `rotatedFromId` column, which the schema does not have; that change is
+   * pending a decision and is not done.
    */
   async refreshTokens(refreshToken: string) {
-    // Find refresh token in database
-    const storedToken = await this.prisma.refreshToken.findUnique({
-      where: { token: refreshToken },
-      include: { user: true },
+    // The token must be a genuine refresh token: valid signature and expiry,
+    // and the `refresh` marker, so an access token cannot be replayed here.
+    let claims: { sub?: string; typ?: string };
+    try {
+      claims = this.jwtService.verify(refreshToken, {
+        algorithms: ['HS256'],
+        issuer: USER_TOKEN_ISSUER,
+      });
+    } catch {
+      throw new UnauthorizedException('Invalid refresh token');
+    }
+    if (claims.typ !== REFRESH_TOKEN_TYP || typeof claims.sub !== 'string') {
+      throw new UnauthorizedException('Invalid refresh token');
+    }
+    const userId = claims.sub;
+
+    // Rotation runs in one transaction. Consuming the old row is a
+    // conditional delete, so of two concurrent refreshes with the same token
+    // exactly one sees count 1 and issues new tokens; the other gets 401
+    // instead of a P2025 from deleting a row that is already gone.
+    const outcome = await this.prisma.$transaction(async (tx) => {
+      const storedToken = await tx.refreshToken.findUnique({
+        where: { token: refreshToken },
+        include: { user: true },
+      });
+
+      if (!storedToken) {
+        // A genuine refresh token with no row was already rotated or logged
+        // out. That is also what a harmless duplicate request after the
+        // commit looks like, so the cause is unknown: it is logged as not
+        // found and refused, never reported as proven reuse. Other sessions
+        // of the user are left alone: without a token family (a familyId
+        // column, not part of the schema) there is no way to tell the stolen
+        // chain from the user's other devices, and revoking them all would
+        // sign the user out everywhere on a double submit.
+        return { kind: 'not-found' as const };
+      }
+
+      const { count } = await tx.refreshToken.deleteMany({
+        where: { id: storedToken.id, token: refreshToken },
+      });
+      if (count !== 1) {
+        return { kind: 'lost-race' as const };
+      }
+
+      if (storedToken.expiresAt < new Date()) {
+        return { kind: 'expired' as const };
+      }
+
+      const tokens = await this.generateTokens(
+        tx,
+        storedToken.user.id,
+        storedToken.user.email,
+      );
+      return { kind: 'rotated' as const, tokens };
     });
 
-    if (!storedToken) {
+    // The user id is logged, never the token itself.
+    if (outcome.kind === 'not-found') {
+      this.logger.warn(
+        `Refresh token not found for user ${userId} (reused, logged out or replayed)`,
+      );
+    }
+    if (outcome.kind === 'lost-race') {
+      this.logger.debug(`Refresh token for user ${userId} was consumed by a concurrent request`);
+    }
+    if (outcome.kind === 'expired') {
+      throw new UnauthorizedException('Refresh token expired');
+    }
+    if (outcome.kind !== 'rotated') {
       throw new UnauthorizedException('Invalid refresh token');
     }
 
-    // Check if token is expired
-    if (storedToken.expiresAt < new Date()) {
-      // Delete expired token
-      await this.prisma.refreshToken.delete({
-        where: { id: storedToken.id },
-      });
-      throw new UnauthorizedException('Refresh token expired');
-    }
-
-    // Generate new tokens
-    const tokens = await this.generateTokens(
-      storedToken.user.id,
-      storedToken.user.email,
-    );
-
-    // Delete old refresh token
-    await this.prisma.refreshToken.delete({
-      where: { id: storedToken.id },
-    });
-
     return {
       message: 'Token refreshed successfully',
-      ...tokens,
+      ...outcome.tokens,
     };
   }
 
   /**
-   * Logout user by deleting refresh token
+   * Logout user by deleting refresh token.
+   *
+   * Always succeeds, whether or not the token is known, so a second logout
+   * (or a retry) is not an error and the endpoint does not reveal which
+   * tokens exist. The delete is by token value, so there is no read followed
+   * by a delete that could lose a race and throw P2025.
    */
   async logout(refreshToken: string) {
-    const storedToken = await this.prisma.refreshToken.findUnique({
+    await this.prisma.refreshToken.deleteMany({
       where: { token: refreshToken },
-    });
-
-    if (!storedToken) {
-      throw new NotFoundException('Refresh token not found');
-    }
-
-    await this.prisma.refreshToken.delete({
-      where: { id: storedToken.id },
     });
 
     return {
@@ -174,29 +234,52 @@ export class AuthService {
   /**
    * Generate JWT access token and refresh token
    */
-  private async generateTokens(userId: string, email: string) {
+  private async generateTokens(
+    db: Prisma.TransactionClient,
+    userId: string,
+    email: string,
+  ) {
     const payload = { sub: userId, email };
 
     // Generate access token (15 minutes)
+    // Every token gets a random jwtid. Without it two tokens issued for the
+    // same user in the same second are identical strings, and the unique
+    // refresh_tokens.token column rejects the second one.
     const accessToken = this.jwtService.sign(payload, {
       expiresIn: process.env.JWT_EXPIRES_IN || '15m',
+      issuer: USER_TOKEN_ISSUER,
+      jwtid: randomUUID(),
     });
 
     // Generate refresh token (7 days)
-    const refreshToken = this.jwtService.sign(payload, {
-      expiresIn: process.env.REFRESH_TOKEN_EXPIRES_IN || '7d',
-    });
+    const refreshToken = this.jwtService.sign(
+      { ...payload, typ: REFRESH_TOKEN_TYP },
+      {
+        expiresIn: process.env.REFRESH_TOKEN_EXPIRES_IN || '7d',
+        issuer: USER_TOKEN_ISSUER,
+        jwtid: randomUUID(),
+      },
+    );
 
-    // Store refresh token in database
-    const expiresAt = new Date();
-    expiresAt.setDate(expiresAt.getDate() + 7); // 7 days from now
+    // The row expires when the token does (its exp claim), not after a fixed
+    // 7 days, so changing REFRESH_TOKEN_EXPIRES_IN cannot leave rows that
+    // outlive their JWT. Such rows are never read again: an expired JWT fails
+    // at verify, before the lookup.
+    const { exp } = this.jwtService.decode(refreshToken) as { exp: number };
+    const expiresAt = new Date(exp * 1000);
 
-    await this.prisma.refreshToken.create({
+    await db.refreshToken.create({
       data: {
         userId,
         token: refreshToken,
         expiresAt,
       },
+    });
+
+    // Purge this user's expired rows on every login and refresh. Nothing else
+    // removes them (@nestjs/schedule is not a dependency of this service).
+    await db.refreshToken.deleteMany({
+      where: { userId, expiresAt: { lt: new Date() } },
     });
 
     return {

@@ -6,6 +6,7 @@ interface TaskCreatedPayload {
   userId: string;
   taskId: string;
   title: string;
+  eventId?: string;
 }
 
 interface TaskUpdatedPayload {
@@ -13,11 +14,13 @@ interface TaskUpdatedPayload {
   taskId: string;
   title: string;
   status: string;
+  eventId?: string;
 }
 
 interface TaskDeletedPayload {
   userId: string;
   taskId: string;
+  eventId?: string;
 }
 
 @Controller()
@@ -31,6 +34,7 @@ export class KafkaConsumerController {
     this.logger.log(`[Kafka] task.created received: taskId=${payload.taskId}`);
     await this.notificationsService.createFromKafkaEvent({
       userId: payload.userId,
+      eventId: payload.eventId,
       type: 'TASK_CREATED',
       title: 'Task Created',
       message: `New task created: "${payload.title}"`,
@@ -43,6 +47,7 @@ export class KafkaConsumerController {
     this.logger.log(`[Kafka] task.updated received: taskId=${payload.taskId}, status=${payload.status}`);
     await this.notificationsService.createFromKafkaEvent({
       userId: payload.userId,
+      eventId: payload.eventId,
       type: 'TASK_UPDATED',
       title: 'Task Updated',
       message: `Task "${payload.title}" updated to ${payload.status}`,
@@ -55,6 +60,7 @@ export class KafkaConsumerController {
     this.logger.log(`[Kafka] task.deleted received: taskId=${payload.taskId}`);
     await this.notificationsService.createFromKafkaEvent({
       userId: payload.userId,
+      eventId: payload.eventId,
       type: 'TASK_DELETED',
       title: 'Task Deleted',
       message: `Task ${payload.taskId} was deleted`,

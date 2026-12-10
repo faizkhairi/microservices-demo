@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { CircuitBreakerService } from './circuit-breaker.service';
 
 describe('CircuitBreakerService', () => {
@@ -25,30 +26,91 @@ describe('CircuitBreakerService', () => {
   });
 
   it('opens the circuit after repeated failures and serves the fallback', async () => {
-    // volumeThreshold: 3, errorThresholdPercentage: 50 - three straight
+    // volumeThreshold: 10, errorThresholdPercentage: 50 - ten straight
     // failures is enough for opossum to trip the breaker open.
-    await service.fire('task-service', failingAction);
-    await service.fire('task-service', failingAction);
-    const thirdResult = await service.fire('task-service', failingAction);
+    let lastResult: unknown;
+    for (let i = 0; i < 10; i++) {
+      lastResult = await service.fire('task-service', failingAction);
+    }
 
     const [state] = service.getStates();
     expect(state.name).toBe('task-service');
     expect(state.state).toBe('open');
 
-    // Once open, fire() resolves with the fallback shape instead of throwing.
-    expect(thirdResult).toEqual(
-      expect.objectContaining({
+    // Once open, fire() resolves with a 503 fallback instead of throwing.
+    expect(lastResult).toEqual({
+      status: 503,
+      data: expect.objectContaining({
+        statusCode: 503,
         circuit: 'open',
-        error: expect.stringContaining('task-service'),
+        message: expect.stringContaining('task-service'),
       }),
-    );
+      // resetTimeout is 30 s: when the breaker will let a probe through.
+      retryAfter: '30',
+    });
 
     // While open, fire() short-circuits to the fallback without invoking the
     // action at all, regardless of what action is passed for this name.
-    const fourthResult = await service.fire('task-service', succeedingAction);
-    expect(fourthResult).toEqual(
-      expect.objectContaining({ circuit: 'open' }),
+    const rejectedResult = await service.fire('task-service', succeedingAction);
+    expect(rejectedResult).toEqual(
+      expect.objectContaining({ status: 503 }),
     );
+    expect(service.getStates()[0].stats.rejects).toBe(1);
+  });
+
+  it('stays closed when a handful of calls fail', async () => {
+    for (let i = 0; i < 9; i++) {
+      await service.fire('auth-service', failingAction);
+    }
+
+    expect(service.getStates()[0].state).toBe('closed');
+  });
+
+  it('uses the resetTimeout a breaker was created with for Retry-After and for the half-open probe', async () => {
+    service.getOrCreate('slow-service', failingAction, { resetTimeout: 12_000 });
+
+    let lastResult: unknown;
+    for (let i = 0; i < 10; i++) {
+      lastResult = await service.fire('slow-service', failingAction);
+    }
+    expect(lastResult).toEqual(expect.objectContaining({ status: 503, retryAfter: '12' }));
+    await jest.advanceTimersByTimeAsync(5_000);
+    expect(await service.fire('slow-service', failingAction)).toEqual(
+      expect.objectContaining({ retryAfter: '7' }),
+    );
+
+    await jest.advanceTimersByTimeAsync(7_001);
+    expect(service.getStates()[0].state).toBe('halfOpen');
+  });
+
+  it('keeps the default reset time when an override sets resetTimeout to undefined', async () => {
+    service.getOrCreate('odd-service', failingAction, { resetTimeout: undefined });
+
+    let lastResult: unknown;
+    for (let i = 0; i < 10; i++) {
+      lastResult = await service.fire('odd-service', failingAction);
+    }
+
+    expect(lastResult).toEqual(expect.objectContaining({ status: 503, retryAfter: '30' }));
+  });
+
+  it('warns when overrides are passed for a breaker that already exists, and ignores them', () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    try {
+      service.getOrCreate('shared-service', succeedingAction);
+      service.getOrCreate('shared-service', succeedingAction, { resetTimeout: 5_000 });
+
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('shared-service'));
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('resetTimeout'));
+
+      // No overrides, or only undefined ones, change nothing and say nothing.
+      service.getOrCreate('shared-service', succeedingAction);
+      service.getOrCreate('shared-service', succeedingAction, { resetTimeout: undefined });
+      expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('reuses the same breaker instance for repeated calls with the same name', async () => {
@@ -69,9 +131,9 @@ describe('CircuitBreakerService', () => {
     const flakyAction = () =>
       shouldFail ? Promise.reject(new Error('downstream is down')) : Promise.resolve({ ok: true });
 
-    await service.fire('search-service', flakyAction);
-    await service.fire('search-service', flakyAction);
-    await service.fire('search-service', flakyAction);
+    for (let i = 0; i < 10; i++) {
+      await service.fire('search-service', flakyAction);
+    }
 
     expect(service.getStates()[0].state).toBe('open');
 
