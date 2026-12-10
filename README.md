@@ -393,7 +393,7 @@ npm test
   is above that version and the first one for an existing task is accepted, not swallowed as stale.
 
 ### DevOps
-- ✅ **Docker Compose**: One-command local environment (17 containers)
+- ✅ **Docker Compose**: One-command local environment (19 containers)
 - ✅ **Kubernetes manifests**: Deployments, Services, ConfigMap, Secret template, Ingress, HPA in `k8s/`
 - ✅ **Helm chart**: Templated multi-service deploy in `helm/microservices-demo/`
 - ✅ **CI/CD pipeline**: GitHub Actions builds all services
