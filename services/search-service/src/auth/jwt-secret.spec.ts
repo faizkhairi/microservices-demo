@@ -1,8 +1,8 @@
 import { getJwtSecret, MIN_JWT_SECRET_LENGTH } from './jwt-secret';
+import { JwtStrategy } from './jwt.strategy';
 
 const GOOD = 'alpha-bravo-charlie-delta-echo-foxtrot';
 const TEN_DISTINCT = 'abcdefghij' + 'jihgfedcba' + 'acegibdfhj' + 'aebfcgdh';
-import { JwtStrategy } from './jwt.strategy';
 
 describe('JWT secret', () => {
   const saved = process.env.JWT_SECRET;

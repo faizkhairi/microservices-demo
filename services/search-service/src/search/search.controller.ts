@@ -2,7 +2,7 @@ import { BadRequestException, Controller, Get, Query, Req, UseGuards } from '@ne
 import { AuthGuard } from '@nestjs/passport';
 import { SearchService } from './search.service';
 
-/** Longest `q` accepted; a longer one is a 400, not a slow multi_match. */
+/** Longest `q` accepted, in UTF-16 code units; a longer one is a 400, not a slow multi_match. */
 export const MAX_QUERY_LENGTH = 256;
 
 @Controller('search')
