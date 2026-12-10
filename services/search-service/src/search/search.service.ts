@@ -275,11 +275,19 @@ export class SearchService implements OnModuleInit {
     }
   }
 
-  async search(query: string, userId?: string) {
-    const must: any[] = [{ multi_match: { query, fields: ['title'] } }];
-    if (userId) {
-      must.push({ term: { userId } });
+  /**
+   * `userId` is required and always filters: there is no way to search across
+   * users. A falsy value would be a caller bug that returns every user's tasks,
+   * so it throws instead of dropping the filter.
+   */
+  async search(query: string, userId: string) {
+    if (!userId) {
+      throw new Error('search requires a userId');
     }
+    const must: any[] = [
+      { multi_match: { query, fields: ['title'] } },
+      { term: { userId } },
+    ];
 
     const result = await this.esService.search({
       index: TASKS_INDEX,

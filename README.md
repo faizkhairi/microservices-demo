@@ -43,7 +43,7 @@ Notification and Search consume.
 | **Search Service** | 4005 | Elasticsearch full-text search (Kafka consumer), reached directly, not via the gateway |
 | **Queue Worker** | n/a | BullMQ background job processor |
 
-Every published port is bound to `127.0.0.1`. The Search Service is unauthenticated (it takes `userId` from the query string), so it is for local use only and must not be exposed beyond loopback.
+Every published port is bound to `127.0.0.1`. `GET /search` requires a user access token (`Authorization: Bearer`) and returns only that user's tasks: the user comes from the token, and a `userId` query parameter is rejected with 400. The Search Service is still reached directly, not through the gateway, so keep it on loopback.
 
 ### Infrastructure
 
@@ -67,7 +67,7 @@ Every published port is bound to `127.0.0.1`. The Search Service is unauthentica
 
 - [Docker](https://www.docker.com/get-started) 20.10+
 - [Docker Compose](https://docs.docker.com/compose/install/) 2.0+
-- [Node.js](https://nodejs.org/) 20+ (for local development)
+- [Node.js](https://nodejs.org/) 24 (see `.nvmrc`, for local development)
 - [pnpm](https://pnpm.io/) 8+ (optional)
 
 ### Run the Full Stack
@@ -225,7 +225,7 @@ npm test
 - ✅ **Decoupled services**: Task Service publishes events through the outbox; it never calls Notification or Search directly
 
 ### Search & Caching
-- ✅ **Elasticsearch full-text search**: Search Service indexes tasks via Kafka consumer, exposes `GET /search?q=` on port 4005 directly (not routed through the gateway)
+- ✅ **Elasticsearch full-text search**: Search Service indexes tasks via Kafka consumer, exposes `GET /search?q=` (bearer access token required, scoped to the token's user) on port 4005 directly (not routed through the gateway)
 - ✅ **Redis cache-aside**: User profile reads (60s TTL) and task list reads (30s TTL), invalidated on write
 
 ### Resilience
@@ -238,6 +238,7 @@ npm test
 - ✅ **Refresh rotation**: Each refresh token works once. A token with a valid signature but no stored row gets a 401 and a warning with the user id, and nothing else is revoked. The cause is unknown: it could be a logout, a double submit or a replay
 - ✅ **Bcrypt password hashing**: Industry-standard (salt rounds: 10)
 - ✅ **Ownership checks**: Tasks and notifications are scoped to their owner, and a profile can only be updated or deleted by its owner. Any signed-in user can read any profile (`GET /users`, `GET /users/:id`)
+- ✅ **Secret scanning**: CI runs a gitleaks scan of the full git history on every push to main, every pull request and once a week, using the rules in `.gitleaks.toml`
 
 ### Observability
 - ✅ **Prometheus metrics**: `/metrics` endpoint on API Gateway in Prometheus format (request rate, latency histograms); Prometheus scrapes only that service

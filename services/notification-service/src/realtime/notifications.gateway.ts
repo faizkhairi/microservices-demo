@@ -91,6 +91,10 @@ export class NotificationsGateway
       if (payload.typ !== undefined) {
         return null;
       }
+      // The room name is built from sub, so it must be a non-empty string.
+      if (typeof payload.sub !== 'string' || payload.sub.length === 0) {
+        return null;
+      }
       return payload.sub;
     } catch {
       return null;

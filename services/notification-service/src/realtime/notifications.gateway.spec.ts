@@ -114,6 +114,21 @@ describe('NotificationsGateway', () => {
       expect(socket.join).not.toHaveBeenCalled();
     });
 
+    it.each([
+      ['has no sub', { email: 'user8@example.com' }],
+      ['has an empty sub', { sub: '', email: 'user8@example.com' }],
+      ['has a numeric sub', { sub: 42, email: 'user8@example.com' }],
+      ['has an object sub', { sub: { id: 'user-8' }, email: 'user8@example.com' }],
+    ])('disconnects the client when the token %s', async (_label, claims) => {
+      const token = sign(claims);
+      const socket = makeSocket({ auth: { token } });
+
+      await gateway.handleConnection(socket);
+
+      expect(socket.disconnect).toHaveBeenCalledWith(true);
+      expect(socket.join).not.toHaveBeenCalled();
+    });
+
     it('disconnects the client when the token is a refresh token', async () => {
       const token = sign({ sub: 'user-6', email: 'user6@example.com', typ: 'refresh' });
       const socket = makeSocket({ auth: { token } });

@@ -57,6 +57,7 @@ services:
     port: 4005
     replicas: 1
     portEnv: SEARCH_SERVICE_PORT
+    jwtSecret: true
   # Background worker: listens on no meaningful port (no HTTP routes), so no port,
   # no Service and no probe are rendered for it.
   queueWorker:
