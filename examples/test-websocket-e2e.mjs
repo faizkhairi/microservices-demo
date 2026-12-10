@@ -1,6 +1,6 @@
 // Needs the whole compose stack running: the task.created notification goes
-// task-service outbox, BullMQ (Redis), queue-worker, notification-service,
-// then the WebSocket.
+// through the task-service outbox, BullMQ (Redis), queue-worker and
+// notification-service, then the WebSocket.
 import { io } from 'socket.io-client';
 
 const AUTH_URL = process.env.AUTH_URL || 'http://localhost:4001';

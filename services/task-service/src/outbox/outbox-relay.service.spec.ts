@@ -156,7 +156,7 @@ describe('OutboxRelayService', () => {
       expect(tx.outboxEvent.update.mock.calls[0][0].data.lastError).toMatch(/seq/);
     });
 
-    it('passes a boolean payload field through unchanged', async () => {
+    it('publishes a boolean payload field as a boolean, not coerced to a string', async () => {
       feed(
         row({
           eventType: 'task.updated',
@@ -191,13 +191,46 @@ describe('OutboxRelayService', () => {
     expect(kafka.publish).not.toHaveBeenCalled();
   });
 
-  it('fails a BullMQ row whose payload lacks a string field, instead of queueing the job', async () => {
-    feed(row({ id: 'evt-4', channel: 'BULLMQ', eventType: 'task.created', payload: { taskId: 'task-1', title: 'Write tests' } }));
+  describe.each(['task.created', 'task.completed'])('a %s BullMQ row whose userId is not a string', (eventType) => {
+    it.each([
+      ['missing', undefined],
+      ['a number', 5],
+      ['null', null],
+    ])('fails when userId is %s, instead of queueing the job', async (_label, userId) => {
+      const payload = { taskId: 'task-1', title: 'Write tests' } as Record<string, unknown>;
+      if (userId !== undefined) payload.userId = userId;
+      feed(row({ id: 'evt-4', channel: 'BULLMQ', eventType, payload: payload as OutboxRow['payload'] }));
+
+      await relay.processBatch();
+
+      expect(taskQueue.publishTaskCreated).not.toHaveBeenCalled();
+      expect(taskQueue.publishTaskCompleted).not.toHaveBeenCalled();
+      expect(tx.outboxEvent.update.mock.calls[0][0].data.lastError).toMatch(/no string userId/);
+    });
+  });
+
+  it('dead-letters a BullMQ row with a malformed payload on its last attempt', async () => {
+    feed(
+      row({
+        id: 'evt-5',
+        channel: 'BULLMQ',
+        eventType: 'task.completed',
+        attempts: 23,
+        payload: { taskId: 'task-1', title: 'Write tests' },
+      }),
+    );
 
     await relay.processBatch();
 
-    expect(taskQueue.publishTaskCreated).not.toHaveBeenCalled();
-    expect(tx.outboxEvent.update.mock.calls[0][0].data.lastError).toMatch(/no string userId/);
+    expect(taskQueue.publishTaskCompleted).not.toHaveBeenCalled();
+    expect(tx.outboxEvent.update).toHaveBeenCalledWith({
+      where: { id: 'evt-5' },
+      data: {
+        attempts: { increment: 1 },
+        lastError: expect.stringMatching(/no string userId/),
+        failedAt: expect.any(Date),
+      },
+    });
   });
 
   describe('transactions', () => {
