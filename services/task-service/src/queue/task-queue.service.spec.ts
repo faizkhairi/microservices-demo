@@ -42,8 +42,11 @@ describe('TaskQueueService', () => {
     );
   });
 
-  // A failed job is not retried by BullMQ. The outbox relay owns redelivery, so
-  // a job option or queue default of `attempts` would add a second retry layer.
+  // A failed job is not retried by BullMQ. The outbox relay redelivers only when
+  // adding the job fails: once the job is queued the row is marked sent, so a
+  // job whose notification call fails stays in BullMQ's failed set and that
+  // notification is not sent. Retrying it safely would need the notification
+  // send route to dedupe by event id, which it does not do today.
   describe('no BullMQ retries', () => {
     it.each([
       ['task.created with a job id', () => service.publishTaskCreated('u1', 't1', 'Title', 'evt-1')],

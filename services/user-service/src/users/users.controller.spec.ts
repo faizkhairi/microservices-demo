@@ -1,3 +1,4 @@
+import { AuthGuard } from '@nestjs/passport';
 import { GUARDS_METADATA } from '@nestjs/common/constants';
 import { UsersModule } from './users.module';
 import { UsersHealthController } from './users-health.controller';
@@ -181,7 +182,8 @@ describe('UsersController health route', () => {
   });
 
   it('keeps the JWT guard on the whole UsersController, so new routes are guarded by default', () => {
-    expect(Reflect.getMetadata(GUARDS_METADATA, UsersController)).toHaveLength(1);
+    // @nestjs/passport memoizes AuthGuard per strategy, so this is the same class.
+    expect(Reflect.getMetadata(GUARDS_METADATA, UsersController)).toEqual([AuthGuard('jwt')]);
     expect(Reflect.getMetadata(GUARDS_METADATA, UsersHealthController)).toBeUndefined();
   });
 });

@@ -6,6 +6,10 @@ import { Test } from '@nestjs/testing';
 import { HttpService } from '@nestjs/axios';
 import { of } from 'rxjs';
 import { ProxyModule } from './proxy.module';
+import { ProxyController } from './proxy.controller';
+import { PATH_METADATA } from '@nestjs/common/constants';
+import { readdirSync, readFileSync } from 'fs';
+import { join } from 'path';
 
 /**
  * Boots the real Nest app on an ephemeral port and drives it over HTTP, so
@@ -288,16 +292,49 @@ describe('ProxyController routes over real HTTP', () => {
       expect(downstreamUrl()).toBe('http://auth.test/auth/me?expand=profile&x=%2F');
     });
 
-    it.each([
-      ['auth', 'http://auth.test'],
-      ['users', 'http://user.test'],
-      ['tasks', 'http://task.test'],
-      ['notifications', 'http://notification.test'],
-    ])('does not put an /api segment in front of /%s downstream', async (prefix, base) => {
-      await get(`/api/${prefix}/health`);
+  });
 
-      expect(downstreamUrl()).toBe(`${base}/${prefix}/health`);
+  // Ties the gateway to the services it proxies: every `api/<prefix>` route the
+  // gateway serves must match a controller the service really mounts at the bare
+  // `<prefix>`, with no global prefix in front of it.
+  describe("gateway prefixes match the services' controllers", () => {
+    const services: Record<string, string> = {
+      auth: 'auth-service',
+      users: 'user-service',
+      tasks: 'task-service',
+      notifications: 'notification-service',
+    };
+    const servicesDir = join(__dirname, '..', '..', '..');
+    const sources = (dir: string): string[] =>
+      readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+        const path = join(dir, entry.name);
+        if (entry.isDirectory()) return sources(path);
+        return entry.name.endsWith('.ts') && !entry.name.endsWith('.spec.ts') ? [path] : [];
+      });
+
+    it('proxies exactly the prefixes listed here', () => {
+      const prefixes = new Set<string>();
+      for (const name of Object.getOwnPropertyNames(ProxyController.prototype)) {
+        const paths = Reflect.getMetadata(PATH_METADATA, ProxyController.prototype[name as never]);
+        for (const path of [paths].flat().filter((p): p is string => typeof p === 'string')) {
+          const match = /^api\/([^/*]+)/.exec(path);
+          if (match) prefixes.add(match[1]);
+        }
+      }
+
+      expect([...prefixes].sort()).toEqual(Object.keys(services).sort());
     });
+
+    it.each(Object.entries(services))(
+      'finds @Controller(%p) in %s and no global prefix',
+      (prefix, service) => {
+        const files = sources(join(servicesDir, service, 'src'));
+        const text = files.map((file) => readFileSync(file, 'utf8')).join('\n');
+
+        expect(text).toMatch(new RegExp(String.raw`@Controller\(\s*['"]${prefix}['"]\s*\)`));
+        expect(text).not.toContain('setGlobalPrefix');
+      },
+    );
   });
 });
 
