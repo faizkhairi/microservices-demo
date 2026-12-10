@@ -6,6 +6,10 @@ import { Test } from '@nestjs/testing';
 import { HttpService } from '@nestjs/axios';
 import { of } from 'rxjs';
 import { ProxyModule } from './proxy.module';
+import { ProxyController } from './proxy.controller';
+import { PATH_METADATA } from '@nestjs/common/constants';
+import { readdirSync, readFileSync } from 'fs';
+import { join } from 'path';
 
 /**
  * Boots the real Nest app on an ephemeral port and drives it over HTTP, so
@@ -71,46 +75,46 @@ describe('ProxyController routes over real HTTP', () => {
 
     expect(res.status).toBe(200);
     expect(request).toHaveBeenCalledTimes(1);
-    expect(downstreamUrl()).toBe('http://task.test/api/tasks');
+    expect(downstreamUrl()).toBe('http://task.test/tasks');
   });
 
   it('forwards a single subpath', async () => {
     const res = await get('/api/tasks/abc');
 
     expect(res.status).toBe(200);
-    expect(downstreamUrl()).toBe('http://task.test/api/tasks/abc');
+    expect(downstreamUrl()).toBe('http://task.test/tasks/abc');
   });
 
   it('forwards a nested subpath', async () => {
     await get('/api/tasks/abc/comments/7');
 
-    expect(downstreamUrl()).toBe('http://task.test/api/tasks/abc/comments/7');
+    expect(downstreamUrl()).toBe('http://task.test/tasks/abc/comments/7');
   });
 
   it('keeps the query string on a subpath', async () => {
     await get('/api/tasks/abc?status=done&page=2');
 
     expect(downstreamUrl()).toBe(
-      'http://task.test/api/tasks/abc?status=done&page=2',
+      'http://task.test/tasks/abc?status=done&page=2',
     );
   });
 
   it('keeps the query string on the bare prefix', async () => {
     await get('/api/tasks?status=done');
 
-    expect(downstreamUrl()).toBe('http://task.test/api/tasks?status=done');
+    expect(downstreamUrl()).toBe('http://task.test/tasks?status=done');
   });
 
   it('does not add a trailing slash when the request has one', async () => {
     await get('/api/tasks/');
 
-    expect(downstreamUrl()).toBe('http://task.test/api/tasks');
+    expect(downstreamUrl()).toBe('http://task.test/tasks');
   });
 
   it('does not swallow a subpath that starts with the letters "path"', async () => {
     await get('/api/tasks/abcpath');
 
-    expect(downstreamUrl()).toBe('http://task.test/api/tasks/abcpath');
+    expect(downstreamUrl()).toBe('http://task.test/tasks/abcpath');
   });
 
   describe('absolute-form request target', () => {
@@ -120,13 +124,13 @@ describe('ProxyController routes over real HTTP', () => {
       const res = await get('http://gateway.invalid/api/tasks/abc/d?x=1');
 
       expect(res.status).toBe(200);
-      expect(downstreamUrl()).toBe('http://task.test/api/tasks/abc/d?x=1');
+      expect(downstreamUrl()).toBe('http://task.test/tasks/abc/d?x=1');
     });
 
     it('forwards the bare prefix', async () => {
       await get('http://gateway.invalid/api/tasks');
 
-      expect(downstreamUrl()).toBe('http://task.test/api/tasks');
+      expect(downstreamUrl()).toBe('http://task.test/tasks');
     });
 
     it('still rejects dot segments', async () => {
@@ -142,19 +146,19 @@ describe('ProxyController routes over real HTTP', () => {
       const res = await get('/api/tasks/a%2Fb');
 
       expect(res.status).toBe(200);
-      expect(downstreamUrl()).toBe('http://task.test/api/tasks/a%2Fb');
+      expect(downstreamUrl()).toBe('http://task.test/tasks/a%2Fb');
     });
 
     it('keeps an encoded slash next to real segment boundaries', async () => {
       await get('/api/tasks/x/a%2Fb/y?next=%2Fhome');
 
-      expect(downstreamUrl()).toBe('http://task.test/api/tasks/x/a%2Fb/y?next=%2Fhome');
+      expect(downstreamUrl()).toBe('http://task.test/tasks/x/a%2Fb/y?next=%2Fhome');
     });
 
     it('matches the route prefix case-insensitively like Express does', async () => {
       await get('/API/Tasks/abc');
 
-      expect(downstreamUrl()).toBe('http://task.test/api/tasks/abc');
+      expect(downstreamUrl()).toBe('http://task.test/tasks/abc');
     });
   });
 
@@ -206,13 +210,13 @@ describe('ProxyController routes over real HTTP', () => {
       const res = await get('/api/tasks/a..b/v1.2');
 
       expect(res.status).toBe(200);
-      expect(downstreamUrl()).toBe('http://task.test/api/tasks/a..b/v1.2');
+      expect(downstreamUrl()).toBe('http://task.test/tasks/a..b/v1.2');
     });
 
     it('forwards a space and a percent sign encoded', async () => {
       await get('/api/tasks/a%20b/50%25');
 
-      expect(downstreamUrl()).toBe('http://task.test/api/tasks/a%20b/50%25');
+      expect(downstreamUrl()).toBe('http://task.test/tasks/a%20b/50%25');
     });
   });
 
@@ -274,9 +278,63 @@ describe('ProxyController routes over real HTTP', () => {
     await get(`/api/${prefix}/x/y?z=1`);
 
     expect(request.mock.calls.map((c) => c[0].url)).toEqual([
-      `${base}/api/${prefix}`,
-      `${base}/api/${prefix}/x/y?z=1`,
+      `${base}/${prefix}`,
+      `${base}/${prefix}/x/y?z=1`,
     ]);
+  });
+
+  // The services mount their controllers at the bare prefix (`@Controller('auth')`)
+  // and set no global prefix, so `/api` exists only on the gateway.
+  describe('client path to downstream path mapping', () => {
+    it('sends a client request to /api/auth/me downstream as /auth/me, query kept', async () => {
+      await get('/api/auth/me?expand=profile&x=%2F');
+
+      expect(downstreamUrl()).toBe('http://auth.test/auth/me?expand=profile&x=%2F');
+    });
+
+  });
+
+  // Ties the gateway to the services it proxies: every `api/<prefix>` route the
+  // gateway serves must match a controller the service really mounts at the bare
+  // `<prefix>`, with no global prefix in front of it.
+  describe("gateway prefixes match the services' controllers", () => {
+    const services: Record<string, string> = {
+      auth: 'auth-service',
+      users: 'user-service',
+      tasks: 'task-service',
+      notifications: 'notification-service',
+    };
+    const servicesDir = join(__dirname, '..', '..', '..');
+    const sources = (dir: string): string[] =>
+      readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+        const path = join(dir, entry.name);
+        if (entry.isDirectory()) return sources(path);
+        return entry.name.endsWith('.ts') && !entry.name.endsWith('.spec.ts') ? [path] : [];
+      });
+
+    it('proxies exactly the prefixes listed here', () => {
+      const prefixes = new Set<string>();
+      for (const name of Object.getOwnPropertyNames(ProxyController.prototype)) {
+        const paths = Reflect.getMetadata(PATH_METADATA, ProxyController.prototype[name as never]);
+        for (const path of [paths].flat().filter((p): p is string => typeof p === 'string')) {
+          const match = /^api\/([^/*]+)/.exec(path);
+          if (match) prefixes.add(match[1]);
+        }
+      }
+
+      expect([...prefixes].sort()).toEqual(Object.keys(services).sort());
+    });
+
+    it.each(Object.entries(services))(
+      'finds @Controller(%p) in %s and no global prefix',
+      (prefix, service) => {
+        const files = sources(join(servicesDir, service, 'src'));
+        const text = files.map((file) => readFileSync(file, 'utf8')).join('\n');
+
+        expect(text).toMatch(new RegExp(String.raw`@Controller\(\s*['"]${prefix}['"]\s*\)`));
+        expect(text).not.toContain('setGlobalPrefix');
+      },
+    );
   });
 });
 
@@ -455,6 +513,14 @@ describe('ProxyController against a recording downstream', () => {
     });
   }
 
+  describe('downstream path', () => {
+    it('arrives without the gateway /api prefix, query kept', async () => {
+      await send('GET', '/api/tasks/abc?status=done&page=2');
+
+      expect(recorded[0].url).toBe('/tasks/abc?status=done&page=2');
+    });
+  });
+
   describe('request bodies', () => {
     it.each(['GET', 'HEAD', 'OPTIONS'])(
       'sends no body and no content headers on a %s',
@@ -625,7 +691,7 @@ describe('ProxyController against a recording downstream', () => {
     ])('%s arrives as %s', async (sent, arrives) => {
       await send('GET', `/api/tasks/x${sent}`);
 
-      expect(recorded[0].url).toBe(`/api/tasks/x${arrives}`);
+      expect(recorded[0].url).toBe(`/tasks/x${arrives}`);
     });
   });
 

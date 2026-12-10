@@ -63,17 +63,4 @@ export class UsersController {
   async remove(@Param('id') id: string, @Request() req) {
     return this.usersService.remove(id, req.user.userId);
   }
-
-  /**
-   * GET /users/health
-   * Health check endpoint
-   */
-  @Get('health')
-  health() {
-    return {
-      service: 'user-service',
-      status: 'healthy',
-      timestamp: new Date().toISOString(),
-    };
-  }
 }

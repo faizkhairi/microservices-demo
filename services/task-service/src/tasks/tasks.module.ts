@@ -4,6 +4,7 @@ import { JwtModule } from '@nestjs/jwt';
 import { CacheModule } from '@nestjs/cache-manager';
 import { redisStore } from 'cache-manager-ioredis-yet';
 import { TasksController } from './tasks.controller';
+import { TasksHealthController } from './tasks-health.controller';
 import { TasksService } from './tasks.service';
 import { TaskQueueService } from '../queue/task-queue.service';
 import { KafkaProducerService } from '../kafka/kafka-producer.service';
@@ -30,7 +31,7 @@ import { getJwtSecret } from '../auth/jwt-secret';
       }),
     }),
   ],
-  controllers: [TasksController],
+  controllers: [TasksHealthController, TasksController],
   providers: [
     TasksService,
     TaskQueueService,
