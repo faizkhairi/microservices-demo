@@ -4,7 +4,6 @@ import {
   IsEnum,
   IsNotEmpty,
   MaxLength,
-  MinLength,
   Matches,
 } from 'class-validator';
 
@@ -50,7 +49,6 @@ export class CreateNotificationDto {
    */
   @IsOptional()
   @IsString()
-  @MinLength(1)
   @MaxLength(200)
   @Matches(/^queue:\S+$/)
   eventId?: string;
