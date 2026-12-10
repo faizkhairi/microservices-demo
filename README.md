@@ -235,7 +235,7 @@ npm test
 ### Security
 - ✅ **JWT authentication**: Stateless auth with 15-minute access tokens, HS256 only
 - ✅ **Refresh tokens**: 7-day expiration for secure re-authentication
-- ✅ **Refresh rotation with reuse detection**: Each refresh token works once, and tokens rotate in families (one per login). Presenting a token that was already rotated revokes its whole family and answers 401, so a thief and the owner are both signed out. The same user's other devices are not affected. Logout also revokes the family. Clients must refresh with a single request in flight, because two concurrent refreshes of one token count as reuse
+- ✅ **Refresh rotation with reuse detection**: Each refresh token works once, and tokens rotate in families (one per login). Presenting a token that was already rotated revokes its whole family and answers 401, so a thief and the owner are both signed out. The same user's other devices are not affected. Logout also revokes the family, and rotation and revocation are serialised per family. Tokens are stored as SHA-256 hashes. Clients must refresh with a single request in flight, because two concurrent refreshes of one token, or a retry after a lost response, count as reuse
 - ✅ **Bcrypt password hashing**: Industry-standard (salt rounds: 10)
 - ✅ **Ownership checks**: Tasks and notifications are scoped to their owner, and a profile can only be updated or deleted by its owner. Any signed-in user can read any profile (`GET /users`, `GET /users/:id`)
 
@@ -577,11 +577,22 @@ tested.
   Two concurrent refreshes of one token count as reuse (there is no grace
   window, because a grace window would let a thief who wins the race keep the
   family), so a client with several tabs must share one refresh request or
-  its user is signed out. Revocation covers refresh tokens only: an access
-  token that was already issued stays valid until it expires, up to 15
+  its user is signed out. A sequential retry after a lost response counts as
+  reuse as well, because the first call already rotated the token: that user
+  is signed out too. Rotation and revocation are serialised per family with a
+  Postgres advisory lock, so a revocation always sees a successor that a
+  rotation in flight inserted. Revocation covers refresh tokens only: an
+  access token that was already issued stays valid until it expires, up to 15
   minutes, including after a logout. Rotated rows stay in the table until they
-  expire (7 days by default) and are purged, for every user, on each login and
-  refresh.
+  expire (7 days by default). Expired rows of every user are deleted in
+  batches of 1000 (at most 5 batches) after a login or refresh has committed,
+  as a best-effort step: a purge failure is logged and never fails the
+  request.
+- Refresh tokens are stored as SHA-256 hashes, so a leaked database holds no
+  usable token. Tokens stored in plaintext by the previous version no longer
+  match: each affected user gets a 401 once on refresh and signs in again.
+- There is no rate limit on `/auth/*`, at the gateway or in the service (no
+  throttler is installed), so login and refresh attempts are not throttled.
 - No multi-node deployment testing: the Kubernetes manifests and Helm chart
   are provided and dry-run validated, but have not been exercised against a
   real multi-node cluster under load.
