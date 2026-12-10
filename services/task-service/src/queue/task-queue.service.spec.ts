@@ -12,7 +12,10 @@ describe('TaskQueueService', () => {
     service = new TaskQueueService();
   });
 
-  const retryOptions = { attempts: 8, backoff: { type: 'exponential', delay: 2000 } };
+  const retryOptions = {
+    attempts: 8,
+    backoff: { type: 'exponential', delay: 2000, jitter: 0.5 },
+  };
 
   it('uses the given job id so BullMQ ignores a replayed outbox row', async () => {
     await service.publishTaskCreated('u1', 't1', 'Title', 'evt-1');
@@ -45,7 +48,9 @@ describe('TaskQueueService', () => {
   });
 
   // The worker retries a failed notification call: 8 attempts with a 2 s
-  // exponential base, about 4 minutes in total (2+4+8+16+32+64+128 s of waits).
+  // exponential base (2+4+8+16+32+64+128 s of waits, 254 s at most). Jitter 0.5
+  // shortens each wait by up to half, so retries do not arrive in lockstep:
+  // about 3 minutes on average, about 4 at most.
   // That is safe because the send route dedupes by event id, and the job id
   // stays the same on every attempt. A 4xx other than 408 or 429 fails at once
   // in the worker. removeOnFail and removeOnComplete stay unset: a job that
@@ -56,7 +61,7 @@ describe('TaskQueueService', () => {
       ['task.created without a job id', () => service.publishTaskCreated('u1', 't1', 'Title')],
       ['task.completed with a job id', () => service.publishTaskCompleted('u1', 't1', 'Title', 'evt-2')],
       ['task.completed without a job id', () => service.publishTaskCompleted('u1', 't1', 'Title')],
-    ])('adds the job for %s with 8 attempts and exponential backoff from 2 s', async (_label, publish) => {
+    ])('adds the job for %s with 8 attempts and exponential backoff from 2 s with 50% jitter', async (_label, publish) => {
       await publish();
 
       expect(add).toHaveBeenCalledTimes(1);
