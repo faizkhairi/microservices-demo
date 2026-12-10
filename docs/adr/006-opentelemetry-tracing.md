@@ -91,7 +91,7 @@ and duration metrics for the dashboards; traces are not used for alerting.
   is not installed. Database time shows up inside the span of the service call,
   not as its own span, until that package is added.
 - Seven services depend on the same SDK packages. The versions have to be
-  kept compatible with the Node runtime the images use (Node 20), and upgraded
+  kept compatible with the Node runtime the images use, and upgraded
   together.
 - Auto-instrumentation relies on module patching. It does not run inside
   Jest's module registry, so the start-up behaviour is tested in a child

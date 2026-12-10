@@ -67,7 +67,7 @@ Every published port is bound to `127.0.0.1`. The Search Service is unauthentica
 
 - [Docker](https://www.docker.com/get-started) 20.10+
 - [Docker Compose](https://docs.docker.com/compose/install/) 2.0+
-- [Node.js](https://nodejs.org/) 20+ (for local development)
+- [Node.js](https://nodejs.org/) 24 (see `.nvmrc`, for local development)
 - [pnpm](https://pnpm.io/) 8+ (optional)
 
 ### Run the Full Stack
@@ -238,6 +238,7 @@ npm test
 - ✅ **Refresh rotation with reuse detection**: Each refresh token works once, and tokens rotate in families (one per login). Presenting a token that was already rotated revokes its whole family and answers 401, so a thief and the owner are both signed out. The same user's other devices are not affected. Logout also revokes the family, and rotation and revocation are serialised per family. Tokens are stored as SHA-256 hashes. Clients must refresh with a single request in flight, because two concurrent refreshes of one token, or a retry after a lost response, count as reuse
 - ✅ **Bcrypt password hashing**: Industry-standard (salt rounds: 10)
 - ✅ **Ownership checks**: Tasks and notifications are scoped to their owner, and a profile can only be updated or deleted by its owner. Any signed-in user can read any profile (`GET /users`, `GET /users/:id`)
+- ✅ **Secret scanning**: CI runs a gitleaks scan of the full git history on every push to main, every pull request and once a week, using the rules in `.gitleaks.toml`
 
 ### Observability
 - ✅ **Prometheus metrics**: `/metrics` endpoint on API Gateway in Prometheus format (request rate, latency histograms); Prometheus scrapes only that service
