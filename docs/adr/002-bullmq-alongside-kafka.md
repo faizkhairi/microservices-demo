@@ -30,18 +30,29 @@ services consume in their own consumer groups.
 - Each mechanism is used for what it does well: BullMQ offers per-job
   retries with backoff and a deterministic `jobId` for deduplication; Kafka
   gives fan-out and per-key ordering (events are keyed by task id).
-- Retries are available but this demo does not use them: no job sets
-  `attempts` or `backoff`, so BullMQ runs each job once and marks it failed
-  if the processor throws. A production setup would set `attempts` and an
-  exponential `backoff` on the job options (or as queue defaults), and keep
-  failed jobs for inspection with `removeOnFail`.
+- Jobs are retried. Each job is added with `attempts: 8` and an exponential
+  `backoff` with a 2 s base (waits of 2, 4, 8 ... 128 s), so a failing
+  notification call is retried for about 4 minutes. The worker rethrows the
+  error so BullMQ retries it. It throws BullMQ's `UnrecoverableError` for a 4xx
+  response other than 408 and 429, so a bad request or an auth failure fails at
+  once. A network error with no response, a 5xx, a 408 and a 429 are retried.
+  The options are set on each add, not as queue defaults.
+- Retrying is safe because the notification send route dedupes by event id.
+  The worker sends `eventId: "queue:<job id>"` when the job id is the outbox
+  row id (a UUID), and the route stores it in the unique `sourceEventId`
+  column. A repeated call returns the first notification and sends no second
+  email trigger or realtime push. A job with a numeric id that BullMQ assigned
+  itself sends no event id, because such ids can repeat after a Redis reset.
+  The `queue:` prefix keeps the id apart from a Kafka event id in the same
+  column.
 - The outbox relay marks a row sent once its job is queued, so it does not
-  redeliver a job that fails in the worker: that worker notification is lost.
-  (The Kafka consumer's separate notification for the same change is not
-  affected.)
-  Turning retries on safely also needs the notification send route to drop
-  repeats by event id. It does not today, so a call retried after a timeout
-  could notify twice.
+  redeliver a job that fails in the worker. A job that uses up its attempts, or
+  fails with an `UnrecoverableError`, stays in BullMQ's failed set, and that
+  worker notification is not sent until someone re-runs the job. No
+  `removeOnFail` or `removeOnComplete` is set, because replay relies on the
+  finished job still being there (see [005](./005-outbox-over-saga.md)), so the
+  failed set is unbounded and needs housekeeping by an operator. (The Kafka
+  consumer's separate notification for the same change is not affected.)
 - The system runs two messaging technologies, and an engineer has to know
   both. A task change can produce both a job and an event, so the producer
   writes to two systems (see [005](./005-outbox-over-saga.md)).

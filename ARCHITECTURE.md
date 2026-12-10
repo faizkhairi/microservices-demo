@@ -285,7 +285,7 @@ model OutboxEvent {
 - Create: a `task.created` BullMQ job (Queue Worker sends a notification) and a `task.created` Kafka event
 - Update: a `task.updated` Kafka event, plus a `task.completed` BullMQ job when the status first becomes `COMPLETED`
 - Delete: a `task.deleted` Kafka event
-- The relay (inside the Task Service) claims one due row at a time with `FOR UPDATE SKIP LOCKED`, publishes it under a timeout and marks it sent. A failed row is retried with exponential backoff (1 s base, 300 s cap) and dead-lettered (`failedAt`) after 24 attempts. Rows of one task and channel are published in `seq` order. Sent rows are purged after `OUTBOX_RETENTION_HOURS` (168). Delivery is at-least-once: consumers drop repeats by event id (notification service Kafka consumer; its `/notifications/send` route used by the worker does not), job id (BullMQ) and external version (search service, `seq`). Replay of dead-lettered rows is described in the README ("Outbox operations"); the decision is in [ADR 005](./docs/adr/005-outbox-over-saga.md)
+- The relay (inside the Task Service) claims one due row at a time with `FOR UPDATE SKIP LOCKED`, publishes it under a timeout and marks it sent. A failed row is retried with exponential backoff (1 s base, 300 s cap) and dead-lettered (`failedAt`) after 24 attempts. Rows of one task and channel are published in `seq` order. Sent rows are purged after `OUTBOX_RETENTION_HOURS` (168). Delivery is at-least-once: consumers drop repeats by event id (notification service: its Kafka consumer, and its `/notifications/send` route, which the worker calls with `queue:<job id>`), job id (BullMQ) and external version (search service, `seq`). Replay of dead-lettered rows is described in the README ("Outbox operations"); the decision is in [ADR 005](./docs/adr/005-outbox-over-saga.md)
 
 **Environment Variables:**
 ```env
@@ -323,7 +323,7 @@ model Notification {
   subject   String?
   message   String
   read      Boolean  @default(false)
-  sourceEventId String? @unique  // outbox event id, so a redelivered event is stored once
+  sourceEventId String? @unique  // outbox event id (or queue:<job id> from the send route), so a repeat is stored once
   createdAt DateTime @default(now())
 }
 
@@ -341,7 +341,7 @@ enum NotificationChannel {
 ```
 
 **API Endpoints:**
-- `POST /notifications/send`: Create a notification (service callers only: needs a JWT signed with `SERVICE_JWT_SECRET` with `typ: service`, `iss: queue-worker` and `aud: notification-service`, which the queue worker signs for 60 seconds; a user token gets 401)
+- `POST /notifications/send`: Create a notification (service callers only: needs a JWT signed with `SERVICE_JWT_SECRET` with `typ: service`, `iss: queue-worker` and `aud: notification-service`, which the queue worker signs for 60 seconds; a user token gets 401). An optional `eventId` (string, at most 200 characters) makes a repeated call return the first notification instead of creating a second
 - `GET /notifications`: Get user's notifications (protected)
 - `PATCH /notifications/:id/read`: Mark as read (protected)
 - `DELETE /notifications/:id`: Delete notification (protected)
@@ -378,8 +378,11 @@ KAFKA_BROKERS=kafka:29092
 1. **`task.created`**: Send a notification when a task is created
 2. **`task.completed`**: Send a congratulations notification
 
-Jobs run once: no `attempts` or `backoff` is set, so a job whose notification
-call fails is marked failed and not retried (see
+Jobs are retried: each is added with `attempts: 8` and an exponential `backoff`
+with a 2 s base, about 4 minutes in total. A 4xx response other than 408 and 429
+fails the job at once (`UnrecoverableError`). The send route dedupes by event id
+(`queue:<job id>`), so a retried call notifies once. A job that fails for good
+stays in BullMQ's failed set, which is unbounded because replay needs it (see
 [ADR 002](./docs/adr/002-bullmq-alongside-kafka.md)).
 
 **Job Processor:**
