@@ -191,26 +191,78 @@ describe('NotificationsController authentication', () => {
     const token = signService(serviceClaims);
     const withEvent = { ...body, eventId: 'queue:0b7e6f0c-3c0e-4e4e-9a53-0b6d6f0f2a10' };
 
-    const res = await post('/notifications/send', withEvent, { authorization: `Bearer ${token}` });
+    const res = await post('/notifications/send', withEvent, { authorization: 'Bearer ' + token });
 
     expect(res.status).toBe(201);
     expect(create).toHaveBeenCalledWith(withEvent);
   });
 
+  it('accepts an eventId of exactly 200 characters', async () => {
+    const token = signService(serviceClaims);
+    const eventId = 'queue:' + 'e'.repeat(194);
+    expect(eventId).toHaveLength(200);
+
+    const res = await post(
+      '/notifications/send',
+      { ...body, eventId },
+      { authorization: 'Bearer ' + token },
+    );
+
+    expect(res.status).toBe(201);
+    expect(create).toHaveBeenCalledWith({ ...body, eventId });
+  });
+
   it.each([
     ['a non-string eventId', 123],
-    ['an eventId over 200 characters', 'e'.repeat(201)],
+    ['an eventId of 201 characters', 'queue:' + 'e'.repeat(195)],
+    ['an empty eventId', ''],
+    ['an eventId without the queue: prefix', 'evt-1'],
+    ['a Kafka-style event id', '0b7e6f0c-3c0e-4e4e-9a53-0b6d6f0f2a10'],
+    ['an eventId with only the prefix', 'queue:'],
+    ['an eventId with whitespace after the prefix', 'queue:a b'],
   ])('rejects %s on /send with 400', async (_label, eventId) => {
     const token = signService(serviceClaims);
 
     const res = await post(
       '/notifications/send',
       { ...body, eventId },
-      { authorization: `Bearer ${token}` },
+      { authorization: 'Bearer ' + token },
     );
 
     expect(res.status).toBe(400);
     expect(create).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['an empty userId', { userId: '' }],
+    ['a userId over 100 characters', { userId: 'u'.repeat(101) }],
+    ['a subject over 200 characters', { subject: 's'.repeat(201) }],
+    ['a message over 2000 characters', { message: 'm'.repeat(2001) }],
+  ])('rejects %s on /send with 400', async (_label, override) => {
+    const token = signService(serviceClaims);
+
+    const res = await post(
+      '/notifications/send',
+      { ...body, ...override },
+      { authorization: 'Bearer ' + token },
+    );
+
+    expect(res.status).toBe(400);
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('accepts a userId of 100, a subject of 200 and a message of 2000 characters', async () => {
+    const token = signService(serviceClaims);
+    const full = {
+      ...body,
+      userId: 'u'.repeat(100),
+      subject: 's'.repeat(200),
+      message: 'm'.repeat(2000),
+    };
+
+    const res = await post('/notifications/send', full, { authorization: 'Bearer ' + token });
+
+    expect(res.status).toBe(201);
   });
 
   it('still rejects an unknown field on /send', async () => {
@@ -219,7 +271,7 @@ describe('NotificationsController authentication', () => {
     const res = await post(
       '/notifications/send',
       { ...body, sourceEventId: 'x' },
-      { authorization: `Bearer ${token}` },
+      { authorization: 'Bearer ' + token },
     );
 
     expect(res.status).toBe(400);
