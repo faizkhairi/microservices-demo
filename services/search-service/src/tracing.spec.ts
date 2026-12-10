@@ -47,8 +47,26 @@ const timeOnce = (run: (text: string) => unknown, text: string) => {
   run(text);
   return Number(process.hrtime.bigint() - start) / 1e6;
 };
-const bestOf = (run: (text: string) => unknown, text: string) =>
-  Math.min(...Array.from({ length: TIMING_RUNS }, () => timeOnce(run, text)));
+// The best time of each input, measured in alternation after one warm-up run of
+// each. Timing the two in separate blocks let CPU contention from parallel test
+// workers land on one block only (a CI run measured a 32 KB input at 16 times its
+// quarter while it scales linearly when run alone), so a ratio check failed on a
+// busy runner. Alternating exposes both to the same load.
+const bestOfInterleaved = (
+  run: (text: string) => unknown,
+  first: string,
+  second: string,
+): [number, number] => {
+  run(first);
+  run(second);
+  let a = Infinity;
+  let b = Infinity;
+  for (let i = 0; i < TIMING_RUNS; i++) {
+    a = Math.min(a, timeOnce(run, first));
+    b = Math.min(b, timeOnce(run, second));
+  }
+  return [a, b];
+};
 
 // The time of `text` against the time of a baseline of the same length that the
 // scan passes over in one step. A scan that starts again at every delimiter of
@@ -59,16 +77,13 @@ const expectNoSlowerThan = (
   baseline: string,
   factor: number,
 ) => {
-  run(baseline);
-  const base = bestOf(run, baseline);
-  expect(bestOf(run, text)).toBeLessThan(factor * base + GROWTH_SLACK_MS);
+  const [base, time] = bestOfInterleaved(run, baseline, text);
+  expect(time).toBeLessThan(factor * base + GROWTH_SLACK_MS);
 };
 
 const expectLinear = (run: (text: string) => unknown, text: string) => {
   const quarter = text.slice(0, Math.floor(text.length / 4));
-  run(quarter);
-  const small = bestOf(run, quarter);
-  const large = bestOf(run, text);
+  const [small, large] = bestOfInterleaved(run, quarter, text);
   expect(large).toBeLessThan(TIMING_BUDGET_MS);
   expect(large).toBeLessThan(GROWTH_LIMIT * small + GROWTH_SLACK_MS);
 };
