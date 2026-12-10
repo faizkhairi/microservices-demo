@@ -251,8 +251,8 @@ describe('AuthService', () => {
       const batches = prisma.$transaction.mock.calls.filter(([arg]) => Array.isArray(arg));
       expect(batches).toHaveLength(1);
       expect(prisma.$executeRaw).toHaveBeenCalledTimes(2);
-      const [setTimeout, del] = prisma.$executeRaw.mock.calls;
-      expect(sqlOf(setTimeout)).toBe(`SET LOCAL statement_timeout = '5s'`);
+      const [setStatementTimeout, del] = prisma.$executeRaw.mock.calls;
+      expect(sqlOf(setStatementTimeout)).toBe(`SET LOCAL statement_timeout = '5s'`);
       expect(sqlOf(del)).toContain('DELETE FROM "refresh_tokens"');
       expect(prisma.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(
         prisma.$executeRaw.mock.invocationCallOrder[1],
@@ -731,6 +731,10 @@ describe('AuthService', () => {
       ['U+2029 paragraph separator', '\u2029'],
       ['U+0085 next line (C1)', '\u0085'],
       ['U+009F (C1)', '\u009f'],
+      ['U+200B zero width space', '\u200b'],
+      ['U+202E right-to-left override', '\u202e'],
+      ['U+2066 left-to-right isolate', '\u2066'],
+      ['U+FEFF byte order mark', '\ufeff'],
     ])('replaces %s in the user agent with a space', async (_label, separator) => {
       const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
       prisma.refreshToken.findUnique.mockResolvedValue(null);
@@ -855,7 +859,16 @@ describe('AuthService', () => {
       expect(sqlOf(prisma.$executeRaw.mock.calls[0])).toBe(`SET LOCAL lock_timeout = '2s'`);
       expect(sqlOf(prisma.$executeRaw.mock.calls[1])).toContain('pg_advisory_xact_lock');
       expect(prisma.$executeRaw.mock.calls[1][1]).toBe('fam-1');
+      // The limit is put back as soon as the lock is held, so it applies to
+      // the advisory wait only and not to the row writes that follow.
+      expect(sqlOf(prisma.$executeRaw.mock.calls[2])).toBe('SET LOCAL lock_timeout = DEFAULT');
+      expect(prisma.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(
+        prisma.$executeRaw.mock.invocationCallOrder[1],
+      );
       expect(prisma.$executeRaw.mock.invocationCallOrder[1]).toBeLessThan(
+        prisma.$executeRaw.mock.invocationCallOrder[2],
+      );
+      expect(prisma.$executeRaw.mock.invocationCallOrder[2]).toBeLessThan(
         prisma.refreshToken.deleteMany.mock.invocationCallOrder[0],
       );
     });
@@ -873,28 +886,33 @@ describe('AuthService', () => {
           return 0;
         });
 
-      it('answers logout with 503 and deletes nothing', async () => {
+      it('answers logout with 409 and deletes nothing', async () => {
         const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
         prisma.refreshToken.findUnique.mockResolvedValue({ familyId: 'fam-1' });
         failLock(lockTimeout());
 
-        await expect(service.logout('tok')).rejects.toBeInstanceOf(ServiceUnavailableException);
+        const error = await service.logout('tok').catch((err) => err);
+
+        expect(error).toBeInstanceOf(ConflictException);
+        expect(error.getStatus()).toBe(409);
+        expect(error.message).toBe('Logout already in progress, retry');
 
         expect(prisma.refreshToken.deleteMany).not.toHaveBeenCalled();
         expect(String(warn.mock.calls[0][0])).toContain('fam-1');
       });
 
-      it('answers refresh with 503 (not 401), changes no row and starts no purge', async () => {
+      it('answers refresh with 409 (not 401 or 503), changes no row and starts no purge', async () => {
         jest.spyOn(Logger.prototype, 'warn').mockImplementation();
         prisma.refreshToken.findUnique.mockResolvedValue({ familyId: 'fam-1', id: 'rt-1' });
         failLock(lockTimeout());
 
         const error = await service.refreshTokens(signRefresh()).catch((err) => err);
 
-        expect(error).toBeInstanceOf(ServiceUnavailableException);
+        expect(error).toBeInstanceOf(ConflictException);
         expect(error).not.toBeInstanceOf(UnauthorizedException);
-        expect(error.getStatus()).toBe(503);
-        expect(error.message).toBe('Refresh is busy, retry');
+        expect(error).not.toBeInstanceOf(ServiceUnavailableException);
+        expect(error.getStatus()).toBe(409);
+        expect(error.message).toBe('Refresh already in progress, retry');
         expect(prisma.refreshToken.updateMany).not.toHaveBeenCalled();
         expect(prisma.refreshToken.deleteMany).not.toHaveBeenCalled();
         expect(prisma.refreshToken.create).not.toHaveBeenCalled();

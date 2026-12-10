@@ -1,6 +1,6 @@
-import { Logger, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
+import { ConflictException, Logger, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
-import { PrismaClient } from '@prisma/client';
+import { Prisma, PrismaClient } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
 import { createHash, randomBytes, randomUUID } from 'crypto';
 import { readFileSync } from 'fs';
@@ -61,28 +61,57 @@ suite('AuthService against a real PostgreSQL', () => {
   const familyOf = async (token: string) => (await rowFor(token))?.familyId as string;
 
   /**
-   * Takes the advisory lock of a family in a transaction of its own and keeps
-   * it until `release` is called (the transaction then commits and the lock
-   * goes). It stands in for another request that is in the middle of a
-   * rotation or revocation of that family. Resolves once the lock is held.
+   * Runs `acquire` in a transaction of its own and keeps that transaction open
+   * until `release` is called (it then commits and its locks go). It stands in
+   * for another request that is in the middle of a rotation or revocation.
+   * Resolves once `acquire` has finished, so the locks are held.
    */
-  const holdFamilyLock = async (familyId: string) => {
+  const holdTransaction = async (acquire: (tx: Prisma.TransactionClient) => Promise<unknown>) => {
     let release!: () => void;
     const released = new Promise<void>((resolve) => (release = resolve));
     let taken!: () => void;
     const lockTaken = new Promise<void>((resolve) => (taken = resolve));
     const done = prisma.$transaction(
       async (tx) => {
-        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${familyId}))`;
+        await acquire(tx);
         taken();
         await released;
       },
       // Generous: the default 5 s would cancel a holder that waits for the test.
       { timeout: 15_000 },
     );
-    // If the holder fails before it has the lock, surface that instead of hanging.
+    // A holder that fails must not be reported as an unhandled rejection before
+    // the test awaits `done` in its finally block, which rethrows the failure.
+    done.catch(() => undefined);
+    // If the holder fails before it has its locks, surface that instead of hanging.
     await Promise.race([lockTaken, done]);
     return { release, done };
+  };
+
+  /** The advisory lock of a family, as rotation and revocation take it. */
+  const holdFamilyLock = (familyId: string) =>
+    holdTransaction((tx) => tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${familyId}))`);
+
+  /** A row lock on every row of a family, as a concurrent writer of those rows holds it. */
+  const holdFamilyRows = (familyId: string) =>
+    holdTransaction(
+      (tx) => tx.$queryRaw`SELECT "id" FROM "refresh_tokens" WHERE "familyId" = ${familyId} FOR UPDATE`,
+    );
+
+  /**
+   * Waits until some session is blocked on an advisory lock (pg_locks has a
+   * row that is not granted), so a test can assert "still waiting" without
+   * guessing how long the request needs to reach the lock.
+   */
+  const waitForBlockedAdvisoryLock = async () => {
+    const deadline = Date.now() + 5_000;
+    while (Date.now() < deadline) {
+      const [row] = await prisma.$queryRaw<{ waiting: bigint }[]>`
+        SELECT count(*) AS waiting FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`;
+      if (Number(row.waiting) > 0) return;
+      await sleep(20);
+    }
+    throw new Error('no session was waiting for an advisory lock within 5 s');
   };
 
   /** Starts `call` and reports whether it has settled, without being awaited. */
@@ -203,7 +232,7 @@ suite('AuthService against a real PostgreSQL', () => {
         call = service.refreshTokens(first.refreshToken);
         const state = track(call);
 
-        await sleep(300);
+        await waitForBlockedAdvisoryLock();
 
         expect(state.settled).toBe(false);
         // Nothing was changed while it waited.
@@ -230,7 +259,7 @@ suite('AuthService against a real PostgreSQL', () => {
         call = service.logout(first.refreshToken);
         const state = track(call);
 
-        await sleep(300);
+        await waitForBlockedAdvisoryLock();
 
         expect(state.settled).toBe(false);
         expect(await rowsOf(id)).toHaveLength(1);
@@ -276,7 +305,7 @@ suite('AuthService against a real PostgreSQL', () => {
       }
     });
 
-    it('a refresh that cannot get the lock within lock_timeout answers 503 and leaves the token row unchanged', async () => {
+    it('a refresh that cannot get the lock within lock_timeout answers 409 and leaves the token row unchanged', async () => {
       const { email } = await makeUser();
       const first = await login(email);
       const holder = await holdFamilyLock(await familyOf(first.refreshToken));
@@ -287,8 +316,8 @@ suite('AuthService against a real PostgreSQL', () => {
         const error = await service.refreshTokens(first.refreshToken).catch((err) => err);
         const waited = Date.now() - startedAt;
 
-        expect(error).toBeInstanceOf(ServiceUnavailableException);
-        expect(error.getStatus()).toBe(503);
+        expect(error).toBeInstanceOf(ConflictException);
+        expect(error.getStatus()).toBe(409);
         // It gave up at lock_timeout, while the holder still had the lock.
         expect(waited).toBeGreaterThanOrEqual(1_800);
         expect(waited).toBeLessThan(3_000);
@@ -307,7 +336,7 @@ suite('AuthService against a real PostgreSQL', () => {
       });
     });
 
-    it('a logout that cannot get the lock within lock_timeout answers 503 and deletes nothing', async () => {
+    it('a logout that cannot get the lock within lock_timeout answers 409 and deletes nothing', async () => {
       const { id, email } = await makeUser();
       const first = await login(email);
       const holder = await holdFamilyLock(await familyOf(first.refreshToken));
@@ -315,13 +344,55 @@ suite('AuthService against a real PostgreSQL', () => {
       try {
         const error = await service.logout(first.refreshToken).catch((err) => err);
 
-        expect(error).toBeInstanceOf(ServiceUnavailableException);
+        expect(error).toBeInstanceOf(ConflictException);
         expect(await rowsOf(id)).toHaveLength(1);
       } finally {
         clearTimeout(timer);
         holder.release();
         await holder.done;
       }
+    });
+
+    it('after the family lock is held, a wait for a row lock is not cut short by lock_timeout: refresh rotates', async () => {
+      const { email } = await makeUser();
+      const first = await login(email);
+      const holder = await holdFamilyRows(await familyOf(first.refreshToken));
+      // The row lock outlasts the 2 s lock_timeout, so the limit would fire if it was still set.
+      const timer = setTimeout(holder.release, 2_500);
+      let second: { refreshToken: string } | undefined;
+      try {
+        const startedAt = Date.now();
+        second = await service.refreshTokens(first.refreshToken);
+        expect(Date.now() - startedAt).toBeGreaterThanOrEqual(2_000);
+      } finally {
+        clearTimeout(timer);
+        holder.release();
+        await holder.done;
+      }
+
+      await service['purgeInFlight'];
+      expect((await rowFor(first.refreshToken))?.rotatedAt).toBeInstanceOf(Date);
+      expect((await rowFor((second as { refreshToken: string }).refreshToken))?.rotatedAt).toBeNull();
+    });
+
+    it('after the family lock is held, a wait for a row lock is not cut short by lock_timeout: logout deletes the family', async () => {
+      const { id, email } = await makeUser();
+      const first = await login(email);
+      const holder = await holdFamilyRows(await familyOf(first.refreshToken));
+      const timer = setTimeout(holder.release, 2_500);
+      try {
+        const startedAt = Date.now();
+        await expect(service.logout(first.refreshToken)).resolves.toEqual({
+          message: 'Logout successful',
+        });
+        expect(Date.now() - startedAt).toBeGreaterThanOrEqual(2_000);
+      } finally {
+        clearTimeout(timer);
+        holder.release();
+        await holder.done;
+      }
+
+      expect(await rowsOf(id)).toHaveLength(0);
     });
   });
 

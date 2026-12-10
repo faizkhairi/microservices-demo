@@ -4,6 +4,7 @@ import { AddressInfo } from 'net';
 import { Global, INestApplication, Logger, Module, ValidationPipe } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuthModule } from './auth.module';
 import { AuthService } from './auth.service';
@@ -37,6 +38,8 @@ const sha = (token: string) => createHash('sha256').update(token).digest('hex');
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 function createFakePrisma() {
+  /** When set, taking a family advisory lock fails with this error. */
+  let lockFailure: Error | null = null;
   const users: UserRow[] = [];
   const refreshTokens: RefreshRow[] = [];
   let seq = 0;
@@ -55,8 +58,12 @@ function createFakePrisma() {
       Array.isArray(fn) ? Promise.all(fn) : fn(fake),
     // The lock settings and the advisory lock are no-ops here; the purge deletes rows that expired
     // more than a minute ago, like the real statement.
+    setLockFailure: (error: Error | null) => {
+      lockFailure = error;
+    },
     $executeRaw: async (strings: TemplateStringsArray) => {
       const sql = strings.join('?');
+      if (lockFailure && sql.includes('pg_advisory_xact_lock')) throw lockFailure;
       if (!sql.includes('DELETE FROM "refresh_tokens"')) return 0;
       await tick();
       let count = 0;
@@ -571,6 +578,56 @@ describe('Auth endpoints over HTTP', () => {
       const res = await call('POST', '/auth/refresh', { body: { refreshToken: expired } });
 
       expect(res.status).toBe(401);
+    });
+  });
+
+  describe('a family lock wait that times out', () => {
+    const lockTimeout = () =>
+      new Prisma.PrismaClientKnownRequestError('Raw query failed. Code: `55P03`.', {
+        code: 'P2010',
+        clientVersion: 'test',
+        meta: { code: '55P03', message: 'ERROR: canceling statement due to lock timeout' },
+      });
+
+    afterEach(() => prisma.setLockFailure(null));
+
+    it('answers refresh with 409 and a retry message, leaves the row alone, and the same token works once the lock is free', async () => {
+      jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+      const { refreshToken, user } = await registerAndLogin('lock-timeout-refresh@example.com');
+      prisma.setLockFailure(lockTimeout());
+
+      const res = await call('POST', '/auth/refresh', { body: { refreshToken } });
+
+      expect(res.status).toBe(409);
+      expect(res.json).toEqual({
+        statusCode: 409,
+        message: 'Refresh already in progress, retry',
+        error: 'Conflict',
+      });
+      const rows = prisma.refreshTokens.filter((r) => r.userId === user.id);
+      expect(rows).toHaveLength(1);
+      expect(rows[0].rotatedAt ?? null).toBeNull();
+
+      prisma.setLockFailure(null);
+      const retry = await call('POST', '/auth/refresh', { body: { refreshToken } });
+      expect(retry.status).toBe(200);
+      await purgeDone();
+    });
+
+    it('answers logout with 409 and a retry message, and keeps the family', async () => {
+      jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+      const { refreshToken, user } = await registerAndLogin('lock-timeout-logout@example.com');
+      prisma.setLockFailure(lockTimeout());
+
+      const res = await call('POST', '/auth/logout', { body: { refreshToken } });
+
+      expect(res.status).toBe(409);
+      expect(res.json).toEqual({
+        statusCode: 409,
+        message: 'Logout already in progress, retry',
+        error: 'Conflict',
+      });
+      expect(prisma.refreshTokens.filter((r) => r.userId === user.id)).toHaveLength(1);
     });
   });
 
