@@ -11,7 +11,7 @@ Two different kinds of message leave the task service when a task changes:
   retry, for example delivering a notification.
 - An **event**: a statement that something happened, which any number of
   services may react to, for example indexing the task for search or recording
-  a notification.
+  a task change for search indexing.
 
 Jobs need a single consumer, visibility into failed work and, in a real
 deployment, retries with backoff. Events need fan-out to independent consumers, a durable log and the
@@ -22,8 +22,16 @@ ability for a new consumer to catch up.
 Use BullMQ (on the Redis instance the stack already runs for caching) for jobs
 and Kafka for events. The task service enqueues `task.created` and
 `task.completed` jobs for the queue worker, and publishes `task.created`,
-`task.updated` and `task.deleted` events that the search and notification
-services consume in their own consumer groups.
+`task.updated` and `task.deleted` events. The search service consumes all
+three in its own consumer group; the notification service consumes
+`task.updated` and `task.deleted`.
+
+Each task change notifies the user once. The queue worker owns the create and
+completion notifications, because it is the delivery path with retries. The
+Kafka consumer owns the edit and delete notifications. The `task.updated`
+event carries `becameCompleted`, and the consumer skips an update where it is
+true, because the `task.completed` job delivers that notification. An event
+without the flag (from an older producer) is treated as an ordinary edit.
 
 ## Consequences
 
@@ -61,11 +69,24 @@ services consume in their own consumer groups.
 - The outbox relay marks a row sent once its job is queued, so it does not
   redeliver a job that fails in the worker. A job that uses up its attempts, or
   fails with an `UnrecoverableError`, stays in BullMQ's failed set, and that
-  worker notification is not sent until someone re-runs the job. No
+  worker notification is not sent until someone re-runs the job, and a job lost
+  in Redis after the relay marked its row sent is not sent at all. Because the
+  Kafka consumer no longer records the create and completion notifications, no
+  second copy covers either case. No
   `removeOnFail` or `removeOnComplete` is set, because replay relies on the
   finished job still being there (see [005](./005-outbox-over-saga.md)), so the
-  failed set is unbounded on purpose and needs housekeeping by an operator. (The Kafka
-  consumer's separate notification for the same change is not affected.)
+  failed set is unbounded on purpose and needs housekeeping by an operator.
+- Two cases give a different count than one per request. A PATCH that edits and
+  completes in one call gives one notification ("Congratulations"), not two.
+  Two concurrent completes give the winner's "Congratulations" plus the
+  loser's "updated to COMPLETED": two requests, two notifications. Reopening a
+  task and completing it again sets the flag again, so each completion
+  notifies once.
+- During a rolling deploy, any mix of old and new versions gives at most the
+  earlier duplicate notification; nothing fails. Events and outbox rows written
+  before the deploy carry no flag, so a completion among them can still notify
+  twice until they drain. From the deploy on, the notification consumer group
+  no longer reads the `task.created` topic; the job delivers that notification.
 - The system runs two messaging technologies, and an engineer has to know
   both. A task change can produce both a job and an event, so the producer
   writes to two systems (see [005](./005-outbox-over-saga.md)).

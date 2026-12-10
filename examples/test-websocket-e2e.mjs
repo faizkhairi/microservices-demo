@@ -1,3 +1,6 @@
+// Needs the whole compose stack running: the task.created notification goes
+// through the task-service outbox, BullMQ (Redis), queue-worker and
+// notification-service, then the WebSocket.
 import { io } from 'socket.io-client';
 
 const AUTH_URL = process.env.AUTH_URL || 'http://localhost:4001';
@@ -60,7 +63,7 @@ async function main() {
 
   const notificationPromise = waitForEvent(socket, 'notification');
 
-  console.log('4) Creating task (Kafka -> notification -> WebSocket)...');
+  console.log('4) Creating task (queue worker -> notification -> WebSocket)...');
   const taskRes = await fetch(`${TASK_URL}/tasks`, {
     method: 'POST',
     headers: {

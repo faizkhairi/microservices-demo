@@ -12,7 +12,7 @@ export interface OutboxEventInput {
   channel: OutboxChannelName;
   eventType: string;
   aggregateId: string;
-  payload: Record<string, string>;
+  payload: Record<string, string | boolean>;
   /** traceparent/tracestate of the request that wrote the row. */
   traceContext?: TraceCarrier;
 }
@@ -40,9 +40,9 @@ interface TaskRef {
 export function taskCreatedEvents(task: TaskRef): OutboxEventInput[] {
   const payload = { userId: task.userId, taskId: task.id, title: task.title };
   return [
-    // BullMQ: retry queue for notification delivery
+    // BullMQ: retry queue; the queue worker delivers the create notification
     { channel: 'BULLMQ', eventType: 'task.created', aggregateId: task.id, payload },
-    // Kafka: event stream for downstream consumers (search, notifications)
+    // Kafka: event stream for downstream consumers (search indexing)
     { channel: 'KAFKA', eventType: 'task.created', aggregateId: task.id, payload },
   ];
 }
@@ -69,6 +69,9 @@ export function taskUpdatedEvents(
       taskId: task.id,
       title: task.title,
       status: task.status,
+      // The task.completed job delivers the notification for a completion, so
+      // consumers that notify skip the event when this is true.
+      becameCompleted,
     },
   });
   return events;

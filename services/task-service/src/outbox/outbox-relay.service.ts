@@ -11,12 +11,28 @@ export interface OutboxRow {
   channel: 'KAFKA' | 'BULLMQ';
   eventType: string;
   aggregateId: string;
-  payload: Record<string, string>;
+  payload: Record<string, string | boolean>;
   attempts: number;
   /** Per-task publish order (BIGSERIAL). Sent to consumers as a number. */
   seq?: bigint | number | null;
   /** Trace captured when the row was written (null for older rows). */
   traceContext?: TraceCarrier | null;
+}
+
+/**
+ * userId, taskId and title of a BullMQ row. A missing or non-string field
+ * fails the row, so the relay records the error and retries or dead-letters
+ * it, instead of queueing a job that carries no valid user.
+ */
+function jobFields(row: OutboxRow): [string, string, string] {
+  const read = (key: string): string => {
+    const value = row.payload[key];
+    if (typeof value !== 'string') {
+      throw new Error(`Outbox row ${row.id} (${row.eventType}) has no string ${key} in its payload`);
+    }
+    return value;
+  };
+  return [read('userId'), read('taskId'), read('title')];
 }
 
 /**
@@ -320,8 +336,6 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async dispatch(row: OutboxRow): Promise<void> {
-    const { userId, taskId, title } = row.payload;
-
     if (row.channel === 'KAFKA') {
       // seq lets consumers version their writes, so a late copy of an older
       // event cannot overwrite a newer one (search-service uses it as the
@@ -337,10 +351,10 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
     // BullMQ dedupes on jobId, so a replayed row does not enqueue a second job.
     switch (row.eventType) {
       case 'task.created':
-        await this.taskQueue.publishTaskCreated(userId, taskId, title, row.id);
+        await this.taskQueue.publishTaskCreated(...jobFields(row), row.id);
         return;
       case 'task.completed':
-        await this.taskQueue.publishTaskCompleted(userId, taskId, title, row.id);
+        await this.taskQueue.publishTaskCompleted(...jobFields(row), row.id);
         return;
       default:
         throw new Error(`Unknown BullMQ event type: ${row.eventType}`);

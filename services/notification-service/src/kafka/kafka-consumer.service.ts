@@ -2,18 +2,13 @@ import { Controller, Logger } from '@nestjs/common';
 import { EventPattern, Payload } from '@nestjs/microservices';
 import { NotificationsService } from '../notifications/notifications.service';
 
-interface TaskCreatedPayload {
-  userId: string;
-  taskId: string;
-  title: string;
-  eventId?: string;
-}
-
 interface TaskUpdatedPayload {
   userId: string;
   taskId: string;
   title: string;
   status: string;
+  /** True when this update moved the task to COMPLETED. Absent on events from older producers. */
+  becameCompleted?: boolean;
   eventId?: string;
 }
 
@@ -29,22 +24,15 @@ export class KafkaConsumerController {
 
   constructor(private readonly notificationsService: NotificationsService) {}
 
-  @EventPattern('task.created')
-  async handleTaskCreated(@Payload() payload: TaskCreatedPayload) {
-    this.logger.log(`[Kafka] task.created received: taskId=${payload.taskId}`);
-    await this.notificationsService.createFromKafkaEvent({
-      userId: payload.userId,
-      eventId: payload.eventId,
-      type: 'TASK_CREATED',
-      title: 'Task Created',
-      message: `New task created: "${payload.title}"`,
-      metadata: { taskId: payload.taskId },
-    });
-  }
-
   @EventPattern('task.updated')
   async handleTaskUpdated(@Payload() payload: TaskUpdatedPayload) {
     this.logger.log(`[Kafka] task.updated received: taskId=${payload.taskId}, status=${payload.status}`);
+    if (payload.becameCompleted === true) {
+      this.logger.debug(
+        `[Kafka] task.updated skipped: taskId=${payload.taskId} became completed, the task.completed job delivers that notification`,
+      );
+      return;
+    }
     await this.notificationsService.createFromKafkaEvent({
       userId: payload.userId,
       eventId: payload.eventId,
