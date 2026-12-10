@@ -235,7 +235,7 @@ npm test
 ### Security
 - ✅ **JWT authentication**: Stateless auth with 15-minute access tokens, HS256 only
 - ✅ **Refresh tokens**: 7-day expiration for secure re-authentication
-- ✅ **Refresh rotation**: Each refresh token works once. A token with a valid signature but no stored row gets a 401 and a warning with the user id, and nothing else is revoked. The cause is unknown: it could be a logout, a double submit or a replay
+- ✅ **Refresh rotation with reuse detection**: Each refresh token works once, and tokens rotate in families (one per login). Presenting a token that was already rotated revokes its whole family and answers 401, so a thief and the owner are both signed out. The same user's other devices are not affected. Logout also revokes the family. Clients must refresh with a single request in flight, because two concurrent refreshes of one token count as reuse
 - ✅ **Bcrypt password hashing**: Industry-standard (salt rounds: 10)
 - ✅ **Ownership checks**: Tasks and notifications are scoped to their owner, and a profile can only be updated or deleted by its owner. Any signed-in user can read any profile (`GET /users`, `GET /users/:id`)
 
@@ -573,15 +573,15 @@ tested.
   verifies user tokens cannot mint service tokens. Compose also refuses to
   start without `POSTGRES_PASSWORD` and `GRAFANA_ADMIN_PASSWORD`, and publishes
   every datastore port on 127.0.0.1 only. There is no vault/KMS integration.
-- Refresh token reuse is not detected or contained. A refresh token with no
-  stored row is logged, cause unknown (a logout, a double submit or a
-  replay look the same). There is no token family, so if a thief rotates a
-  stolen refresh token before the owner does, the thief holds a valid chain
-  until it expires or is logged out, and the owner's later attempt only
-  produces a 401 and a warning.
-  Revoking the whole family on reuse (the OAuth 2.0 Security BCP approach)
-  needs a `familyId` or `rotatedFromId` column on the refresh token table.
-  That schema change is pending a decision and is not done.
+- Refresh token reuse revokes the whole token family, and that has costs.
+  Two concurrent refreshes of one token count as reuse (there is no grace
+  window, because a grace window would let a thief who wins the race keep the
+  family), so a client with several tabs must share one refresh request or
+  its user is signed out. Revocation covers refresh tokens only: an access
+  token that was already issued stays valid until it expires, up to 15
+  minutes, including after a logout. Rotated rows stay in the table until they
+  expire (7 days by default) and are purged, for every user, on each login and
+  refresh.
 - No multi-node deployment testing: the Kubernetes manifests and Helm chart
   are provided and dry-run validated, but have not been exercised against a
   real multi-node cluster under load.

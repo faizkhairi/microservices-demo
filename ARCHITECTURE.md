@@ -140,19 +140,25 @@ model User {
 }
 
 model RefreshToken {
-  id        String   @id @default(uuid())
+  id        String    @id @default(uuid())
   userId    String
-  token     String   @unique
+  token     String    @unique
   expiresAt DateTime
-  createdAt DateTime @default(now())
+  createdAt DateTime  @default(now())
+  familyId  String    @default(dbgenerated("gen_random_uuid()::text"))  // one per login, shared by its rotated successors
+  rotatedAt DateTime?  // set when the token is exchanged; the row stays so a replay is recognised
+
+  @@index([userId])
+  @@index([familyId])
+  @@index([expiresAt])
 }
 ```
 
 **API Endpoints** (the service's own paths; through the gateway each one is prefixed with `/api`):
 - `POST /auth/register`: Create new user (password → bcrypt hash)
 - `POST /auth/login`: Email + password → JWT access token (15min) + refresh token (7d)
-- `POST /auth/refresh`: Refresh token → new access token and new refresh token. The old refresh token is deleted, so each one works once. A valid refresh token with no stored row gets a 401 and a warning; no other session is revoked, and there is no token family
-- `POST /auth/logout`: Invalidate refresh token
+- `POST /auth/refresh`: Refresh token → new access token and new refresh token in the same family. The old row is marked rotated, so each token works once. Presenting a rotated token (reuse) deletes its whole family, logs a warning and answers 401; the user's other families (other devices) are untouched. Two concurrent refreshes of one token count as reuse, so clients must single-flight their refresh. A valid refresh token with no stored row (logged out, revoked or purged) is only a 401 and a warning
+- `POST /auth/logout`: Delete the whole family of the given refresh token, whether that token is current or already rotated. An unknown token is a no-op success. Access tokens already issued stay valid until they expire, up to 15 minutes
 - `GET /auth/me`: Get current user from JWT (protected)
 
 **Token Structure:** HS256 only, verified with `iss: auth-service`. The access token:
@@ -558,7 +564,7 @@ microservices-demo/
 
 ### Authentication
 - **JWT tokens** with 15-minute expiration, HS256 only, issuer `auth-service`
-- **Refresh tokens** stored in auth_db with 7-day expiration. Each one works once: refreshing deletes the old row and issues a new pair. A token with a valid signature but no row gets a 401 and a warning. Reuse is not told apart from a logout or a double submit, so it is not contained, and there is no token family
+- **Refresh tokens** stored in auth_db with 7-day expiration, rotated in families (OAuth 2.0 Security BCP). Each one works once: refreshing marks the old row rotated and issues a new pair in the same family. Reuse of a rotated token, or the losing side of a concurrent refresh, deletes the whole family and answers 401. There is no grace window, so a thief who wins a race does not keep the family. Expired rows of every user are purged on each login and refresh. An access token that was already issued stays valid until it expires, up to 15 minutes, after a revocation or a logout
 - **Bcrypt** password hashing (salt rounds: 10)
 - **Token validation** in each service that has protected routes, with the shared secret (the gateway does not validate tokens)
 - **Secrets fail fast**: `JWT_SECRET` and `SERVICE_JWT_SECRET` have no default. A service refuses to start with fewer than 32 characters, fewer than 10 distinct characters, a placeholder or a repeated pattern. Compose also requires `POSTGRES_PASSWORD` and `GRAFANA_ADMIN_PASSWORD`
