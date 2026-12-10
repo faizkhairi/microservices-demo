@@ -187,6 +187,45 @@ describe('NotificationsController authentication', () => {
     expect(create).toHaveBeenCalledWith(body);
   });
 
+  it('accepts an eventId on /send and passes it to the service', async () => {
+    const token = signService(serviceClaims);
+    const withEvent = { ...body, eventId: 'queue:0b7e6f0c-3c0e-4e4e-9a53-0b6d6f0f2a10' };
+
+    const res = await post('/notifications/send', withEvent, { authorization: `Bearer ${token}` });
+
+    expect(res.status).toBe(201);
+    expect(create).toHaveBeenCalledWith(withEvent);
+  });
+
+  it.each([
+    ['a non-string eventId', 123],
+    ['an eventId over 200 characters', 'e'.repeat(201)],
+  ])('rejects %s on /send with 400', async (_label, eventId) => {
+    const token = signService(serviceClaims);
+
+    const res = await post(
+      '/notifications/send',
+      { ...body, eventId },
+      { authorization: `Bearer ${token}` },
+    );
+
+    expect(res.status).toBe(400);
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('still rejects an unknown field on /send', async () => {
+    const token = signService(serviceClaims);
+
+    const res = await post(
+      '/notifications/send',
+      { ...body, sourceEventId: 'x' },
+      { authorization: `Bearer ${token}` },
+    );
+
+    expect(res.status).toBe(400);
+    expect(create).not.toHaveBeenCalled();
+  });
+
   it('rejects a service token without the notification-service audience', async () => {
     const token = signService({ sub: 'queue-worker', typ: 'service' });
 

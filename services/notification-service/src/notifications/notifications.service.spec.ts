@@ -4,7 +4,7 @@ import { NotificationsService } from './notifications.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { EmailService } from '../email/email.service';
 import { NotificationsGateway } from '../realtime/notifications.gateway';
-import { NotificationChannel } from './dto/create-notification.dto';
+import { CreateNotificationDto, NotificationChannel } from './dto/create-notification.dto';
 
 describe('NotificationsService', () => {
   let service: NotificationsService;
@@ -66,6 +66,106 @@ describe('NotificationsService', () => {
 
       expect(result).toBe(notification);
       expect(gateway.emitToUser).toHaveBeenCalledWith(ownerId, notification);
+    });
+
+    describe('with an eventId', () => {
+      const uniqueViolation = () =>
+        Object.assign(new Error('Unique constraint failed'), { code: 'P2002' });
+      const row = { id: 'n-1', userId: ownerId, channel: NotificationChannel.IN_APP };
+      // The DTO carries the event id; the cast keeps the spec compiling on its own.
+      const dto = (extra: Record<string, unknown> = {}) =>
+        ({
+          userId: ownerId,
+          type: 'INFO',
+          channel: NotificationChannel.IN_APP,
+          message: 'hello',
+          ...extra,
+        }) as unknown as CreateNotificationDto;
+
+      it('stores the event id in sourceEventId and not under its own name', async () => {
+        prisma.notification.create.mockResolvedValue(row);
+
+        await service.create(dto({ eventId: 'queue:abc' }));
+
+        const { data } = prisma.notification.create.mock.calls[0][0];
+        expect(data).toEqual({
+          userId: ownerId,
+          type: 'INFO',
+          channel: NotificationChannel.IN_APP,
+          message: 'hello',
+          sourceEventId: 'queue:abc',
+        });
+        expect(data).not.toHaveProperty('eventId');
+      });
+
+      it('creates one row and one push for the same eventId sent twice, and returns the first row the second time', async () => {
+        prisma.notification.create
+          .mockResolvedValueOnce(row)
+          .mockRejectedValueOnce(uniqueViolation());
+        prisma.notification.findUnique.mockResolvedValue(row);
+
+        const first = await service.create(dto({ eventId: 'queue:abc' }));
+        const second = await service.create(dto({ eventId: 'queue:abc' }));
+
+        expect(first).toBe(row);
+        expect(second).toBe(row);
+        expect(prisma.notification.findUnique).toHaveBeenCalledTimes(1);
+        expect(prisma.notification.findUnique).toHaveBeenCalledWith({
+          where: { sourceEventId: 'queue:abc' },
+        });
+        expect(gateway.emitToUser).toHaveBeenCalledTimes(1);
+      });
+
+      it('skips the email trigger for a duplicate EMAIL notification', async () => {
+        const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+        prisma.notification.create.mockRejectedValue(uniqueViolation());
+        prisma.notification.findUnique.mockResolvedValue({ ...row, channel: 'EMAIL' });
+
+        await service.create(dto({ eventId: 'queue:abc', channel: NotificationChannel.EMAIL }));
+
+        expect(log).not.toHaveBeenCalled();
+        expect(gateway.emitToUser).not.toHaveBeenCalled();
+        log.mockRestore();
+      });
+
+      it('creates two rows for two different eventIds', async () => {
+        prisma.notification.create
+          .mockResolvedValueOnce({ ...row, id: 'n-1' })
+          .mockResolvedValueOnce({ ...row, id: 'n-2' });
+
+        await service.create(dto({ eventId: 'queue:a' }));
+        await service.create(dto({ eventId: 'queue:b' }));
+
+        expect(prisma.notification.findUnique).not.toHaveBeenCalled();
+        expect(gateway.emitToUser).toHaveBeenCalledTimes(2);
+      });
+
+      it('surfaces any other database error', async () => {
+        prisma.notification.create.mockRejectedValue(new Error('connection lost'));
+
+        await expect(service.create(dto({ eventId: 'queue:abc' }))).rejects.toThrow(
+          'connection lost',
+        );
+        expect(prisma.notification.findUnique).not.toHaveBeenCalled();
+      });
+
+      it('does not swallow a unique violation when no eventId was sent', async () => {
+        prisma.notification.create.mockRejectedValue(uniqueViolation());
+
+        await expect(service.create(dto())).rejects.toThrow('Unique constraint failed');
+        expect(prisma.notification.findUnique).not.toHaveBeenCalled();
+        expect(gateway.emitToUser).not.toHaveBeenCalled();
+      });
+
+      it('keeps the old behaviour when no eventId is sent: no sourceEventId on the row', async () => {
+        prisma.notification.create.mockResolvedValue(row);
+
+        await service.create(dto());
+
+        const { data } = prisma.notification.create.mock.calls[0][0];
+        expect(data).not.toHaveProperty('sourceEventId');
+        expect(data).not.toHaveProperty('eventId');
+      });
     });
   });
 

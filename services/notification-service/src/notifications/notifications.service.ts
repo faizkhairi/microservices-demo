@@ -20,12 +20,36 @@ export class NotificationsService {
   ) {}
 
   /**
-   * Create a notification (called by Queue Worker or other services)
+   * Create a notification (called by Queue Worker or other services).
+   *
+   * A caller that retries sends an `eventId`, stored in the unique
+   * `sourceEventId` column. A repeated call with the same id returns the
+   * existing row and sends no email trigger and no realtime push, so a
+   * retried call notifies once.
    */
   async create(createNotificationDto: CreateNotificationDto) {
-    const notification = await this.prisma.notification.create({
-      data: createNotificationDto,
-    });
+    const { eventId } = createNotificationDto;
+
+    let notification;
+    try {
+      notification = await this.prisma.notification.create({
+        data: {
+          userId: createNotificationDto.userId,
+          type: createNotificationDto.type,
+          channel: createNotificationDto.channel,
+          subject: createNotificationDto.subject,
+          message: createNotificationDto.message,
+          // Set only when present: a missing key keeps the column null.
+          ...(eventId ? { sourceEventId: eventId } : {}),
+        },
+      });
+    } catch (err) {
+      // P2002: unique constraint on sourceEventId, so this call was already handled.
+      if (eventId && (err as { code?: string }).code === 'P2002') {
+        return this.prisma.notification.findUnique({ where: { sourceEventId: eventId } });
+      }
+      throw err;
+    }
 
     // If email channel, send email
     if (createNotificationDto.channel === NotificationChannel.EMAIL) {
