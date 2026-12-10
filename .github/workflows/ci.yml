@@ -6,20 +6,29 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
+# Superseded PR runs are cancelled. Pushes to main group by commit, so every
+# commit on main keeps its own run instead of a newer push replacing it.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build-api-gateway:
     name: Build & Test API Gateway
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '20'
+          node-version-file: .nvmrc
 
       - name: Install dependencies
         working-directory: services/api-gateway
-        run: npm install
+        run: npm ci
 
       - name: Build
         working-directory: services/api-gateway
@@ -33,15 +42,15 @@ jobs:
     name: Build & Test Auth Service
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '20'
+          node-version-file: .nvmrc
 
       - name: Install dependencies
         working-directory: services/auth-service
-        run: npm install
+        run: npm ci
 
       - name: Generate Prisma Client
         working-directory: services/auth-service
@@ -59,15 +68,15 @@ jobs:
     name: Build & Test User Service
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '20'
+          node-version-file: .nvmrc
 
       - name: Install dependencies
         working-directory: services/user-service
-        run: npm install
+        run: npm ci
 
       - name: Generate Prisma Client
         working-directory: services/user-service
@@ -85,15 +94,15 @@ jobs:
     name: Build & Test Task Service
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '20'
+          node-version-file: .nvmrc
 
       - name: Install dependencies
         working-directory: services/task-service
-        run: npm install
+        run: npm ci
 
       - name: Generate Prisma Client
         working-directory: services/task-service
@@ -111,15 +120,15 @@ jobs:
     name: Build & Test Notification Service
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '20'
+          node-version-file: .nvmrc
 
       - name: Install dependencies
         working-directory: services/notification-service
-        run: npm install
+        run: npm ci
 
       - name: Generate Prisma Client
         working-directory: services/notification-service
@@ -137,15 +146,15 @@ jobs:
     name: Build & Test Search Service
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '20'
+          node-version-file: .nvmrc
 
       - name: Install dependencies
         working-directory: services/search-service
-        run: npm install
+        run: npm ci
 
       - name: Build
         working-directory: services/search-service
@@ -159,15 +168,15 @@ jobs:
     name: Build & Test Queue Worker
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '20'
+          node-version-file: .nvmrc
 
       - name: Install dependencies
         working-directory: services/queue-worker
-        run: npm install
+        run: npm ci
 
       - name: Build
         working-directory: services/queue-worker
@@ -176,3 +185,112 @@ jobs:
       - name: Test
         working-directory: services/queue-worker
         run: npm test -- --ci
+
+  docker-images:
+    name: Docker image (${{ matrix.service }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - service: api-gateway
+            prisma: false
+          - service: auth-service
+            prisma: true
+          - service: user-service
+            prisma: true
+          - service: task-service
+            prisma: true
+          - service: notification-service
+            prisma: true
+          - service: search-service
+            prisma: false
+          - service: queue-worker
+            prisma: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build image
+        run: docker build -t ms-${{ matrix.service }} services/${{ matrix.service }}
+
+      # The container CMD runs `prisma migrate deploy`, so the production
+      # stage must ship the pinned prisma CLI instead of downloading one at start.
+      - name: Check the bundled prisma CLI
+        if: matrix.prisma
+        run: |
+          out="$(docker run --rm --entrypoint sh ms-${{ matrix.service }} -c "npx --no-install prisma --version")"
+          echo "$out"
+          echo "$out" | grep -Eq '^prisma +: +5\.22\.'
+
+  migrations:
+    name: Prisma migrations (Postgres 16)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: ci-postgres-password
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+        ports:
+          - 5432:5432
+    env:
+      PGHOST: localhost
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: ci-postgres-password
+      PG_URL: postgresql://postgres:ci-postgres-password@localhost:5432
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: services/*/package-lock.json
+
+      - name: Create databases
+        run: |
+          for db in auth_db user_db task_db notification_db; do
+            psql -v ON_ERROR_STOP=1 -c "CREATE DATABASE $db"
+            psql -v ON_ERROR_STOP=1 -c "CREATE DATABASE ${db}_shadow"
+          done
+
+      - name: Auth service migrations
+        working-directory: services/auth-service
+        env:
+          DATABASE_URL: ${{ env.PG_URL }}/auth_db
+        run: |
+          npm ci
+          npx prisma migrate deploy
+          npx prisma migrate diff --from-migrations prisma/migrations --to-schema-datamodel prisma/schema.prisma --shadow-database-url "$PG_URL"/auth_db_shadow --exit-code
+
+      - name: User service migrations
+        working-directory: services/user-service
+        env:
+          DATABASE_URL: ${{ env.PG_URL }}/user_db
+        run: |
+          npm ci
+          npx prisma migrate deploy
+          npx prisma migrate diff --from-migrations prisma/migrations --to-schema-datamodel prisma/schema.prisma --shadow-database-url "$PG_URL"/user_db_shadow --exit-code
+
+      - name: Task service migrations
+        working-directory: services/task-service
+        env:
+          DATABASE_URL: ${{ env.PG_URL }}/task_db
+        run: |
+          npm ci
+          npx prisma migrate deploy
+          npx prisma migrate diff --from-migrations prisma/migrations --to-schema-datamodel prisma/schema.prisma --shadow-database-url "$PG_URL"/task_db_shadow --exit-code
+
+      - name: Notification service migrations
+        working-directory: services/notification-service
+        env:
+          DATABASE_URL: ${{ env.PG_URL }}/notification_db
+        run: |
+          npm ci
+          npx prisma migrate deploy
+          npx prisma migrate diff --from-migrations prisma/migrations --to-schema-datamodel prisma/schema.prisma --shadow-database-url "$PG_URL"/notification_db_shadow --exit-code
