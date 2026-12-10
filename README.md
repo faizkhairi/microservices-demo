@@ -43,7 +43,7 @@ Notification and Search consume.
 | **Search Service** | 4005 | Elasticsearch full-text search (Kafka consumer), reached directly, not via the gateway |
 | **Queue Worker** | n/a | BullMQ background job processor |
 
-Every published port is bound to `127.0.0.1`. The Search Service is unauthenticated (it takes `userId` from the query string), so it is for local use only and must not be exposed beyond loopback.
+Every published port is bound to `127.0.0.1`. `GET /search` requires a user access token (`Authorization: Bearer`) and returns only that user's tasks: the user comes from the token, and a `userId` query parameter is rejected with 400. The Search Service is still reached directly, not through the gateway, so keep it on loopback.
 
 ### Infrastructure
 
@@ -225,7 +225,7 @@ npm test
 - ✅ **Decoupled services**: Task Service publishes events through the outbox; it never calls Notification or Search directly
 
 ### Search & Caching
-- ✅ **Elasticsearch full-text search**: Search Service indexes tasks via Kafka consumer, exposes `GET /search?q=` on port 4005 directly (not routed through the gateway)
+- ✅ **Elasticsearch full-text search**: Search Service indexes tasks via Kafka consumer, exposes `GET /search?q=` (bearer access token required, scoped to the token's user) on port 4005 directly (not routed through the gateway)
 - ✅ **Redis cache-aside**: User profile reads (60s TTL) and task list reads (30s TTL), invalidated on write
 
 ### Resilience

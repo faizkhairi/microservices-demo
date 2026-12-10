@@ -563,7 +563,7 @@ microservices-demo/
 - **Token validation** in each service that has protected routes, with the shared secret (the gateway does not validate tokens)
 - **Secrets fail fast**: `JWT_SECRET` and `SERVICE_JWT_SECRET` have no default. A service refuses to start with fewer than 32 characters, fewer than 10 distinct characters, a placeholder or a repeated pattern. Compose also requires `POSTGRES_PASSWORD` and `GRAFANA_ADMIN_PASSWORD`
 - **WebSocket**: the Socket.IO handshake takes the token from `auth.token` or the `Authorization` header, never from the query string
-- **Network exposure**: every compose port is bound to `127.0.0.1`. The Search Service has no authentication (it reads `userId` from the query string), so it is for local use only
+- **Network exposure**: every compose port is bound to `127.0.0.1`. `GET /search` on the Search Service verifies the user access token (the same HS256, issuer and no-`typ` rules as the other services) and filters by the token's user, rejecting any `userId` query parameter with 400. It is still reached directly rather than through the gateway, so it stays on loopback
 
 ### Authorization
 - **Owner-only access** for tasks and notifications, and for updating or deleting a profile (JWT userId check)
