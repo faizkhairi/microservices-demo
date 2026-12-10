@@ -218,7 +218,7 @@ npm test
 - ✅ **Service decomposition**: Clear domain boundaries (auth, users, tasks, notifications, search)
 
 ### Message-Driven Architecture
-- ✅ **BullMQ + Redis**: Async job processing; jobs run once, no retry or dead-letter queue is configured, so a notification whose call fails is not sent (see ADR 002)
+- ✅ **BullMQ + Redis**: Async job processing; jobs run once, no retry or dead-letter queue is configured, so a worker notification whose call fails is not sent; the Kafka consumer's separate notification is unaffected (see ADR 002)
 - ✅ **Kafka event bus**: `task.created`, `task.updated` and `task.deleted` topics consumed by the Notification and Search services independently
 - ✅ **Transactional outbox**: Task Service writes each change and its events in one database transaction. A relay publishes them to Kafka and BullMQ at least once, retrying with backoff and dead-lettering after repeated failures. Consumers drop repeats (see ADR 005 and "Outbox operations" below)
 - ✅ **Real-time notifications**: Socket.IO WebSocket gateway pushes in-app alerts on Kafka events
@@ -331,8 +331,8 @@ npm test
   indexes and deletes with Elasticsearch external versioning (`version = seq`). A late copy with a lower
   `seq` gets a 409 `version_conflict`, which the consumer logs at debug and treats as success. A delete
   leaves a tombstone for `index.gc_deletes` (60 s by default, left unchanged), which covers the retry
-  window, so a late `task.created` cannot resurrect a deleted task. notification-service drops repeats by
-  event id.
+  window, so a late `task.created` cannot resurrect a deleted task. notification-service's Kafka consumer drops repeats by
+  event id (its `/notifications/send` route does not).
   Residuals: a late copy more than 60 s after a delete is not caught; events without a `seq` (published
   before this change) are written unversioned, with a one-time warning; and the tombstone and 409
   behaviour is as documented by Elasticsearch but has not been run against a live cluster.

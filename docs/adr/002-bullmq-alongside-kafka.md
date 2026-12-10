@@ -36,7 +36,9 @@ services consume in their own consumer groups.
   exponential `backoff` on the job options (or as queue defaults), and keep
   failed jobs for inspection with `removeOnFail`.
 - The outbox relay marks a row sent once its job is queued, so it does not
-  redeliver a job that fails in the worker: that notification is lost.
+  redeliver a job that fails in the worker: that worker notification is lost.
+  (The Kafka consumer's separate notification for the same change is not
+  affected.)
   Turning retries on safely also needs the notification send route to drop
   repeats by event id. It does not today, so a call retried after a timeout
   could notify twice.

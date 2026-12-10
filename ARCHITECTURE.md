@@ -285,7 +285,7 @@ model OutboxEvent {
 - Create: a `task.created` BullMQ job (Queue Worker sends a notification) and a `task.created` Kafka event
 - Update: a `task.updated` Kafka event, plus a `task.completed` BullMQ job when the status first becomes `COMPLETED`
 - Delete: a `task.deleted` Kafka event
-- The relay (inside the Task Service) claims one due row at a time with `FOR UPDATE SKIP LOCKED`, publishes it under a timeout and marks it sent. A failed row is retried with exponential backoff (1 s base, 300 s cap) and dead-lettered (`failedAt`) after 24 attempts. Rows of one task and channel are published in `seq` order. Sent rows are purged after `OUTBOX_RETENTION_HOURS` (168). Delivery is at-least-once: consumers drop repeats by event id (notification service), job id (BullMQ) and external version (search service, `seq`). Replay of dead-lettered rows is described in the README ("Outbox operations"); the decision is in [ADR 005](./docs/adr/005-outbox-over-saga.md)
+- The relay (inside the Task Service) claims one due row at a time with `FOR UPDATE SKIP LOCKED`, publishes it under a timeout and marks it sent. A failed row is retried with exponential backoff (1 s base, 300 s cap) and dead-lettered (`failedAt`) after 24 attempts. Rows of one task and channel are published in `seq` order. Sent rows are purged after `OUTBOX_RETENTION_HOURS` (168). Delivery is at-least-once: consumers drop repeats by event id (notification service Kafka consumer; its `/notifications/send` route used by the worker does not), job id (BullMQ) and external version (search service, `seq`). Replay of dead-lettered rows is described in the README ("Outbox operations"); the decision is in [ADR 005](./docs/adr/005-outbox-over-saga.md)
 
 **Environment Variables:**
 ```env
