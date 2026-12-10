@@ -530,6 +530,22 @@ describe('AuthService', () => {
       });
       expect(prisma.refreshToken.create).toHaveBeenCalledTimes(1);
       expect(prisma.refreshToken.create.mock.calls[0][0].data.familyId).toBe('fam-1');
+      // The lock names the family and is taken before the rotation writes.
+      expect(sqlOf(prisma.$executeRaw.mock.calls[0])).toBe(`SET LOCAL lock_timeout = '2s'`);
+      expect(sqlOf(prisma.$executeRaw.mock.calls[1])).toContain('pg_advisory_xact_lock');
+      expect(prisma.$executeRaw.mock.calls[1][1]).toBe('fam-1');
+      // The limit is put back as soon as the lock is held, so it applies to
+      // the advisory wait only and not to the row writes that follow.
+      expect(sqlOf(prisma.$executeRaw.mock.calls[2])).toBe('SET LOCAL lock_timeout = DEFAULT');
+      expect(prisma.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(
+        prisma.$executeRaw.mock.invocationCallOrder[1],
+      );
+      expect(prisma.$executeRaw.mock.invocationCallOrder[1]).toBeLessThan(
+        prisma.$executeRaw.mock.invocationCallOrder[2],
+      );
+      expect(prisma.$executeRaw.mock.invocationCallOrder[2]).toBeLessThan(
+        prisma.refreshToken.updateMany.mock.invocationCallOrder[0],
+      );
     });
 
     it('purges expired rows of every user after a successful rotation has committed, not inside it', async () => {

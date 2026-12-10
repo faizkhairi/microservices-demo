@@ -454,6 +454,20 @@ export class AuthService {
    * Prisma interactive transaction timeout (5 seconds by default) cancelled
    * it.
    *
+   * `DEFAULT` restores the session level default (the configuration file, the
+   * role or the database setting), not "no limit". Nothing in this repo sets
+   * one, so it is unset and there is no limit. A non-zero `lock_timeout` on
+   * the role or the database would bound the later row waits again.
+   *
+   * After the reset, a row lock wait is bounded only by the Prisma interactive
+   * transaction timeout (5 seconds by default; no explicit option is passed
+   * here). A wait past it surfaces as a 500. One source is the purge batch,
+   * which holds the expired rows it deletes for up to its 5 second
+   * `statement_timeout`.
+   *
+   * The reset is a third round trip on purpose: it runs on the same
+   * connection, so it costs well under a millisecond.
+   *
    * `$executeRaw`, not `$queryRaw`: the function returns void, which
    * `$queryRaw` cannot deserialize, while `$executeRaw` discards the result.
    */
