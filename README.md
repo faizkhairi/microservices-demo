@@ -2,7 +2,7 @@
 
 ![CI](https://github.com/faizkhairi/microservices-demo/actions/workflows/ci.yml/badge.svg)
 
-**Reference implementation of microservices patterns** demonstrating enterprise architecture concepts with **Nuxt 4 + NestJS**.
+**Reference implementation of microservices patterns** demonstrating enterprise architecture concepts with **NestJS**.
 
 Built by [Faiz Khairi](https://github.com/faizkhairi) to showcase scalable system design, message-driven architecture, and modern DevOps practices.
 
@@ -10,34 +10,38 @@ Built by [Faiz Khairi](https://github.com/faizkhairi) to showcase scalable syste
 
 ## 🏗️ Architecture
 
-**8-Service Microservices Platform:**
+**7-Service Microservices Platform:**
 
 ```
-Frontend (Nuxt 4)
-       ↓
-API Gateway (NestJS) — Routing, Auth, Rate Limiting, Circuit Breaker
-       ↓
-    ┌──┴──┬──────┬──────────┬──────────┬──────────┐
-    ↓     ↓      ↓          ↓          ↓          ↓
-  Auth  User   Task   Notification  Search   Queue Worker
-  :4001 :4002  :4003     :4004      :4005    (Background)
-    ↓     ↓      ↓    ↑ Kafka ↑       ↑
-  Auth  User   Task   ──────────────────
-   DB    DB     DB    Kafka Event Bus
-                    (task.created / updated / deleted)
+Client (browser or any HTTP client)
+       │                                       │
+       ↓                                       ↓ direct, not via the gateway
+API Gateway (NestJS): Routing, Circuit Breaker    Search Service :4005
+       │ /api/auth, /api/users,                   (Kafka consumer, GET /search)
+       │ /api/tasks, /api/notifications
+    ┌──┴──┬──────┬──────────────┐
+    ↓     ↓      ↓              ↓
+  Auth  User   Task      Notification ◄── HTTP ── Queue Worker
+  :4001 :4002  :4003        :4004                 (Background)
+    ↓     ↓      ↓                                      ↑
+  Auth  User   Task ──── BullMQ jobs via Redis ─────────┘
+   DB    DB     DB
+
+Kafka event bus (task.created / updated / deleted): Task publishes;
+Notification and Search consume.
 ```
 
 ### Services
 
 | Service | Port | Responsibility |
 |---------|------|----------------|
-| **API Gateway** | 4000 | Entry point, JWT validation, rate limiting, circuit breaker |
+| **API Gateway** | 4000 | Entry point, request proxying, per-service circuit breaker |
 | **Auth Service** | 4001 | JWT authentication, refresh tokens, bcrypt password hashing |
 | **User Service** | 4002 | User profiles with Redis cache-aside (60s TTL) |
 | **Task Service** | 4003 | Task CRUD + BullMQ queue + Kafka event publishing |
 | **Notification Service** | 4004 | Email + in-app notifications, Kafka consumer, **WebSocket push** (Socket.IO) |
-| **Search Service** | 4005 | Elasticsearch full-text search (Kafka consumer) |
-| **Queue Worker** | — | BullMQ background job processor |
+| **Search Service** | 4005 | Elasticsearch full-text search (Kafka consumer), reached directly, not via the gateway |
+| **Queue Worker** | n/a | BullMQ background job processor |
 
 Every published port is bound to `127.0.0.1`. The Search Service is unauthenticated (it takes `userId` from the query string), so it is for local use only and must not be exposed beyond loopback.
 
@@ -47,11 +51,12 @@ Every published port is bound to `127.0.0.1`. The Search Service is unauthentica
 |-----------|---------|
 | **4x PostgreSQL 16** | One database per service (microservices pattern) |
 | **Redis 7** | BullMQ job queue + cache-aside reads |
-| **Kafka + Zookeeper** | Event streaming bus (`task.events` topic) |
+| **Kafka + Zookeeper** | Event streaming bus (`task.created`, `task.updated` and `task.deleted` topics) |
 | **Elasticsearch 8** | Full-text search index, synced via Kafka |
 | **Prometheus + Grafana** | Metrics scraping and dashboards |
+| **Jaeger** | Trace backend and UI (OpenTelemetry, OTLP over HTTP) |
 | **Mailpit** | Email testing in development |
-| **Docker Compose** | Orchestrating 17 containers |
+| **Docker Compose** | Orchestrating 19 containers |
 | **Kubernetes manifests** | Production deployment (`k8s/` + Helm chart) |
 
 ---
@@ -90,9 +95,11 @@ openssl rand -hex 24      # for POSTGRES_PASSWORD (URL-safe) and GRAFANA_ADMIN_P
 docker compose up --build
 
 # Services will be available at:
-# - Frontend: http://localhost:3000
 # - API Gateway: http://localhost:4000
 # - Mailpit UI: http://localhost:8025 (email testing)
+# - Jaeger UI: http://localhost:16686 (traces)
+# - Prometheus: http://localhost:9090
+# - Grafana: http://localhost:3001 (password from GRAFANA_ADMIN_PASSWORD)
 ```
 
 **First-time setup:** Docker will build all 7 services + databases. This takes ~5-10 minutes.
@@ -101,31 +108,25 @@ docker compose up --build
 
 ## 📦 Tech Stack
 
-### Frontend
-- **Nuxt 4** — Vue 3 SSR framework
-- **Shadcn-vue** — Copy-paste UI components
-- **Tailwind CSS** — Utility-first styling
-- **Pinia** — State management
-- **Axios** — HTTP client with JWT interceptor
-
 ### Backend
-- **NestJS** — Enterprise Node.js framework
-- **Prisma ORM** — Type-safe database client
+- **NestJS**: Enterprise Node.js framework
+- **Prisma ORM**: Type-safe database client
 - **PostgreSQL 16**: Relational database, one instance per service
-- **Passport + JWT** — Authentication strategy
-- **BullMQ + Redis** — Job queue for async processing
-- **Kafka (KafkaJS)** — Event streaming bus between services
-- **Elasticsearch** — Full-text search indexing
-- **opossum** — Circuit breaker for downstream call resilience
-- **Nodemailer** — SMTP email sending
+- **Passport + JWT**: Authentication strategy
+- **BullMQ + Redis**: Job queue for async processing
+- **Kafka (KafkaJS)**: Event streaming bus between services
+- **Elasticsearch**: Full-text search indexing
+- **opossum**: Circuit breaker for downstream call resilience
+- **Nodemailer**: SMTP email sending
 
 ### DevOps & Observability
-- **Docker** — Containerization
-- **Docker Compose** — Multi-container orchestration (17 containers)
-- **Kubernetes + Helm** — Production deployment manifests and chart
-- **Prometheus + Grafana** — Metrics scraping and dashboards
-- **GitHub Actions** — CI/CD pipeline
-- **Mailpit** — Email testing (catches all emails in dev)
+- **Docker**: Containerization
+- **Docker Compose**: Multi-container orchestration (19 containers)
+- **Kubernetes + Helm**: Production deployment manifests and chart
+- **Prometheus + Grafana**: Metrics scraping and dashboards
+- **OpenTelemetry + Jaeger**: Distributed tracing with span redaction
+- **GitHub Actions**: CI/CD pipeline
+- **Mailpit**: Email testing (catches all emails in dev)
 
 ---
 
@@ -146,10 +147,6 @@ cd services/user-service
 npm install
 npm run dev  # Runs on port 4002
 
-# Frontend
-cd frontend
-npm install
-npm run dev  # Runs on port 3000
 ```
 
 ### Database Migrations
@@ -164,19 +161,19 @@ export POSTGRES_PASSWORD=<value from .env>
 
 # Auth Service
 cd services/auth-service && npm install
-DATABASE_URL="postgresql://postgres:$POSTGRES_PASSWORD@localhost:5432/auth_db" npx prisma migrate dev
+DATABASE_URL="postgresql://postgres:${POSTGRES_PASSWORD}@localhost:5432/auth_db" npx prisma migrate dev
 
 # User Service
 cd services/user-service && npm install
-DATABASE_URL="postgresql://postgres:$POSTGRES_PASSWORD@localhost:5433/user_db" npx prisma migrate dev
+DATABASE_URL="postgresql://postgres:${POSTGRES_PASSWORD}@localhost:5433/user_db" npx prisma migrate dev
 
 # Task Service
 cd services/task-service && npm install
-DATABASE_URL="postgresql://postgres:$POSTGRES_PASSWORD@localhost:5434/task_db" npx prisma migrate dev
+DATABASE_URL="postgresql://postgres:${POSTGRES_PASSWORD}@localhost:5434/task_db" npx prisma migrate dev
 
 # Notification Service
 cd services/notification-service && npm install
-DATABASE_URL="postgresql://postgres:$POSTGRES_PASSWORD@localhost:5435/notification_db" npx prisma migrate dev
+DATABASE_URL="postgresql://postgres:${POSTGRES_PASSWORD}@localhost:5435/notification_db" npx prisma migrate dev
 ```
 
 ---
@@ -184,64 +181,66 @@ DATABASE_URL="postgresql://postgres:$POSTGRES_PASSWORD@localhost:5435/notificati
 ## 🧪 Testing
 
 ```bash
-# Run all tests
-npm test
+# Each service is its own npm package; there is no root package.json.
+# Run the tests of every service:
+for s in api-gateway auth-service user-service task-service \
+         notification-service search-service queue-worker; do
+  (cd services/$s && npm install && npm test) || break
+done
 
-# Run tests for specific service
+# Run tests for a specific service
 cd services/auth-service
 npm test
 
-# E2E tests (Playwright)
-cd frontend
-npm run test:e2e
 ```
 
 ---
 
 ## 📖 Documentation
 
-- [Architecture Design](./ARCHITECTURE.md) — Detailed system design
-- [API Gateway](./services/api-gateway/README.md) — Routing, auth, circuit breaker
-- [Auth Service](./services/auth-service/README.md) — JWT authentication
-- [User Service](./services/user-service/README.md) — Profile management + Redis cache
-- [Task Service](./services/task-service/README.md) — Task CRUD + BullMQ + Kafka events
-- [Notification Service](./services/notification-service/README.md) — Email + in-app + Kafka consumer
-- [Search Service](./services/search-service/README.md) — Elasticsearch full-text search
-- [Queue Worker](./services/queue-worker/README.md) — Background jobs
+- [Architecture Design](./ARCHITECTURE.md): Detailed system design
+- [Architecture Decision Records](./docs/adr/README.md): why the system is built this way
+- [API Gateway](./services/api-gateway): Routing, circuit breaker
+- [Auth Service](./services/auth-service): JWT authentication
+- [User Service](./services/user-service): Profile management + Redis cache
+- [Task Service](./services/task-service): Task CRUD + BullMQ + Kafka events
+- [Notification Service](./services/notification-service): Email + in-app + Kafka consumer
+- [Search Service](./services/search-service): Elasticsearch full-text search
+- [Queue Worker](./services/queue-worker): Background jobs
 
 ---
 
 ## 🔑 Key Features
 
 ### Microservices Architecture
-- ✅ **Database per service** — Each service owns its data (no shared DB)
-- ✅ **API Gateway pattern** — Centralized routing, auth, rate limiting, circuit breaking
-- ✅ **Service decomposition** — Clear domain boundaries (auth, users, tasks, notifications, search)
+- ✅ **Database per service**: Each service owns its data (no shared DB)
+- ✅ **API Gateway pattern**: Centralized routing and circuit breaking
+- ✅ **Service decomposition**: Clear domain boundaries (auth, users, tasks, notifications, search)
 
 ### Message-Driven Architecture
-- ✅ **BullMQ + Redis** — Async job processing with retry/DLQ semantics
-- ✅ **Kafka event bus** — `task.created` / `task.updated` / `task.deleted` topic consumed by Notification and Search services independently
-- ✅ **Real-time notifications** — Socket.IO WebSocket gateway pushes in-app alerts on Kafka events
-- ✅ **Decoupled services** — Task Service publishes events; it never calls Notification or Search directly
+- ✅ **BullMQ + Redis**: Async job processing; jobs run once, no retry or dead-letter queue is configured, so a worker notification whose call fails is not sent; the Kafka consumer's separate notification is unaffected (see ADR 002)
+- ✅ **Kafka event bus**: `task.created`, `task.updated` and `task.deleted` topics consumed by the Notification and Search services independently
+- ✅ **Transactional outbox**: Task Service writes each change and its events in one database transaction. A relay publishes them to Kafka and BullMQ at least once, retrying with backoff and dead-lettering after repeated failures. Consumers drop repeats (see ADR 005 and "Outbox operations" below)
+- ✅ **Real-time notifications**: Socket.IO WebSocket gateway pushes in-app alerts on Kafka events
+- ✅ **Decoupled services**: Task Service publishes events through the outbox; it never calls Notification or Search directly
 
 ### Search & Caching
-- ✅ **Elasticsearch full-text search** — Search Service indexes tasks via Kafka consumer, exposes `GET /search?q=`
-- ✅ **Redis cache-aside** — User profile reads (60s TTL) and task list reads (30s TTL), invalidated on write
+- ✅ **Elasticsearch full-text search**: Search Service indexes tasks via Kafka consumer, exposes `GET /search?q=` on port 4005 directly (not routed through the gateway)
+- ✅ **Redis cache-aside**: User profile reads (60s TTL) and task list reads (30s TTL), invalidated on write
 
 ### Resilience
-- ✅ **Circuit breaker (opossum)** — API Gateway trips per-downstream-service circuits on repeated failures, exposes `GET /health/circuit`
-- ✅ **Health checks** — Every service has a `/health` endpoint
+- ✅ **Circuit breaker (opossum)**: API Gateway trips a per-service circuit when a service is unreachable, times out or answers 502/503/504 (more than half of the calls failing once 10 have been seen); other statuses, 500 included, pass through and do not count. Exposes `GET /health/circuit`
+- ✅ **Health checks**: The gateway answers `/health`, and each service answers `/<prefix>/health` (`/auth/health`, `/users/health`, `/tasks/health`, `/notifications/health`, `/search/health`) without a token. The queue worker serves no routes
 
 ### Security
-- ✅ **JWT authentication** — Stateless auth with 15-minute access tokens
-- ✅ **Refresh tokens** — 7-day expiration for secure re-authentication
+- ✅ **JWT authentication**: Stateless auth with 15-minute access tokens, HS256 only
+- ✅ **Refresh tokens**: 7-day expiration for secure re-authentication
 - ✅ **Refresh rotation**: Each refresh token works once. A token with a valid signature but no stored row gets a 401 and a warning with the user id, and nothing else is revoked. The cause is unknown: it could be a logout, a double submit or a replay
-- ✅ **Bcrypt password hashing** — Industry-standard (salt rounds: 10)
-- ✅ **Rate limiting** — 100 req/min per IP at API Gateway
-- ✅ **Owner-only access** — Users can only access their own data
+- ✅ **Bcrypt password hashing**: Industry-standard (salt rounds: 10)
+- ✅ **Ownership checks**: Tasks and notifications are scoped to their owner, and a profile can only be updated or deleted by its owner. Any signed-in user can read any profile (`GET /users`, `GET /users/:id`)
 
 ### Observability
-- ✅ **Prometheus metrics** — `/metrics` endpoint on API Gateway (request rate, latency histograms)
+- ✅ **Prometheus metrics**: `/metrics` endpoint on API Gateway in Prometheus format (request rate, latency histograms); Prometheus scrapes only that service
   - `/metrics` is open by default so the bundled Prometheus can scrape it. To require
     `Authorization: Bearer <token>` (401 otherwise) and keep Prometheus scraping, do all three steps
     (the compose file and `prometheus.yml` ship the needed lines commented out):
@@ -256,8 +255,9 @@ npm run test:e2e
 
     Then recreate the `api-gateway` and `prometheus` containers. `curl localhost:4000/metrics` now
     returns 401, and the Prometheus target `api-gateway` stays up.
-- ✅ **Grafana dashboards** — Auto-provisioned datasource + dashboard on container start
-- ✅ **Structured logging** — Correlation-friendly service-scoped loggers
+- ✅ **Grafana dashboards**: Auto-provisioned datasource + dashboard on container start
+- ✅ **Distributed tracing**: OpenTelemetry spans to Jaeger (UI on port 16686), off unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set; sensitive values are redacted before export, with documented limits (see ARCHITECTURE.md, Tracing and [ADR 006](./docs/adr/006-opentelemetry-tracing.md))
+- ✅ **Service-scoped logging**: NestJS `Logger` or console output to stdout; no structured logging library
 
 ### Outbox operations
 - A task event that cannot be published after the retry schedule is dead-lettered (`failedAt` set) and kept
@@ -331,8 +331,8 @@ npm run test:e2e
   indexes and deletes with Elasticsearch external versioning (`version = seq`). A late copy with a lower
   `seq` gets a 409 `version_conflict`, which the consumer logs at debug and treats as success. A delete
   leaves a tombstone for `index.gc_deletes` (60 s by default, left unchanged), which covers the retry
-  window, so a late `task.created` cannot resurrect a deleted task. notification-service drops repeats by
-  event id.
+  window, so a late `task.created` cannot resurrect a deleted task. notification-service's Kafka consumer drops repeats by
+  event id (its `/notifications/send` route does not).
   Residuals: a late copy more than 60 s after a delete is not caught; events without a `seq` (published
   before this change) are written unversioned, with a one-time warning; and the tombstone and 409
   behaviour is as documented by Elasticsearch but has not been run against a live cluster.
@@ -393,10 +393,10 @@ npm run test:e2e
   is above that version and the first one for an existing task is accepted, not swallowed as stale.
 
 ### DevOps
-- ✅ **Docker Compose** — One-command local environment (17 containers)
-- ✅ **Kubernetes manifests** — Deployments, Services, ConfigMap, Secret template, Ingress, HPA in `k8s/`
-- ✅ **Helm chart** — Templated multi-service deploy in `helm/microservices-demo/`
-- ✅ **CI/CD pipeline** — GitHub Actions builds all services
+- ✅ **Docker Compose**: One-command local environment (19 containers)
+- ✅ **Kubernetes manifests**: Deployments, Services, ConfigMap, Secret template, Ingress, HPA in `k8s/`
+- ✅ **Helm chart**: Templated multi-service deploy in `helm/microservices-demo/`
+- ✅ **CI/CD pipeline**: GitHub Actions builds all services
 
 ---
 
@@ -409,37 +409,41 @@ docker compose up
 
 ### Staging/Production
 
-**Option 1: Docker Compose on VPS**
-```bash
-# On server (Ubuntu/Debian)
-docker compose -f docker-compose.prod.yml up -d
+**Option 1: Docker Compose on a single host**
 
-# Services use production environment variables
-# PostgreSQL, Redis, and services run in containers
-```
+The repository ships one compose file, `docker-compose.yml`, written for local
+use: it publishes every port on `127.0.0.1` and has no production profile. A
+single-host deployment would need its own compose file and secrets handling.
 
 **Option 2: Kubernetes (EKS/GKE/AKS)**
 ```bash
-# Dry-run validation (no cluster required)
-kubectl apply --dry-run=client -f k8s/
+# Dry-run validation (no cluster required; -R walks the subfolders)
+kubectl apply --dry-run=client -R -f k8s/
 
-# Deploy to a real cluster
+# Deploy to a real cluster. JWT_SECRET (32 characters or more) is required:
+# auth, user, task and notification services refuse to start without it.
+# SERVICE_JWT_SECRET (also 32 or more, and different from JWT_SECRET) is
+# required by queue-worker and notification-service.
+# Copy k8s/secrets/app-secrets.yaml.example to k8s/secrets/app-secrets.yaml,
+# set both secrets and the database URLs, and apply it before the deployments.
+# Order: namespace first, then the Secret and ConfigMap the pods read, then the rest.
 kubectl apply -f k8s/namespace.yaml
-kubectl apply -f k8s/
+kubectl apply -f k8s/secrets/app-secrets.yaml
+kubectl apply -f k8s/configmaps/
+kubectl apply -R -f k8s/
 
-# Or via Helm
-helm lint helm/microservices-demo/
-helm install microservices-demo helm/microservices-demo/ -n microservices-demo --create-namespace
+# Or via Helm: secrets.jwtSecret, secrets.serviceJwtSecret and the four
+# secrets.*DatabaseUrl values have no default, and rendering fails until they are set (keep them in a values file
+# outside git, here secrets.values.yaml)
+helm lint helm/microservices-demo/ -f secrets.values.yaml
+helm install microservices-demo helm/microservices-demo/ -n microservices-demo --create-namespace \
+  -f secrets.values.yaml
 
-# Each service runs as a separate Deployment + Service
+# Each service runs as a separate Deployment + Service (queue-worker has
+# a Deployment only: it listens on no HTTP port)
 # HPA autoscales api-gateway on CPU/memory (70%/80% thresholds)
 # RDS for PostgreSQL, ElastiCache for Redis in production
 ```
-
-**Frontend Deployment:**
-- Netlify (recommended) — Nuxt SSR with Nitro
-- Vercel — Alternative for Next.js-like SSR
-- Self-hosted with Nginx
 
 ---
 
@@ -447,34 +451,38 @@ helm install microservices-demo helm/microservices-demo/ -n microservices-demo -
 
 ### User Registration
 ```
-1. User submits form (frontend)
+1. Client submits the registration form
    ↓
-2. POST /auth/register → API Gateway
+2. POST /api/auth/register → API Gateway
    ↓
 3. API Gateway → Auth Service
    ↓
 4. Auth Service creates user in auth_db
    ↓
-5. Returns success → frontend redirects to login
+5. Returns success → client redirects to login
 ```
 
 ### Create Task (with async notification)
 ```
-1. User creates task (frontend)
+1. Client creates a task
    ↓
-2. POST /tasks → API Gateway (validates JWT)
+2. POST /api/tasks → API Gateway (forwards the Authorization header; the Task Service validates it)
    ↓
 3. API Gateway → Task Service
    ↓
-4. Task Service:
+4. Task Service, in one database transaction:
    - Saves task to task_db
-   - Publishes "task.created" job to BullMQ
+   - Writes two outbox rows: a BullMQ "task.created" job and a Kafka "task.created" event
    ↓
-5. Queue Worker (background):
+5. Outbox relay (inside Task Service, polls about once a second):
+   - Enqueues the job in Redis and publishes the event to Kafka, then marks each row sent
+   - Retries a failed row with backoff and dead-letters it after the last attempt
+   ↓
+6. Queue Worker (background):
    - Picks up job from Redis
-   - Calls Notification Service
+   - Calls Notification Service with a short-lived service token
    ↓
-6. Notification Service:
+7. Notification Service:
    - Saves notification to notification_db
    - Publishes live update via Socket.IO (`/notifications` namespace)
    - Sends email via Mailpit (when email channel is used)
@@ -482,7 +490,7 @@ helm install microservices-demo helm/microservices-demo/ -n microservices-demo -
 
 ### Real-time notification stream
 ```
-1. Frontend opens Socket.IO connection to Notification Service
+1. Client opens a Socket.IO connection to Notification Service
    - Namespace: /notifications
    - Auth: JWT in handshake auth.token (or the Authorization header); a token in
      the query string is rejected
@@ -502,7 +510,6 @@ Try it locally with `examples/websocket-client.html`.
 
 | Technology | Reason |
 |-----------|--------|
-| **Nuxt 4** | SSR + Vue 3, matches boilerplate |
 | **NestJS** | Enterprise-grade, TypeScript-first, modular architecture |
 | **PostgreSQL** | ACID compliance, one DB per service |
 | **Prisma** | Type-safe ORM, auto-migrations, excellent DX |
@@ -513,15 +520,15 @@ Try it locally with `examples/websocket-client.html`.
 
 ## 🎯 What This Demonstrates
 
-✅ **Microservices expertise** — Service decomposition, API Gateway, database per service
-✅ **Message-driven architecture** — BullMQ job queues + Kafka event streaming for async processing
-✅ **Search & caching** — Elasticsearch full-text search, Redis cache-aside with invalidation
-✅ **Resilience patterns** — Circuit breaker (opossum) to prevent cascading failures
-✅ **Observability** — Prometheus metrics + Grafana dashboards
-✅ **Modern stack mastery** — Nuxt 4, NestJS, Prisma, PostgreSQL, Redis, Kafka, Elasticsearch
-✅ **DevOps capabilities** — Docker Compose, Kubernetes manifests, Helm chart
-✅ **Enterprise patterns** — JWT auth, rate limiting, structured logging
-✅ **Scalability** — Each service can scale independently, HPA-driven autoscaling
+✅ **Microservices expertise**: Service decomposition, API Gateway, database per service
+✅ **Message-driven architecture**: BullMQ job queues + Kafka event streaming, published through a transactional outbox
+✅ **Search & caching**: Elasticsearch full-text search, Redis cache-aside with invalidation
+✅ **Resilience patterns**: Circuit breaker (opossum) to prevent cascading failures
+✅ **Observability**: Prometheus metrics + Grafana dashboards + OpenTelemetry traces in Jaeger
+✅ **Modern stack mastery**: NestJS, Prisma, PostgreSQL, Redis, Kafka, Elasticsearch
+✅ **DevOps capabilities**: Docker Compose, Kubernetes manifests, Helm chart
+✅ **Enterprise patterns**: JWT auth, circuit breaking, health checks
+✅ **Scalability**: Each service can scale independently, HPA-driven autoscaling
 
 ---
 
@@ -536,7 +543,7 @@ turnkey production system.
 logic in each service: auth-service (password hashing, JWT issue/verify, login
 failure paths), api-gateway's circuit breaker (open/fallback/half-open recovery),
 task-service, user-service, and notification-service CRUD with ownership checks,
-queue-worker's job dispatch and retry semantics, and search-service's query
+queue-worker's job dispatch and failure propagation, and search-service's query
 construction. Trivial passthrough controllers and DTOs are not separately unit
 tested.
 
@@ -563,8 +570,9 @@ tested.
   short pattern repeated. These checks catch obvious placeholders only, so
   generate real values with `openssl rand -base64 48`. `SERVICE_JWT_SECRET`
   reaches only queue-worker and notification-service, so a service that
-  verifies user tokens cannot mint service tokens. There is no vault/KMS
-  integration.
+  verifies user tokens cannot mint service tokens. Compose also refuses to
+  start without `POSTGRES_PASSWORD` and `GRAFANA_ADMIN_PASSWORD`, and publishes
+  every datastore port on 127.0.0.1 only. There is no vault/KMS integration.
 - Refresh token reuse is not detected or contained. A refresh token with no
   stored row is logged, cause unknown (a logout, a double submit or a
   replay look the same). There is no token family, so if a thief rotates a
@@ -579,14 +587,13 @@ tested.
   real multi-node cluster under load.
 - No load/chaos testing of the circuit breaker, retry, or cache-invalidation
   paths beyond the unit tests listed above.
-- No end-to-end test suite exercising the full request path across services
-  (frontend E2E tests cover a subset of user flows only).
+- No end-to-end test suite exercising the full request path across services.
 
 ---
 
 ## 📝 License
 
-MIT License — See [LICENSE](./LICENSE) for details.
+MIT License. See [LICENSE](./LICENSE) for details.
 
 ---
 

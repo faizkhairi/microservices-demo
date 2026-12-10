@@ -1,6 +1,6 @@
-# Microservices Demo — Architecture Design
+# Microservices Demo: Architecture Design
 
-**Tech Stack:** Nuxt 4 + NestJS (7 Services)
+**Tech Stack:** NestJS (7 services)
 **Purpose:** Reference implementation of microservices patterns demonstrating enterprise architecture concepts
 **Author:** Faiz Khairi
 **Date:** 2026-02-15
@@ -10,13 +10,15 @@
 ## Executive Summary
 
 A **7-service microservices architecture** showcasing:
-- **API Gateway pattern** — Single entry point with routing, rate limiting, authentication
-- **Service decomposition** — Domain-driven design with clear service boundaries
-- **Database per service** — Each service owns its data (PostgreSQL per service)
-- **Message-driven architecture** — Async processing with BullMQ + Redis
-- **JWT authentication** — Secure inter-service communication
-- **Docker orchestration** — Multi-container local development environment
-- **Modern stack** — Nuxt 4, NestJS, Prisma ORM, PostgreSQL, Redis
+- **API Gateway pattern**: Entry point for the auth, user, task and notification APIs, with routing and a circuit breaker per service
+- **Service decomposition**: Domain-driven design with clear service boundaries
+- **Database per service**: Each service owns its data (PostgreSQL per service)
+- **Message-driven architecture**: BullMQ + Redis jobs and Kafka events, published through a transactional outbox in the Task Service
+- **Search**: Elasticsearch index kept up to date from Kafka events
+- **Observability**: Prometheus metrics, Grafana dashboards and OpenTelemetry traces in Jaeger
+- **JWT authentication**: Each service verifies the user token itself; the queue worker calls the notification service with a service-scoped token
+- **Docker orchestration**: 19-container local development environment (Docker Compose)
+- **Modern stack**: NestJS, Prisma ORM, PostgreSQL, Redis, Kafka, Elasticsearch
 
 ---
 
@@ -24,22 +26,22 @@ A **7-service microservices architecture** showcasing:
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
-│                         FRONTEND (Nuxt 4)                        │
-│                     Port 3000 - Vue 3 + Tailwind                 │
+│               CLIENT (browser or any HTTP client)                │
+│                  No UI ships in this repository                  │
 └────────────────────────────┬────────────────────────────────────┘
                              │
                              │ HTTP
                              ▼
 ┌─────────────────────────────────────────────────────────────────┐
 │                     API GATEWAY (NestJS)                         │
-│                Port 4000 - Routing, Auth, Rate Limiting          │
-└──┬──────────┬──────────┬──────────┬──────────┬──────────────────┘
-   │          │          │          │          │
-   │ HTTP     │ HTTP     │ HTTP     │ HTTP     │ HTTP
-   ▼          ▼          ▼          ▼          ▼
+│                Port 4000 - Routing, Circuit Breaker              │
+└──┬──────────┬──────────┬──────────┬─────────────────────────────┘
+   │          │          │          │
+   │ HTTP     │ HTTP     │ HTTP     │ HTTP
+   ▼          ▼          ▼          ▼
 ┌─────┐  ┌────────┐  ┌──────┐  ┌──────────────┐  ┌──────────────┐
 │AUTH │  │ USER   │  │TASK  │  │NOTIFICATION  │  │QUEUE WORKER  │
-│SVC  │  │SERVICE │  │SVC   │  │SERVICE       │  │(BullMQ)      │
+│SVC  │  │SERVICE │  │SVC   │  │SERVICE       │◄─│(BullMQ)      │
 │4001 │  │  4002  │  │4003  │  │    4004      │  │Background    │
 └─────┘  └────────┘  └──────┘  └──────────────┘  └──────────────┘
    │          │          │          │                    ▲
@@ -54,80 +56,71 @@ A **7-service microservices architecture** showcasing:
 ┌─────────────────────────────────────────────────────────┘
 │                    REDIS (Message Queue)
 │              BullMQ for async job processing
+│        Task Service enqueues jobs, Queue Worker consumes
 └────────────────────────────────────────────────────────────────┘
 ```
+
+The gateway proxies only auth, users, tasks and notifications. The Queue Worker is not
+behind the gateway: it consumes BullMQ jobs from Redis (queued by the Task Service) and calls the
+Notification Service directly over HTTP (the `◄─` arrow). Search Service (port 4005, not drawn)
+indexes tasks from Kafka events and is reached directly, not through the gateway.
+The Task Service also publishes task events to Kafka (and the jobs to Redis) through its
+transactional outbox; the Notification and Search services consume them (see the Task Service
+section and [ADR 005](./docs/adr/005-outbox-over-saga.md)).
 
 ---
 
 ## Service Breakdown
 
-### 1. **Frontend (Nuxt 4)** — Port 3000
-**Responsibility:** User-facing web application
-
-**Tech Stack:**
-- Nuxt 4 (Vue 3 + SSR)
-- Shadcn-vue components
-- Tailwind CSS
-- Pinia (state management)
-- Axios (HTTP client with JWT interceptor)
-
-**Features:**
-- Authentication UI (login, register, forgot password)
-- Dashboard with task management
-- User profile management
-- Notification center
-- Real-time status updates (polling)
-
-**Environment Variables:**
-```env
-API_GATEWAY_URL=http://localhost:4000
-```
-
----
-
-### 2. **API Gateway (NestJS)** — Port 4000
+### 1. **API Gateway (NestJS)**: Port 4000
 **Responsibility:** Single entry point for all client requests
 
 **Tech Stack:**
 - NestJS with Express
-- JWT authentication middleware
-- Rate limiting (@nestjs/throttler)
-- Proxy to downstream services (http-proxy-middleware)
+- Proxy to downstream services (@nestjs/axios)
+- Circuit breaker (opossum) and Prometheus metrics (prom-client)
 
 **Features:**
 - Route-based service proxying
-  - `/auth/*` → Auth Service (4001)
-  - `/users/*` → User Service (4002)
-  - `/tasks/*` → Task Service (4003)
-  - `/notifications/*` → Notification Service (4004)
-- JWT token validation (verify token before proxying)
-- Rate limiting (100 req/min per IP)
-- Request logging with correlation IDs
+  - `/api/auth/*` → Auth Service (4001)
+  - `/api/users/*` → User Service (4002)
+  - `/api/tasks/*` → Task Service (4003)
+  - `/api/notifications/*` → Notification Service (4004)
+- The gateway does not authenticate. The Authorization header is forwarded as
+  is; each downstream service validates it. Hop-by-hop headers are not
+  forwarded.
+- Per-service circuit breaker (opossum), state at `/health/circuit`. It counts
+  only network errors, timeouts and 502/503/504 answers as failures; any other
+  status, 500 included, is relayed to the client and does not count. It opens
+  when more than half of the calls fail once 10 calls have been seen, answers
+  503 while open, and probes again after 30 seconds. Downstream calls are
+  cancelled after 4.5 seconds, just under the breaker's 5 second timeout.
 - CORS configuration
-- Health check endpoint (`/health`)
+- Health check endpoint (`/health`) and Prometheus metrics (`/metrics`, optionally behind a bearer token set with `METRICS_TOKEN`)
 
 **Routing Table:**
 ```typescript
 {
-  '/auth/*': 'http://auth-service:4001',
-  '/users/*': 'http://user-service:4002',
-  '/tasks/*': 'http://task-service:4003',
-  '/notifications/*': 'http://notification-service:4004'
+  '/api/auth/*': 'http://auth-service:4001',
+  '/api/users/*': 'http://user-service:4002',
+  '/api/tasks/*': 'http://task-service:4003',
+  '/api/notifications/*': 'http://notification-service:4004'
 }
 ```
 
 **Environment Variables:**
 ```env
-JWT_SECRET=<generate with: openssl rand -base64 48>
 AUTH_SERVICE_URL=http://auth-service:4001
 USER_SERVICE_URL=http://user-service:4002
 TASK_SERVICE_URL=http://task-service:4003
 NOTIFICATION_SERVICE_URL=http://notification-service:4004
+CORS_ORIGIN=http://localhost:3000
+METRICS_TOKEN=<optional; when set, /metrics needs Authorization: Bearer>
 ```
 
 ---
 
-### 3. **Auth Service (NestJS)** — Port 4001
+### 2. **Auth Service (NestJS)**: Port 4001
 **Responsibility:** Authentication and JWT token management
 
 **Tech Stack:**
@@ -155,34 +148,37 @@ model RefreshToken {
 }
 ```
 
-**API Endpoints:**
-- `POST /auth/register` — Create new user (password → bcrypt hash)
-- `POST /auth/login` — Email + password → JWT access token (15min) + refresh token (7d)
-- `POST /auth/refresh` — Refresh token → new access token
-- `POST /auth/logout` — Invalidate refresh token
-- `GET /auth/me` — Get current user from JWT (protected)
+**API Endpoints** (the service's own paths; through the gateway each one is prefixed with `/api`):
+- `POST /auth/register`: Create new user (password → bcrypt hash)
+- `POST /auth/login`: Email + password → JWT access token (15min) + refresh token (7d)
+- `POST /auth/refresh`: Refresh token → new access token and new refresh token. The old refresh token is deleted, so each one works once. A valid refresh token with no stored row gets a 401 and a warning; no other session is revoked, and there is no token family
+- `POST /auth/logout`: Invalidate refresh token
+- `GET /auth/me`: Get current user from JWT (protected)
 
-**Token Structure:**
+**Token Structure:** HS256 only, verified with `iss: auth-service`. The access token:
 ```json
 {
-  "userId": "uuid",
+  "sub": "uuid",
   "email": "user@example.com",
+  "iss": "auth-service",
+  "jti": "random uuid",
   "iat": 1234567890,
   "exp": 1234568790
 }
 ```
+The refresh token has the same claims plus `typ: refresh`, so it cannot be used as an access token.
 
 **Environment Variables:**
 ```env
-DATABASE_URL=postgresql://postgres:postgres@auth-db:5432/auth_db
-JWT_SECRET=<generate with: openssl rand -base64 48>
+DATABASE_URL=postgresql://postgres:<POSTGRES_PASSWORD>@auth-db:5432/auth_db
+JWT_SECRET=<generate with: openssl rand -base64 48; the service will not start with fewer than 32 characters>
 JWT_EXPIRES_IN=15m
 REFRESH_TOKEN_EXPIRES_IN=7d
 ```
 
 ---
 
-### 4. **User Service (NestJS)** — Port 4002
+### 3. **User Service (NestJS)**: Port 4002
 **Responsibility:** User profile and account management
 
 **Tech Stack:**
@@ -204,32 +200,33 @@ model UserProfile {
 ```
 
 **API Endpoints:**
-- `GET /users/:id` — Get user profile (protected)
-- `PATCH /users/:id` — Update user profile (protected, owner only)
-- `GET /users` — List users with pagination (protected, admin only)
-- `DELETE /users/:id` — Soft delete user (protected, admin only)
+- `GET /users/:id`: Get a user profile (protected, any signed-in user; a missing profile is created on first read). Cached in Redis for 60 seconds
+- `PATCH /users/:id`: Update user profile (protected, owner only)
+- `GET /users`: List profiles with pagination (protected, any signed-in user; there is no admin role)
+- `DELETE /users/:id`: Delete the profile (protected, owner only; the row is deleted, not soft-deleted)
 
 **Authorization:**
-- All endpoints require valid JWT token
-- Extract `userId` from JWT token
-- Owner-only endpoints: `req.user.userId === params.id`
+- All endpoints require a valid JWT token
+- `userId` comes from the token's `sub` claim
+- Owner-only endpoints (`PATCH`, `DELETE`): `req.user.userId === params.id`, otherwise 403
 
 **Environment Variables:**
 ```env
-DATABASE_URL=postgresql://postgres:postgres@user-db:5432/user_db
+DATABASE_URL=postgresql://postgres:<POSTGRES_PASSWORD>@user-db:5432/user_db
 JWT_SECRET=<generate with: openssl rand -base64 48>
 ```
 
 ---
 
-### 5. **Task Service (NestJS)** — Port 4003
+### 4. **Task Service (NestJS)**: Port 4003
 **Responsibility:** Task management and business logic
 
 **Tech Stack:**
 - NestJS
 - Prisma ORM
 - PostgreSQL (task_db)
-- BullMQ client (publish jobs to queue)
+- Transactional outbox with a relay that publishes to BullMQ (jobs) and Kafka (events)
+- BullMQ client and KafkaJS producer
 
 **Database Schema:**
 ```prisma
@@ -258,30 +255,54 @@ enum Priority {
   HIGH
   URGENT
 }
+
+// One row per destination of a task change, written in the same transaction
+// as the change. A relay publishes it. Abridged: see prisma/schema.prisma.
+model OutboxEvent {
+  id            String        @id @default(uuid())
+  seq           BigInt        @default(autoincrement())  // per-task publish order
+  channel       OutboxChannel // KAFKA or BULLMQ
+  eventType     String        // task.created, task.updated, ...
+  aggregateId   String        // task id, also the Kafka message key
+  payload       Json
+  attempts      Int           @default(0)
+  sentAt        DateTime?     // null until published
+  failedAt      DateTime?     // set when dead-lettered
+  nextAttemptAt DateTime?     // backoff
+  traceContext  Json?         // traceparent and tracestate of the request
+}
 ```
 
 **API Endpoints:**
-- `POST /tasks` — Create task (protected, queues welcome email)
-- `GET /tasks` — List user's tasks with filtering/pagination (protected)
-- `GET /tasks/:id` — Get task details (protected, owner only)
-- `PATCH /tasks/:id` — Update task (protected, owner only)
-- `DELETE /tasks/:id` — Delete task (protected, owner only)
+- `POST /tasks`: Create task (protected; writes the outbox rows that lead to a notification and a search index update)
+- `GET /tasks`: List user's tasks with filtering/pagination (protected)
+- `GET /tasks/:id`: Get task details (protected, owner only)
+- `PATCH /tasks/:id`: Update task (protected, owner only)
+- `DELETE /tasks/:id`: Delete task (protected, owner only)
 
 **Business Logic:**
-- When task is created → publish `task.created` job to BullMQ → Queue Worker sends notification
-- When task status → `COMPLETED` → publish `task.completed` job → Queue Worker logs completion
+- Create, update and delete write the task row and its outbox rows in one database transaction, so a committed change cannot lose its events and a failed one announces nothing
+- Create: a `task.created` BullMQ job (Queue Worker sends a notification) and a `task.created` Kafka event
+- Update: a `task.updated` Kafka event, plus a `task.completed` BullMQ job when the status first becomes `COMPLETED`
+- Delete: a `task.deleted` Kafka event
+- The relay (inside the Task Service) claims one due row at a time with `FOR UPDATE SKIP LOCKED`, publishes it under a timeout and marks it sent. A failed row is retried with exponential backoff (1 s base, 300 s cap) and dead-lettered (`failedAt`) after 24 attempts. Rows of one task and channel are published in `seq` order. Sent rows are purged after `OUTBOX_RETENTION_HOURS` (168). Delivery is at-least-once: consumers drop repeats by event id (notification service Kafka consumer; its `/notifications/send` route used by the worker does not), job id (BullMQ) and external version (search service, `seq`). Replay of dead-lettered rows is described in the README ("Outbox operations"); the decision is in [ADR 005](./docs/adr/005-outbox-over-saga.md)
 
 **Environment Variables:**
 ```env
-DATABASE_URL=postgresql://postgres:postgres@task-db:5432/task_db
+DATABASE_URL=postgresql://postgres:<POSTGRES_PASSWORD>@task-db:5432/task_db
 JWT_SECRET=<generate with: openssl rand -base64 48>
 REDIS_HOST=redis
 REDIS_PORT=6379
+KAFKA_BROKERS=kafka:29092
+# Optional relay settings and their defaults:
+# OUTBOX_RELAY_ENABLED=true  OUTBOX_POLL_INTERVAL_MS=1000  OUTBOX_BATCH_SIZE=50
+# OUTBOX_MAX_ATTEMPTS=24  OUTBOX_BACKOFF_BASE_MS=1000  OUTBOX_BACKOFF_CAP_MS=300000
+# OUTBOX_PUBLISH_TIMEOUT_MS=5000  OUTBOX_RETENTION_HOURS=168
 ```
 
 ---
 
-### 6. **Notification Service (NestJS)** — Port 4004
+### 5. **Notification Service (NestJS)**: Port 4004
 **Responsibility:** Multi-channel notifications (email, in-app)
 
 **Tech Stack:**
@@ -290,6 +311,7 @@ REDIS_PORT=6379
 - PostgreSQL (notification_db)
 - Nodemailer (SMTP)
 - Mailpit (dev email testing)
+- Kafka consumer for `task.created`, `task.updated` and `task.deleted` (stores an in-app notification per event) and a Socket.IO gateway (`/notifications` namespace) that pushes them to the user's room
 
 **Database Schema:**
 ```prisma
@@ -301,6 +323,7 @@ model Notification {
   subject   String?
   message   String
   read      Boolean  @default(false)
+  sourceEventId String? @unique  // outbox event id, so a redelivered event is stored once
   createdAt DateTime @default(now())
 }
 
@@ -318,29 +341,31 @@ enum NotificationChannel {
 ```
 
 **API Endpoints:**
-- `POST /notifications/send` — Send notification (internal service-to-service only)
-- `GET /notifications` — Get user's notifications (protected)
-- `PATCH /notifications/:id/read` — Mark as read (protected)
-- `DELETE /notifications/:id` — Delete notification (protected)
+- `POST /notifications/send`: Create a notification (service callers only: needs a JWT signed with `SERVICE_JWT_SECRET` with `typ: service`, `iss: queue-worker` and `aud: notification-service`, which the queue worker signs for 60 seconds; a user token gets 401)
+- `GET /notifications`: Get user's notifications (protected)
+- `PATCH /notifications/:id/read`: Mark as read (protected)
+- `DELETE /notifications/:id`: Delete notification (protected)
 
 **Email Templates:**
-- `task-created.hbs` — Welcome email when user creates first task
-- `task-completed.hbs` — Congratulations email
-- `password-reset.hbs` — Password reset link
+- `task-created.hbs`: Welcome email when user creates first task
+- `task-completed.hbs`: Congratulations email
 
 **Environment Variables:**
 ```env
-DATABASE_URL=postgresql://postgres:postgres@notification-db:5432/notification_db
+DATABASE_URL=postgresql://postgres:<POSTGRES_PASSWORD>@notification-db:5432/notification_db
 JWT_SECRET=<generate with: openssl rand -base64 48>
+SERVICE_JWT_SECRET=<generate a second value with: openssl rand -base64 48, different from JWT_SECRET>
 SMTP_HOST=mailpit
 SMTP_PORT=1025
+SMTP_FROM=noreply@microservices-demo.local
 SMTP_USER=
 SMTP_PASS=
+KAFKA_BROKERS=kafka:29092
 ```
 
 ---
 
-### 7. **Queue Worker (NestJS)** — Background Process
+### 6. **Queue Worker (NestJS)**: Background Process
 **Responsibility:** Async job processing with BullMQ
 
 **Tech Stack:**
@@ -350,24 +375,25 @@ SMTP_PASS=
 - Axios (HTTP client for calling Notification Service)
 
 **Job Queues:**
-1. **`task.created`** — Send welcome notification when user creates first task
-2. **`task.completed`** — Send congratulations notification
-3. **`email.send`** — Generic email sending job
+1. **`task.created`**: Send a notification when a task is created
+2. **`task.completed`**: Send a congratulations notification
+
+Jobs run once: no `attempts` or `backoff` is set, so a job whose notification
+call fails is marked failed and not retried (see
+[ADR 002](./docs/adr/002-bullmq-alongside-kafka.md)).
 
 **Job Processor:**
 ```typescript
 @Processor('task')
-export class TaskProcessor {
-  @Process('task.created')
-  async handleTaskCreated(job: Job<{ userId: string; taskId: string }>) {
-    // Call Notification Service to send email
-    await axios.post('http://notification-service:4004/notifications/send', {
-      userId: job.data.userId,
-      type: 'INFO',
-      channel: 'EMAIL',
-      subject: 'New Task Created',
-      message: `Your task ${job.data.taskId} has been created!`
-    });
+export class TaskProcessor extends WorkerHost {
+  async process(job: Job) {
+    // task.created and task.completed both end in a call like this, with a
+    // short-lived service JWT (typ: 'service') signed with SERVICE_JWT_SECRET in the Authorization header.
+    await axios.post(
+      `${process.env.NOTIFICATION_SERVICE_URL}/notifications/send`,
+      { userId: job.data.userId, type: 'INFO', channel: 'IN_APP', subject: 'New Task Created', message: '...' },
+      { headers: { Authorization: `Bearer ${signServiceToken()}` } },
+    );
   }
 }
 ```
@@ -377,6 +403,7 @@ export class TaskProcessor {
 REDIS_HOST=redis
 REDIS_PORT=6379
 NOTIFICATION_SERVICE_URL=http://notification-service:4004
+SERVICE_JWT_SECRET=<generate with: openssl rand -base64 48, different from JWT_SECRET>
 ```
 
 ---
@@ -385,135 +412,23 @@ NOTIFICATION_SERVICE_URL=http://notification-service:4004
 
 ### Docker Compose Services
 
-```yaml
-services:
-  # Frontend
-  frontend:
-    build: ./frontend
-    ports: ["3000:3000"]
-    environment:
-      - API_GATEWAY_URL=http://api-gateway:4000
+`docker-compose.yml` starts 19 containers. Every published port is bound to
+`127.0.0.1`. Compose refuses to start until `JWT_SECRET`, `SERVICE_JWT_SECRET`,
+`POSTGRES_PASSWORD` and `GRAFANA_ADMIN_PASSWORD` are set in `.env`
+(see `.env.example`).
 
-  # API Gateway
-  api-gateway:
-    build: ./services/api-gateway
-    ports: ["4000:4000"]
-    environment:
-      - JWT_SECRET=${JWT_SECRET}
-      - AUTH_SERVICE_URL=http://auth-service:4001
-      - USER_SERVICE_URL=http://user-service:4002
-      - TASK_SERVICE_URL=http://task-service:4003
-      - NOTIFICATION_SERVICE_URL=http://notification-service:4004
+| Group | Containers (host port) |
+|-------|------------------------|
+| Services | `api-gateway` (4000), `auth-service` (4001), `user-service` (4002), `task-service` (4003), `notification-service` (4004), `search-service` (4005), `queue-worker` (listens on 3000 in its container, no routes, no published port) |
+| Databases | `auth-db` (5432), `user-db` (5433), `task-db` (5434), `notification-db` (5435): PostgreSQL 16, one per service |
+| Messaging and search | `zookeeper` (2181), `kafka` (9092), `redis` (6379), `elasticsearch` (9200) |
+| Tooling | `mailpit` (SMTP 1025, UI 8025), `jaeger` (UI 16686), `prometheus` (9090), `grafana` (3001) |
 
-  # Auth Service
-  auth-service:
-    build: ./services/auth-service
-    ports: ["4001:4001"]
-    environment:
-      - DATABASE_URL=postgresql://postgres:postgres@auth-db:5432/auth_db
-      - JWT_SECRET=${JWT_SECRET}
-    depends_on:
-      - auth-db
-
-  # User Service
-  user-service:
-    build: ./services/user-service
-    ports: ["4002:4002"]
-    environment:
-      - DATABASE_URL=postgresql://postgres:postgres@user-db:5432/user_db
-      - JWT_SECRET=${JWT_SECRET}
-    depends_on:
-      - user-db
-
-  # Task Service
-  task-service:
-    build: ./services/task-service
-    ports: ["4003:4003"]
-    environment:
-      - DATABASE_URL=postgresql://postgres:postgres@task-db:5432/task_db
-      - JWT_SECRET=${JWT_SECRET}
-      - REDIS_HOST=redis
-    depends_on:
-      - task-db
-      - redis
-
-  # Notification Service
-  notification-service:
-    build: ./services/notification-service
-    ports: ["4004:4004"]
-    environment:
-      - DATABASE_URL=postgresql://postgres:postgres@notification-db:5432/notification_db
-      - JWT_SECRET=${JWT_SECRET}
-      - SMTP_HOST=mailpit
-      - SMTP_PORT=1025
-    depends_on:
-      - notification-db
-      - mailpit
-
-  # Queue Worker
-  queue-worker:
-    build: ./services/queue-worker
-    environment:
-      - REDIS_HOST=redis
-      - NOTIFICATION_SERVICE_URL=http://notification-service:4004
-    depends_on:
-      - redis
-
-  # Databases (one per service)
-  auth-db:
-    image: postgres:16
-    environment:
-      POSTGRES_DB: auth_db
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
-    volumes:
-      - auth-db-data:/var/lib/postgresql/data
-
-  user-db:
-    image: postgres:16
-    environment:
-      POSTGRES_DB: user_db
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
-    volumes:
-      - user-db-data:/var/lib/postgresql/data
-
-  task-db:
-    image: postgres:16
-    environment:
-      POSTGRES_DB: task_db
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
-    volumes:
-      - task-db-data:/var/lib/postgresql/data
-
-  notification-db:
-    image: postgres:16
-    environment:
-      POSTGRES_DB: notification_db
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
-    volumes:
-      - notification-db-data:/var/lib/postgresql/data
-
-  # Redis (message queue)
-  redis:
-    image: redis:7-alpine
-    ports: ["6379:6379"]
-
-  # Mailpit (email testing)
-  mailpit:
-    image: axllent/mailpit:latest
-    ports:
-      - "1025:1025"  # SMTP
-      - "8025:8025"  # Web UI
-
-volumes:
-  auth-db-data:
-  user-db-data:
-  task-db-data:
-  notification-db-data:
-```
+Each service container gets `OTEL_SERVICE_NAME` and
+`OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4318`, and its own `DATABASE_URL`
+built from `POSTGRES_PASSWORD`. Services wait for their datastores through
+health checks (`depends_on` with `condition: service_healthy`).
+The four database-backed services run `prisma migrate deploy` when their container starts.
 
 ---
 
@@ -521,117 +436,30 @@ volumes:
 
 ```
 microservices-demo/
-├── frontend/                     # Nuxt 4 application
-│   ├── app/
-│   │   ├── pages/
-│   │   │   ├── index.vue         # Landing page
-│   │   │   ├── login.vue
-│   │   │   ├── register.vue
-│   │   │   └── dashboard/
-│   │   │       ├── index.vue     # Task list
-│   │   │       ├── tasks/[id].vue
-│   │   │       └── profile.vue
-│   │   ├── components/
-│   │   │   └── ui/               # Shadcn-vue components
-│   │   └── layouts/
-│   ├── stores/
-│   │   ├── auth.ts               # Pinia auth store
-│   │   └── tasks.ts
-│   ├── services/
-│   │   └── api.ts                # Axios client with JWT interceptor
-│   ├── nuxt.config.ts
-│   ├── tailwind.config.ts
-│   └── Dockerfile
-│
 ├── services/
-│   ├── api-gateway/              # NestJS API Gateway
-│   │   ├── src/
-│   │   │   ├── app.module.ts
-│   │   │   ├── gateway/
-│   │   │   │   ├── gateway.controller.ts
-│   │   │   │   └── gateway.service.ts
-│   │   │   ├── auth/
-│   │   │   │   └── jwt-auth.guard.ts
-│   │   │   └── config/
-│   │   │       └── proxy.config.ts
-│   │   ├── Dockerfile
-│   │   └── package.json
-│   │
-│   ├── auth-service/             # Authentication
-│   │   ├── src/
-│   │   │   ├── app.module.ts
-│   │   │   ├── auth/
-│   │   │   │   ├── auth.controller.ts
-│   │   │   │   ├── auth.service.ts
-│   │   │   │   └── dto/
-│   │   │   ├── users/
-│   │   │   │   └── users.service.ts
-│   │   │   └── prisma/
-│   │   │       └── prisma.service.ts
-│   │   ├── prisma/
-│   │   │   └── schema.prisma
-│   │   ├── Dockerfile
-│   │   └── package.json
-│   │
-│   ├── user-service/             # User profiles
-│   │   ├── src/
-│   │   │   ├── app.module.ts
-│   │   │   ├── users/
-│   │   │   │   ├── users.controller.ts
-│   │   │   │   ├── users.service.ts
-│   │   │   │   └── dto/
-│   │   │   └── prisma/
-│   │   ├── prisma/schema.prisma
-│   │   ├── Dockerfile
-│   │   └── package.json
-│   │
-│   ├── task-service/             # Task management
-│   │   ├── src/
-│   │   │   ├── app.module.ts
-│   │   │   ├── tasks/
-│   │   │   │   ├── tasks.controller.ts
-│   │   │   │   ├── tasks.service.ts
-│   │   │   │   └── dto/
-│   │   │   ├── queue/
-│   │   │   │   └── task-queue.service.ts
-│   │   │   └── prisma/
-│   │   ├── prisma/schema.prisma
-│   │   ├── Dockerfile
-│   │   └── package.json
-│   │
-│   ├── notification-service/     # Notifications + Email
-│   │   ├── src/
-│   │   │   ├── app.module.ts
-│   │   │   ├── notifications/
-│   │   │   │   ├── notifications.controller.ts
-│   │   │   │   ├── notifications.service.ts
-│   │   │   │   └── dto/
-│   │   │   ├── email/
-│   │   │   │   ├── email.service.ts
-│   │   │   │   └── templates/  # Handlebars templates
-│   │   │   └── prisma/
-│   │   ├── prisma/schema.prisma
-│   │   ├── Dockerfile
-│   │   └── package.json
-│   │
-│   └── queue-worker/             # BullMQ background worker
-│       ├── src/
-│       │   ├── app.module.ts
-│       │   ├── processors/
-│       │   │   ├── task.processor.ts
-│       │   │   └── email.processor.ts
-│       │   └── config/
-│       │       └── bull.config.ts
-│       ├── Dockerfile
-│       └── package.json
-│
-├── docker-compose.yml            # Full stack orchestration
+│   ├── api-gateway/            # proxy/ (routes, circuit breaker, raw-body middleware),
+│   │                           # metrics/ (http metrics, optional /metrics token), health/
+│   ├── auth-service/           # auth/ (controller, service, jwt-secret), prisma/
+│   ├── user-service/           # users/ (controller, service), auth/ (JWT strategy), prisma/
+│   ├── task-service/           # tasks/, outbox/ (relay, replay CLI, config), kafka/ (producer),
+│   │                           # queue/ (BullMQ producer, trace context), auth/, prisma/
+│   ├── notification-service/   # notifications/, kafka/ (consumer), realtime/ (Socket.IO),
+│   │                           # email/ (Nodemailer, Handlebars templates), auth/ (user and service JWT)
+│   ├── search-service/         # search/ (Elasticsearch), kafka/ (consumer)
+│   └── queue-worker/           # processors/ (task processor), auth/ (service token)
+│                               # every service also has src/tracing.ts and src/tracing-init.ts
+│                               # (the four database services have prisma/schema.prisma and migrations)
+├── k8s/                        # Deployments, Services, ConfigMap, Secret template, Ingress, HPA
+├── helm/microservices-demo/    # Helm chart
+├── prometheus/                 # prometheus.yml (scrapes the API Gateway)
+├── grafana/provisioning/       # datasource and dashboard
+├── docs/adr/                   # architecture decision records
+├── examples/                   # WebSocket client and an end-to-end script
+├── docker-compose.yml          # Full stack orchestration
 ├── .env.example
 ├── README.md
-├── ARCHITECTURE.md               # This file
-└── .github/
-    └── workflows/
-        └── ci.yml                # Build all services
+├── ARCHITECTURE.md             # This file
+└── .github/workflows/ci.yml    # Build and test each service
 ```
 
 ---
@@ -640,16 +468,16 @@ microservices-demo/
 
 | Layer | Technology | Why |
 |-------|-----------|-----|
-| **Frontend** | Nuxt 4 | SSR + Vue 3 + modern DX, matches boilerplate |
 | **Backend** | NestJS | Enterprise-grade Node.js framework, TypeScript-first, modular architecture |
 | **Database** | PostgreSQL 16 | Relational DB, one per service (microservices pattern) |
 | **ORM** | Prisma | Type-safe, auto-migrations, consistent with boilerplates |
-| **Message Queue** | BullMQ + Redis | Industry-standard job queue for Node.js, used in production projects |
+| **Job queue** | BullMQ + Redis | Industry-standard job queue for Node.js, used in production projects |
+| **Event bus** | Kafka (KafkaJS) | Fan-out to independent consumers and a durable log (see [ADR 002](./docs/adr/002-bullmq-alongside-kafka.md)) |
+| **Search** | Elasticsearch 8 | Full-text search over tasks, indexed from Kafka events |
+| **Tracing** | OpenTelemetry + Jaeger | One trace across HTTP, the outbox, Kafka and BullMQ (see [ADR 006](./docs/adr/006-opentelemetry-tracing.md)) |
 | **Auth** | JWT (Passport) | Stateless authentication, secure inter-service communication |
 | **Email** | Nodemailer + Mailpit | SMTP-agnostic, Mailpit for dev testing (same as boilerplates) |
-| **UI** | Shadcn-vue + Tailwind | Consistent with boilerplates, production-ready components |
-| **State** | Pinia | Official Vue state management |
-| **Containerization** | Docker + Docker Compose | Multi-service orchestration, production-ready |
+| **Containerization** | Docker + Docker Compose | Multi-service orchestration |
 | **CI/CD** | GitHub Actions | Automated build validation |
 
 ---
@@ -658,9 +486,9 @@ microservices-demo/
 
 ### 1. User Registration Flow
 ```
-1. User submits registration form (frontend)
+1. Client submits the registration form
    ↓
-2. POST /auth/register → API Gateway
+2. POST /api/auth/register → API Gateway
    ↓
 3. API Gateway proxies → Auth Service
    ↓
@@ -670,50 +498,58 @@ microservices-demo/
    - Creates user in auth_db
    - Returns success
    ↓
-5. Frontend redirects to login
+5. Client redirects to login
 ```
 
 ### 2. Create Task Flow (with async notification)
 ```
-1. User creates task (frontend)
+1. Client creates a task
    ↓
-2. POST /tasks → API Gateway
+2. POST /api/tasks → API Gateway
    ↓
 3. API Gateway:
-   - Validates JWT token
-   - Extracts userId from token
+   - Forwards the Authorization header
    - Proxies → Task Service
    ↓
 4. Task Service:
-   - Creates task in task_db
-   - Publishes "task.created" job to BullMQ
-   - Returns task to frontend
+   - Validates the JWT and extracts userId from it
+   - In one database transaction, creates the task in task_db and writes two
+     outbox rows (a BullMQ "task.created" job and a Kafka "task.created" event)
+   - Returns the task to the client
    ↓
-5. Queue Worker (background):
+5. Outbox relay (in the Task Service, polls about once a second):
+   - Enqueues the job in Redis and publishes the event to Kafka
+   - Marks each row sent; a failed row is retried with backoff
+   ↓
+6. Queue Worker (background):
    - Picks up "task.created" job from Redis
-   - Calls Notification Service via HTTP
+   - Calls Notification Service via HTTP with a short-lived service token
    ↓
-6. Notification Service:
+7. Notification Service:
    - Creates in-app notification in notification_db
-   - Sends email via Nodemailer → Mailpit
+   ↓
+8. Kafka consumers (independent of steps 6 and 7):
+   - Notification Service stores an in-app notification per event id
+   - Search Service indexes the task in Elasticsearch with `seq` as the version
 ```
 
 ### 3. Get User Profile Flow
 ```
-1. User visits profile page (frontend)
+1. Client requests a profile
    ↓
-2. GET /users/:id → API Gateway (with JWT in Authorization header)
+2. GET /api/users/:id → API Gateway (with JWT in Authorization header)
    ↓
 3. API Gateway:
-   - Validates JWT token
+   - Forwards the Authorization header
    - Proxies → User Service
    ↓
 4. User Service:
-   - Verifies ownership (JWT userId === params.id)
-   - Queries user_db
+   - Validates the JWT (any signed-in user may read any profile)
+   - Returns the profile from Redis if cached (60 s), otherwise reads user_db,
+     creating the profile on first read
    - Returns profile data
    ↓
-5. Frontend renders profile
+5. Client renders the profile
 ```
 
 ---
@@ -721,26 +557,29 @@ microservices-demo/
 ## Security Considerations
 
 ### Authentication
-- **JWT tokens** with 15-minute expiration
-- **Refresh tokens** stored in auth_db with 7-day expiration
+- **JWT tokens** with 15-minute expiration, HS256 only, issuer `auth-service`
+- **Refresh tokens** stored in auth_db with 7-day expiration. Each one works once: refreshing deletes the old row and issues a new pair. A token with a valid signature but no row gets a 401 and a warning. Reuse is not told apart from a logout or a double submit, so it is not contained, and there is no token family
 - **Bcrypt** password hashing (salt rounds: 10)
-- **Token validation** at API Gateway (all protected routes)
+- **Token validation** in each service that has protected routes, with the shared secret (the gateway does not validate tokens)
+- **Secrets fail fast**: `JWT_SECRET` and `SERVICE_JWT_SECRET` have no default. A service refuses to start with fewer than 32 characters, fewer than 10 distinct characters, a placeholder or a repeated pattern. Compose also requires `POSTGRES_PASSWORD` and `GRAFANA_ADMIN_PASSWORD`
+- **WebSocket**: the Socket.IO handshake takes the token from `auth.token` or the `Authorization` header, never from the query string
+- **Network exposure**: every compose port is bound to `127.0.0.1`. The Search Service has no authentication (it reads `userId` from the query string), so it is for local use only
 
 ### Authorization
-- **Owner-only access** for user profiles and tasks (JWT userId check)
-- **Admin role** for user listing endpoint (future enhancement)
+- **Owner-only access** for tasks and notifications, and for updating or deleting a profile (JWT userId check)
+- Any signed-in user can read any profile and list profiles. There is no admin role
 
 ### Inter-Service Communication
 - **JWT propagation** from API Gateway to downstream services
 - Services validate JWT independently (shared secret)
-- **Service-to-service auth** via internal JWT tokens (future enhancement)
+- **Service-to-service auth:** the queue worker has no user token, so it signs a 60-second JWT (`typ: service`, `iss: queue-worker`, `aud: notification-service`) with `SERVICE_JWT_SECRET` for its calls to the notification service. That secret is held only by the queue worker and the notification service and must differ from `JWT_SECRET`, so a service that verifies user tokens cannot mint service tokens. The notification service rejects user tokens on the send route with 401
 
 ### Rate Limiting
-- **100 requests/minute** per IP at API Gateway
-- Prevents brute-force attacks on login endpoint
+- Not implemented at the gateway; a throttler would be the usual addition
+- Brute-force protection on the login endpoint would need it
 
 ### CORS
-- Frontend origin whitelisted at API Gateway
+- Allowed origin set with `CORS_ORIGIN` at the API Gateway (default `http://localhost:3000`)
 - Credentials allowed for cookie-based sessions (future enhancement)
 
 ---
@@ -751,20 +590,24 @@ microservices-demo/
 ```bash
 docker compose up
 ```
-- All 7 services + 4 databases + Redis + Mailpit
-- Frontend: http://localhost:3000
+- 19 containers: 7 services, 4 databases, Kafka and Zookeeper, Elasticsearch, Redis, Mailpit, Jaeger, Prometheus and Grafana
 - API Gateway: http://localhost:4000
 - Mailpit UI: http://localhost:8025
+- Jaeger UI: http://localhost:16686
+- Prometheus: http://localhost:9090
+- Grafana: http://localhost:3001
+
+The repository ships the Docker Compose file, the Kubernetes manifests (`k8s/`) and
+the Helm chart. The staging and production lists below are suggestions, not
+configuration in this repository.
 
 ### Staging (Cloud)
-- **Frontend:** Netlify (SSR with Nitro)
 - **API Gateway + Services:** AWS EC2 with Docker Compose
 - **Databases:** AWS RDS PostgreSQL (managed)
 - **Redis:** AWS ElastiCache
 - **Email:** Any SMTP provider (Resend, Mailgun, SendGrid)
 
 ### Production (Enterprise)
-- **Frontend:** Netlify or self-hosted with Nginx
 - **Services:** Kubernetes (EKS) with one deployment per service
 - **Databases:** RDS Multi-AZ with automated backups
 - **Redis:** ElastiCache with replication
@@ -780,15 +623,15 @@ docker compose up
 - Target: 80% code coverage
 
 ### Integration Tests
-- API endpoint tests with Supertest
-- Database integration with Testcontainers
+- Some specs boot a Nest app on an ephemeral port and call it over real HTTP with `node:http` (Supertest is not a dependency)
+- Not yet in the repository: database integration tests (for example with Testcontainers)
 
-### E2E Tests
-- Playwright tests for critical user flows:
+### E2E Tests (planned, not in the repository)
+- Browser tests for critical user flows, for example with Playwright:
   - User registration → login → create task → view dashboard
   - Task completion → notification received
 
-### Load Tests
+### Load Tests (planned, not in the repository)
 - k6 or Artillery for API Gateway performance testing
 - Target: 1000 RPS with <100ms p95 latency
 
@@ -797,21 +640,22 @@ docker compose up
 ## Monitoring & Observability
 
 ### Logging
-- **Structured logging** with Winston or Pino
-- **Correlation IDs** across services (via request headers)
-- **Log aggregation** with CloudWatch or ELK stack
+- **Logging** uses NestJS's built-in `Logger` in some services and `console` output in others. No logging library (such as Winston or Pino) and no structured JSON output is configured
+- **Correlation across services** by trace context (see [ADR 006](./docs/adr/006-opentelemetry-tracing.md)); no separate correlation-ID header is generated
+- **Log aggregation** is not set up; the services write to stdout, so any container log collector can pick them up
 
 ### Metrics
-- **Prometheus** for service metrics (request count, latency, error rate)
+- **Prometheus** scrapes the API Gateway `/metrics` endpoint; other services do not expose metrics yet
 - **Grafana** dashboards for visualization
 
 ### Health Checks
-- `/health` endpoint on every service
-- Docker Compose health checks
-- Kubernetes liveness/readiness probes
+- Health endpoints: the gateway answers `/health`, and each service answers `/<prefix>/health` (`/auth/health`, `/users/health`, `/tasks/health`, `/notifications/health`, `/search/health`) without a token. The queue worker serves no routes
+- Docker Compose health checks on the datastores (the four databases, Zookeeper, Kafka, Elasticsearch and Redis)
+- Kubernetes liveness and readiness probes on the api-gateway Deployment only
 
 ### Tracing
 - OpenTelemetry tracing, off unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set (the compose file points it at Jaeger).
+- A task change keeps one trace across the outbox: the relay restores the context stored on the outbox row before it publishes, and a BullMQ job carries `traceparent` and `tracestate` in its data (baggage is dropped there). See [ADR 006](./docs/adr/006-opentelemetry-tracing.md).
 - Every service carries the same `src/tracing.ts`, which differs only in its default service name. Spans pass through a `RedactingSpanExporter` before they leave the process, so no instrumentation can bypass it. A span whose redaction fails is blanked (dropped only if it cannot even be blanked).
 
 **What the redaction covers.** Each rule says exactly what it replaces. The first group works by structure and does not depend on a list of names; the last one is a pattern scrubber and is best effort.
@@ -850,7 +694,7 @@ The scrubber errs toward redacting too much: it takes the rest of an `Authorizat
 - the userinfo of a URL ends at the first `/` after `scheme://`, so a password with a raw `/` is not found, and a `file:` URL has none
 - a URL with a `?` or `#` before the `@` in its host part (`https://h?e=a@b.c`, `https://user:pa?ss@host`) is ambiguous: the whole host part becomes `REDACTED`, host included
 - text over 32 KB is cut at a word edge and marked `[TRUNCATED]`: a cut inside a URL (read from the first `://` of the word; it ends at the next quote, `<`, `>` or whitespace after the `/` that ends its authority) goes back to the start of that URL's scheme word; a cut elsewhere in a word keeps the text up to its last `& , ; | ( ) [ ] { }` or quote, or back to where the last URL ended (or the word started) when it has none, so the result can be shorter than 32 KB; text that is already cut is left as it is
-- a delimiter encoded twice in front of a scheme word (listed in an earlier review, not reproduced)
+- a delimiter encoded twice in front of a scheme word has no test, so treat it as possibly missed
 
 Keep secrets out of those places at the source.
 
@@ -858,14 +702,14 @@ Keep secrets out of those places at the source.
 
 ## Future Enhancements
 
-1. **GraphQL Federation** — Replace REST with GraphQL gateway
-2. **Event Sourcing** — Audit trail with event store (EventStoreDB)
-3. **CQRS** — Separate read/write models for tasks
-4. **Service Mesh** — Istio for advanced traffic management
-5. **Real-time Updates** — WebSockets for live notifications ✅ (`Socket.IO` gateway on Notification Service)
-6. **Admin Dashboard** — Separate admin UI for user/task management
-7. **Multi-Tenancy** — Tenant isolation at database level
-8. **Advanced RBAC** — Fine-grained permissions (Casbin or OPA)
+1. **GraphQL Federation**: Replace REST with GraphQL gateway
+2. **Event Sourcing**: Audit trail with event store (EventStoreDB)
+3. **CQRS**: Separate read/write models for tasks
+4. **Service Mesh**: Istio for advanced traffic management
+5. **Real-time Updates**: WebSockets for live notifications ✅ (`Socket.IO` gateway on Notification Service)
+6. **Admin Dashboard**: Separate admin UI for user/task management
+7. **Multi-Tenancy**: Tenant isolation at database level
+8. **Advanced RBAC**: Fine-grained permissions (Casbin or OPA)
 
 ---
 
@@ -874,47 +718,14 @@ Keep secrets out of those places at the source.
 This demo showcases:
 - ✅ Microservices architecture (7 services, clear boundaries)
 - ✅ Database per service pattern (4 PostgreSQL instances)
-- ✅ API Gateway pattern (centralized routing, auth, rate limiting)
-- ✅ Message-driven architecture (BullMQ + Redis)
+- ✅ API Gateway pattern (centralized routing, circuit breaking)
+- ✅ Message-driven architecture (BullMQ + Redis, Kafka, transactional outbox)
 - ✅ JWT authentication (stateless, secure)
-- ✅ Modern stack (Nuxt 4, NestJS, Prisma, PostgreSQL)
-- ✅ Docker orchestration (12-container local environment)
-- ✅ Production-ready patterns (error handling, logging, health checks)
+- ✅ Modern stack (NestJS, Prisma, PostgreSQL)
+- ✅ Docker orchestration (19-container local environment)
+- ✅ Operational basics (error handling, health checks, Prometheus metrics, OpenTelemetry tracing)
 - ✅ CI/CD pipeline (GitHub Actions)
 
-**Comparison to production work:**
-- Production: 7 services, 9 external integrations
-- Demo: 7 services, internal-only (no external dependencies)
-- Both: Message queue (BullMQ), multi-DB, Docker, CI/CD on AWS
-
 ---
-
-## Timeline Estimate
-
-| Phase | Tasks | Effort |
-|-------|-------|--------|
-| **Phase 1** | Project setup, monorepo structure, Docker Compose base | 1 hour |
-| **Phase 2** | Auth Service (JWT + Prisma + endpoints) | 2 hours |
-| **Phase 3** | User Service (CRUD + auth integration) | 1.5 hours |
-| **Phase 4** | Task Service (CRUD + BullMQ integration) | 2 hours |
-| **Phase 5** | Notification Service (email + Nodemailer) | 1.5 hours |
-| **Phase 6** | Queue Worker (BullMQ processors) | 1 hour |
-| **Phase 7** | API Gateway (routing + rate limiting) | 2 hours |
-| **Phase 8** | Frontend (Nuxt 4 + Shadcn-vue + auth flow) | 3 hours |
-| **Phase 9** | Integration testing + documentation | 1.5 hours |
-| **Phase 10** | GitHub Actions CI + README + deployment guide | 1 hour |
-| **TOTAL** | | **16-17 hours** |
-
----
-
-## Next Steps
-
-1. Create GitHub repository: `faizkhairi/microservices-demo`
-2. Initialize monorepo structure
-3. Implement services in order: Auth → User → Task → Notification → Queue Worker → API Gateway → Frontend
-4. Add Docker Compose for local development
-5. Add GitHub Actions CI/CD
-6. Write comprehensive README + deployment guide
-7. Set as public repository with topics: `microservices`, `nestjs`, `nuxt`, `docker`, `postgresql`, `bullmq`
 
 **End of Architecture Design**

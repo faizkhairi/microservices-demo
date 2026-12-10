@@ -109,7 +109,7 @@ describe('TaskProcessor', () => {
     expect(mockedAxios.post).not.toHaveBeenCalled();
   });
 
-  it('rethrows the error so BullMQ can retry when the notification call fails', async () => {
+  it('rethrows the error so BullMQ marks the job failed when the notification call fails', async () => {
     const failure = new Error('notification-service unreachable');
     mockedAxios.post.mockRejectedValue(failure);
 

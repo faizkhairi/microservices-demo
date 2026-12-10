@@ -55,7 +55,7 @@ export class TaskProcessor extends WorkerHost {
       console.log(`✅ Sent notification for task ${taskId}`);
     } catch (error) {
       console.error(`❌ Failed to send notification for task ${taskId}:`, error.message);
-      throw error; // Will trigger retry
+      throw error; // Rethrow so BullMQ marks the job failed; no attempts are configured, so it is not retried
     }
   }
 
@@ -83,7 +83,7 @@ export class TaskProcessor extends WorkerHost {
       console.log(`✅ Sent completion notification for task ${taskId}`);
     } catch (error) {
       console.error(`❌ Failed to send completion notification for task ${taskId}:`, error.message);
-      throw error; // Will trigger retry
+      throw error; // Rethrow so BullMQ marks the job failed; no attempts are configured, so it is not retried
     }
   }
 }
