@@ -341,7 +341,7 @@ enum NotificationChannel {
 ```
 
 **API Endpoints:**
-- `POST /notifications/send`: Create a notification (service callers only: needs a JWT signed with `SERVICE_JWT_SECRET` with `typ: service`, `iss: queue-worker` and `aud: notification-service`, which the queue worker signs for 60 seconds; a user token gets 401). An optional `eventId` (string, at most 200 characters) makes a repeated call return the first notification instead of creating a second
+- `POST /notifications/send`: Create a notification (service callers only: needs a JWT signed with `SERVICE_JWT_SECRET` with `typ: service`, `iss: queue-worker` and `aud: notification-service`, which the queue worker signs for 60 seconds; a user token gets 401). An optional `eventId` (`queue:` followed by non-space characters, at most 200 characters in all) makes a repeated call create nothing and answer `{ id, deduped: true }` (`id` is null if the first row was deleted since), or 409 if the id belongs to another user's notification
 - `GET /notifications`: Get user's notifications (protected)
 - `PATCH /notifications/:id/read`: Mark as read (protected)
 - `DELETE /notifications/:id`: Delete notification (protected)
@@ -379,10 +379,15 @@ KAFKA_BROKERS=kafka:29092
 2. **`task.completed`**: Send a congratulations notification
 
 Jobs are retried: each is added with `attempts: 8` and an exponential `backoff`
-with a 2 s base, about 4 minutes in total. A 4xx response other than 408 and 429
-fails the job at once (`UnrecoverableError`). The send route dedupes by event id
-(`queue:<job id>`), so a retried call notifies once. A job that fails for good
-stays in BullMQ's failed set, which is unbounded because replay needs it (see
+with a 2 s base and jitter 0.5, about 3 minutes in total on average and 4 at
+most, and each call has a 10 s timeout. A 4xx response other than 408 and 429, or
+an error that is not an HTTP error, fails the job at once (`UnrecoverableError`).
+The send route dedupes by event id (`queue:<job id>`) and answers a repeat with
+`{ id, deduped: true }` (409 if the id belongs to another user), so the realtime
+push happens at most once on a retried call. Deploy the notification service
+before the queue worker: the old route rejects `eventId` with 400, which the
+worker treats as terminal. A job that fails for good stays in BullMQ's failed
+set, which is unbounded on purpose because replay needs it (see
 [ADR 002](./docs/adr/002-bullmq-alongside-kafka.md)).
 
 **Job Processor:**
