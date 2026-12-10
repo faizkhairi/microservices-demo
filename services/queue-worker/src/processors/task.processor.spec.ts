@@ -169,6 +169,22 @@ describe('TaskProcessor', () => {
       expect(body).not.toHaveProperty('eventId');
     });
 
+    it('sends an identical eventId on every attempt of one job, whatever attemptsMade is', async () => {
+      mockedAxios.post.mockResolvedValue({ data: {} });
+      const attempt = (attemptsMade: number) =>
+        ({
+          id: uuid,
+          name: 'task.completed',
+          attemptsMade,
+          data: { userId: 'user-1', taskId: 'task-1', title: 'Write tests' },
+        }) as unknown as Job;
+
+      await processor.process(attempt(0));
+      await processor.process(attempt(3));
+
+      const ids = mockedAxios.post.mock.calls.map(([, body]) => (body as any).eventId);
+      expect(ids).toEqual(['queue:' + uuid, 'queue:' + uuid]);
+    });
   });
 
   describe('request config and message size', () => {
@@ -287,7 +303,46 @@ describe('TaskProcessor', () => {
 
       expect(err).toBeInstanceOf(UnrecoverableError);
       expect(err.message).toContain('403');
+      expect(err.message).not.toContain('reason:');
     });
+
+    it('collapses newlines and runs of whitespace in a string response body to single spaces', async () => {
+      mockedAxios.post.mockRejectedValue(httpError(400, 'line one\nline two\r\n\tline   three\n'));
+
+      const err = await run('task.created').catch((e) => e);
+
+      expect(err).toBeInstanceOf(UnrecoverableError);
+      expect(err.message).toContain('reason: line one line two line three');
+      expect(err.message).not.toMatch(/[\r\n\t]/);
+    });
+
+    it('joins an array message of the response with "; "', async () => {
+      mockedAxios.post.mockRejectedValue(httpError(400, { message: ['userId must be a string', 'message is too long'] }));
+
+      const err = await run('task.created').catch((e) => e);
+
+      expect(err.message).toContain('reason: userId must be a string; message is too long');
+    });
+
+    it('falls back to the JSON body when the response has no message field', async () => {
+      mockedAxios.post.mockRejectedValue(httpError(400, { error: 'Bad Request', statusCode: 400 }));
+
+      const err = await run('task.created').catch((e) => e);
+
+      expect(err.message).toContain('"error":"Bad Request"');
+    });
+
+    it.each(['task.created', 'task.completed'])(
+      'fails the %s job at once with UnrecoverableError when job.data is null',
+      async (name) => {
+        const job = { id: 'job-1', name, data: null } as unknown as Job;
+
+        const err = await processor.process(job).catch((e) => e);
+
+        expect(err).toBeInstanceOf(UnrecoverableError);
+        expect(mockedAxios.post).not.toHaveBeenCalled();
+      },
+    );
 
     it('fails at once with UnrecoverableError on a non-axios error, such as a missing SERVICE_JWT_SECRET', async () => {
       delete process.env.SERVICE_JWT_SECRET;
@@ -299,13 +354,29 @@ describe('TaskProcessor', () => {
       expect(mockedAxios.post).not.toHaveBeenCalled();
     });
 
-    it('fails at once with UnrecoverableError on any other non-axios error', async () => {
-      mockedAxios.post.mockRejectedValue(new TypeError('x is not a function'));
+    it('wraps any other non-axios error as a non-HTTP UnrecoverableError that keeps the original as cause', async () => {
+      const original = new TypeError('x is not a function');
+      mockedAxios.post.mockRejectedValue(original);
 
       const err = await run('task.completed').catch((e) => e);
 
       expect(err).toBeInstanceOf(UnrecoverableError);
+      expect(err.message).toContain('non-HTTP error');
+      expect(err.message).not.toContain('outside the notification call');
       expect(err.message).toContain('x is not a function');
+      expect(err.cause).toBe(original);
+    });
+
+    it('logs the stack of a failed call, not only its message', async () => {
+      const original = new TypeError('x is not a function');
+      mockedAxios.post.mockRejectedValue(original);
+      const logged = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+
+      await run('task.created').catch((e) => e);
+
+      const text = logged.mock.calls.map((args) => args.map(String).join(' ')).join('\n');
+      expect(text).toContain(String(original.stack));
+      logged.mockRestore();
     });
   });
 });
