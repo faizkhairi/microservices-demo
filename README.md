@@ -218,7 +218,7 @@ npm test
 - ✅ **Service decomposition**: Clear domain boundaries (auth, users, tasks, notifications, search)
 
 ### Message-Driven Architecture
-- ✅ **BullMQ + Redis**: Async job processing; jobs run once, no retry or dead-letter queue is configured (see ADR 002)
+- ✅ **BullMQ + Redis**: Async job processing; jobs run once, no retry or dead-letter queue is configured, so a notification whose call fails is not sent (see ADR 002)
 - ✅ **Kafka event bus**: `task.created`, `task.updated` and `task.deleted` topics consumed by the Notification and Search services independently
 - ✅ **Transactional outbox**: Task Service writes each change and its events in one database transaction. A relay publishes them to Kafka and BullMQ at least once, retrying with backoff and dead-lettering after repeated failures. Consumers drop repeats (see ADR 005 and "Outbox operations" below)
 - ✅ **Real-time notifications**: Socket.IO WebSocket gateway pushes in-app alerts on Kafka events
@@ -230,7 +230,7 @@ npm test
 
 ### Resilience
 - ✅ **Circuit breaker (opossum)**: API Gateway trips a per-service circuit when a service is unreachable, times out or answers 502/503/504 (more than half of the calls failing once 10 have been seen); other statuses, 500 included, pass through and do not count. Exposes `GET /health/circuit`
-- ✅ **Health checks**: Every service that listens on HTTP has a `/health` endpoint (the queue worker has none)
+- ✅ **Health checks**: The gateway answers `/health`, and each service answers `/<prefix>/health` (`/auth/health`, `/users/health`, `/tasks/health`, `/notifications/health`, `/search/health`) without a token. The queue worker serves no routes
 
 ### Security
 - ✅ **JWT authentication**: Stateless auth with 15-minute access tokens, HS256 only

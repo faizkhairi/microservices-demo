@@ -35,6 +35,11 @@ services consume in their own consumer groups.
   if the processor throws. A production setup would set `attempts` and an
   exponential `backoff` on the job options (or as queue defaults), and keep
   failed jobs for inspection with `removeOnFail`.
+- The outbox relay marks a row sent once its job is queued, so it does not
+  redeliver a job that fails in the worker: that notification is lost.
+  Turning retries on safely also needs the notification send route to drop
+  repeats by event id. It does not today, so a call retried after a timeout
+  could notify twice.
 - The system runs two messaging technologies, and an engineer has to know
   both. A task change can produce both a job and an event, so the producer
   writes to two systems (see [005](./005-outbox-over-saga.md)).

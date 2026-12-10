@@ -649,7 +649,7 @@ configuration in this repository.
 - **Grafana** dashboards for visualization
 
 ### Health Checks
-- `/health` endpoint on every service that listens on HTTP (the queue worker has none)
+- Health endpoints: the gateway answers `/health`, and each service answers `/<prefix>/health` (`/auth/health`, `/users/health`, `/tasks/health`, `/notifications/health`, `/search/health`) without a token. The queue worker serves no routes
 - Docker Compose health checks on the datastores (the four databases, Zookeeper, Kafka, Elasticsearch and Redis)
 - Kubernetes liveness and readiness probes on the api-gateway Deployment only
 
