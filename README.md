@@ -238,6 +238,7 @@ npm test
 - ✅ **Refresh rotation**: Each refresh token works once. A token with a valid signature but no stored row gets a 401 and a warning with the user id, and nothing else is revoked. The cause is unknown: it could be a logout, a double submit or a replay
 - ✅ **Bcrypt password hashing**: Industry-standard (salt rounds: 10)
 - ✅ **Ownership checks**: Tasks and notifications are scoped to their owner, and a profile can only be updated or deleted by its owner. Any signed-in user can read any profile (`GET /users`, `GET /users/:id`)
+- ✅ **Secret scanning**: CI runs a gitleaks scan of the full git history on every push and pull request, using the rules in `.gitleaks.toml`
 
 ### Observability
 - ✅ **Prometheus metrics**: `/metrics` endpoint on API Gateway in Prometheus format (request rate, latency histograms); Prometheus scrapes only that service
