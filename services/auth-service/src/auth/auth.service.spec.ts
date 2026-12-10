@@ -1,6 +1,13 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { JwtService } from '@nestjs/jwt';
-import { ConflictException, Logger, UnauthorizedException, NotFoundException } from '@nestjs/common';
+import {
+  ConflictException,
+  Logger,
+  UnauthorizedException,
+  NotFoundException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
 import { createHash } from 'crypto';
 import { AuthService } from './auth.service';
@@ -34,6 +41,17 @@ describe('AuthService', () => {
   const purgeDone = async () => {
     await service['purgeInFlight'];
   };
+  /** The purge's DELETE statements among the raw calls. */
+  const deleteCalls = () =>
+    prisma.$executeRaw.mock.calls.filter((call) => sqlOf(call).includes('DELETE FROM'));
+  /** Interactive transactions (a callback), as opposed to the purge's statement batch. */
+  const interactiveTransactions = () =>
+    prisma.$transaction.mock.calls.filter(([arg]) => typeof arg === 'function');
+  /** Make every DELETE answer with `deleted` rows (or the given promise); other raw SQL answers 0. */
+  const deleteAnswers = (answer: () => Promise<number>) =>
+    prisma.$executeRaw.mockImplementation((strings: string[]) =>
+      strings.join('?').includes('DELETE FROM') ? answer() : Promise.resolve(0),
+    );
   /** A promise settled from outside, to hold a statement open. */
   const deferred = <T>() => {
     let resolve!: (value: T) => void;
@@ -58,8 +76,10 @@ describe('AuthService', () => {
         deleteMany: jest.fn(),
         updateMany: jest.fn(),
       },
-      $transaction: jest.fn((fn: (tx: unknown) => unknown) => fn(prisma)),
-      // Advisory lock and purge both go through here; 0 rows deleted.
+      $transaction: jest.fn((fn: ((tx: unknown) => unknown) | Promise<unknown>[]) =>
+        Array.isArray(fn) ? Promise.all(fn) : fn(prisma),
+      ),
+      // Lock settings, the advisory lock and the purge all go through here; 0 rows deleted.
       $executeRaw: jest.fn().mockResolvedValue(0),
     };
 
@@ -208,18 +228,37 @@ describe('AuthService', () => {
 
       // Not a Prisma deleteMany inside the request: one raw, limited statement.
       expect(prisma.refreshToken.deleteMany).not.toHaveBeenCalled();
-      expect(prisma.$transaction).not.toHaveBeenCalled();
-      expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
-      const sql = sqlOf(prisma.$executeRaw.mock.calls[0]);
+      expect(interactiveTransactions()).toHaveLength(0);
+      expect(deleteCalls()).toHaveLength(1);
+      const sql = sqlOf(deleteCalls()[0]);
       expect(sql).toContain('DELETE FROM "refresh_tokens"');
       expect(sql).toContain('LIMIT');
       // Every user's rows, not only the one logging in.
       expect(sql).not.toContain('userId');
-      expect(prisma.$executeRaw.mock.calls[0][1]).toBe(1000);
+      expect(deleteCalls()[0][1]).toBe(1000);
       // The purge runs after the new token row is written.
       expect(prisma.refreshToken.create.mock.invocationCallOrder[0]).toBeLessThan(
         prisma.$executeRaw.mock.invocationCallOrder[0],
       );
+    });
+
+    it('bounds each purge batch: a 5 second statement_timeout and the DELETE run in one batch transaction, in that order', async () => {
+      await loginUser();
+
+      await service.login({ email: 'user@example.com', password: rawPassword });
+      await purgeDone();
+
+      const batches = prisma.$transaction.mock.calls.filter(([arg]) => Array.isArray(arg));
+      expect(batches).toHaveLength(1);
+      expect(prisma.$executeRaw).toHaveBeenCalledTimes(2);
+      const [setTimeout, del] = prisma.$executeRaw.mock.calls;
+      expect(sqlOf(setTimeout)).toBe(`SET LOCAL statement_timeout = '5s'`);
+      expect(sqlOf(del)).toContain('DELETE FROM "refresh_tokens"');
+      expect(prisma.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(
+        prisma.$executeRaw.mock.invocationCallOrder[1],
+      );
+      // Both statements are the batch the transaction runs.
+      expect(batches[0][0]).toHaveLength(2);
     });
 
     it('purge statement: skips locked rows, keeps a one minute margin after expiry, and takes the oldest rows first', async () => {
@@ -228,7 +267,7 @@ describe('AuthService', () => {
       await service.login({ email: 'user@example.com', password: rawPassword });
       await purgeDone();
 
-      const sql = sqlOf(prisma.$executeRaw.mock.calls[0]).replace(/\s+/g, ' ');
+      const sql = sqlOf(deleteCalls()[0]).replace(/\s+/g, ' ');
       // A row locked by a family delete is skipped, never waited for.
       expect(sql).toContain('FOR UPDATE SKIP LOCKED');
       // Database clock skew cannot purge a row whose JWT still verifies.
@@ -237,28 +276,31 @@ describe('AuthService', () => {
       // The lock clause comes last in the subquery, after ORDER BY and LIMIT.
       expect(sql.indexOf('LIMIT')).toBeLessThan(sql.indexOf('FOR UPDATE SKIP LOCKED'));
       // The batch size is a bound parameter, not text in the statement.
-      expect(prisma.$executeRaw.mock.calls[0]).toHaveLength(2);
+      expect(deleteCalls()[0]).toHaveLength(2);
     });
 
     it('purges in batches while a full batch comes back, at most 5 per request', async () => {
       await loginUser();
-      prisma.$executeRaw.mockResolvedValue(1000);
+      deleteAnswers(async () => 1000);
 
       await service.login({ email: 'user@example.com', password: rawPassword });
       await purgeDone();
-      expect(prisma.$executeRaw).toHaveBeenCalledTimes(5);
+      expect(deleteCalls()).toHaveLength(5);
 
       prisma.$executeRaw.mockReset();
-      prisma.$executeRaw.mockResolvedValueOnce(1000).mockResolvedValue(7);
+      let answers = 0;
+      deleteAnswers(async () => (answers++ === 0 ? 1000 : 7));
       await service.login({ email: 'user@example.com', password: rawPassword });
       await purgeDone();
-      expect(prisma.$executeRaw).toHaveBeenCalledTimes(2);
+      expect(deleteCalls()).toHaveLength(2);
     });
 
     it('a failing purge never fails the login and is logged as a warning', async () => {
       const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
       await loginUser();
-      prisma.$executeRaw.mockRejectedValue(new Error('deadlock detected'));
+      deleteAnswers(async () => {
+        throw new Error('deadlock detected');
+      });
 
       const result = await service.login({ email: 'user@example.com', password: rawPassword });
       await purgeDone();
@@ -271,19 +313,48 @@ describe('AuthService', () => {
       // The failure clears the guard: the next login starts a purge again.
       await service.login({ email: 'user@example.com', password: rawPassword });
       await purgeDone();
-      expect(prisma.$executeRaw).toHaveBeenCalledTimes(2);
+      expect(deleteCalls()).toHaveLength(2);
+    });
+
+    it('a logger that throws while the purge reports its failure causes no unhandled rejection, and the guard is cleared', async () => {
+      const unhandled: unknown[] = [];
+      const onUnhandled = (reason: unknown) => unhandled.push(reason);
+      process.on('unhandledRejection', onUnhandled);
+      try {
+        jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {
+          throw new Error('logger is broken');
+        });
+        await loginUser();
+        deleteAnswers(async () => {
+          throw new Error('deadlock detected');
+        });
+
+        const result = await service.login({ email: 'user@example.com', password: rawPassword });
+        const inFlight = service['purgeInFlight'];
+        expect(inFlight).not.toBeNull();
+        // The chain resolves even though the logger threw inside the purge.
+        await expect(inFlight).resolves.toBeUndefined();
+        // Give Node the chance to report an unhandled rejection.
+        await new Promise((resolve) => setImmediate(resolve));
+
+        expect(result.message).toBe('Login successful');
+        expect(service['purgeInFlight']).toBeNull();
+        expect(unhandled).toEqual([]);
+      } finally {
+        process.off('unhandledRejection', onUnhandled);
+      }
     });
 
     it('does not wait for the purge: the login resolves while the purge statement is still open', async () => {
       await loginUser();
       const statement = deferred<number>();
-      prisma.$executeRaw.mockReturnValue(statement.promise);
+      deleteAnswers(() => statement.promise);
 
       const result = await service.login({ email: 'user@example.com', password: rawPassword });
 
       // The login has answered, and the purge has started but not finished.
       expect(result.message).toBe('Login successful');
-      expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
+      expect(deleteCalls()).toHaveLength(1);
       expect(service['purgeInFlight']).not.toBeNull();
 
       statement.resolve(0);
@@ -294,20 +365,20 @@ describe('AuthService', () => {
     it('does not start a second purge while one is in flight, and starts again once it finished', async () => {
       await loginUser();
       const statement = deferred<number>();
-      prisma.$executeRaw.mockReturnValue(statement.promise);
+      deleteAnswers(() => statement.promise);
 
       await service.login({ email: 'user@example.com', password: rawPassword });
       await service.login({ email: 'user@example.com', password: rawPassword });
       await service.login({ email: 'user@example.com', password: rawPassword });
 
-      expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
+      expect(deleteCalls()).toHaveLength(1);
 
       statement.resolve(0);
       await purgeDone();
-      prisma.$executeRaw.mockResolvedValue(0);
+      deleteAnswers(async () => 0);
       await service.login({ email: 'user@example.com', password: rawPassword });
       await purgeDone();
-      expect(prisma.$executeRaw).toHaveBeenCalledTimes(2);
+      expect(deleteCalls()).toHaveLength(2);
     });
 
     it('starts a new family on login: the row is created without a familyId, so the database default applies', async () => {
@@ -447,7 +518,7 @@ describe('AuthService', () => {
 
       expect(result.message).toBe('Token refreshed successfully');
       expect(typeof result.accessToken).toBe('string');
-      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+      expect(interactiveTransactions()).toHaveLength(1);
       // The old row is marked, not deleted, and only while still unrotated.
       expect(prisma.refreshToken.updateMany).toHaveBeenCalledWith({
         where: { id: 'rt-1', rotatedAt: null },
@@ -469,7 +540,9 @@ describe('AuthService', () => {
       // Remember whether the transaction had already resolved when the purge ran.
       let committed = false;
       let committedAtPurge: boolean | undefined;
-      prisma.$transaction.mockImplementation(async (fn: (tx: unknown) => unknown) => {
+      prisma.$transaction.mockImplementation(async (fn: ((tx: unknown) => unknown) | Promise<unknown>[]) => {
+        // The purge's statement batch is not the refresh transaction.
+        if (Array.isArray(fn)) return Promise.all(fn);
         const result = await fn(prisma);
         committed = true;
         return result;
@@ -632,8 +705,43 @@ describe('AuthService', () => {
       const message = String(warn.mock.calls[0][0]);
       expect(message).not.toContain(String.fromCharCode(10));
       expect(message).not.toContain(String.fromCharCode(13));
-      expect(message).toContain('ip unknown');
+      expect(message).toContain('ip "unknown"');
       expect(message.length).toBeLessThan(400);
+    });
+
+    it('renders the client values as JSON strings: a quote in the user agent cannot close the field and forge another', async () => {
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+      prisma.refreshToken.findUnique.mockResolvedValue(null);
+      const forged = 'x"), ip 1.2.3.4, user agent "y';
+
+      await expect(
+        service.refreshTokens(signRefresh(), { ip: '203.0.113.9', userAgent: forged }),
+      ).rejects.toBeInstanceOf(UnauthorizedException);
+
+      const message = String(warn.mock.calls[0][0]);
+      expect(message).toContain(`(ip "203.0.113.9", user agent ${JSON.stringify(forged)})`);
+      // The quotes of the forged value are escaped, so the line holds exactly
+      // one unescaped pair per field.
+      expect(message).toContain('user agent "x\\"), ip 1.2.3.4, user agent \\"y")');
+      expect(message.match(/(^|[^\\])"/g)).toHaveLength(4);
+    });
+
+    it.each([
+      ['U+2028 line separator', '\u2028'],
+      ['U+2029 paragraph separator', '\u2029'],
+      ['U+0085 next line (C1)', '\u0085'],
+      ['U+009F (C1)', '\u009f'],
+    ])('replaces %s in the user agent with a space', async (_label, separator) => {
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+      prisma.refreshToken.findUnique.mockResolvedValue(null);
+
+      await expect(
+        service.refreshTokens(signRefresh(), { ip: '203.0.113.9', userAgent: `a${separator}WARN forged` }),
+      ).rejects.toBeInstanceOf(UnauthorizedException);
+
+      const message = String(warn.mock.calls[0][0]);
+      expect(message).toContain('user agent "a WARN forged"');
+      expect(message).not.toContain(separator);
     });
 
     it('answers a genuine refresh token with no row with 401, logs a warning and revokes nothing', async () => {
@@ -744,11 +852,66 @@ describe('AuthService', () => {
       });
       expect(prisma.refreshToken.delete).not.toHaveBeenCalled();
       // The lock names the family and is taken before the delete.
-      expect(sqlOf(prisma.$executeRaw.mock.calls[0])).toContain('pg_advisory_xact_lock');
-      expect(prisma.$executeRaw.mock.calls[0][1]).toBe('fam-1');
-      expect(prisma.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(
+      expect(sqlOf(prisma.$executeRaw.mock.calls[0])).toBe(`SET LOCAL lock_timeout = '2s'`);
+      expect(sqlOf(prisma.$executeRaw.mock.calls[1])).toContain('pg_advisory_xact_lock');
+      expect(prisma.$executeRaw.mock.calls[1][1]).toBe('fam-1');
+      expect(prisma.$executeRaw.mock.invocationCallOrder[1]).toBeLessThan(
         prisma.refreshToken.deleteMany.mock.invocationCallOrder[0],
       );
+    });
+
+    describe('a family lock wait that times out', () => {
+      const lockTimeout = () =>
+        new Prisma.PrismaClientKnownRequestError('Raw query failed. Code: `55P03`.', {
+          code: 'P2010',
+          clientVersion: 'test',
+          meta: { code: '55P03', message: 'ERROR: canceling statement due to lock timeout' },
+        });
+      const failLock = (error: unknown) =>
+        prisma.$executeRaw.mockImplementation(async (strings: string[]) => {
+          if (strings.join('?').includes('pg_advisory_xact_lock')) throw error;
+          return 0;
+        });
+
+      it('answers logout with 503 and deletes nothing', async () => {
+        const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+        prisma.refreshToken.findUnique.mockResolvedValue({ familyId: 'fam-1' });
+        failLock(lockTimeout());
+
+        await expect(service.logout('tok')).rejects.toBeInstanceOf(ServiceUnavailableException);
+
+        expect(prisma.refreshToken.deleteMany).not.toHaveBeenCalled();
+        expect(String(warn.mock.calls[0][0])).toContain('fam-1');
+      });
+
+      it('answers refresh with 503 (not 401), changes no row and starts no purge', async () => {
+        jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+        prisma.refreshToken.findUnique.mockResolvedValue({ familyId: 'fam-1', id: 'rt-1' });
+        failLock(lockTimeout());
+
+        const error = await service.refreshTokens(signRefresh()).catch((err) => err);
+
+        expect(error).toBeInstanceOf(ServiceUnavailableException);
+        expect(error).not.toBeInstanceOf(UnauthorizedException);
+        expect(error.getStatus()).toBe(503);
+        expect(error.message).toBe('Refresh is busy, retry');
+        expect(prisma.refreshToken.updateMany).not.toHaveBeenCalled();
+        expect(prisma.refreshToken.deleteMany).not.toHaveBeenCalled();
+        expect(prisma.refreshToken.create).not.toHaveBeenCalled();
+        expect(service['purgeInFlight']).toBeNull();
+      });
+
+      it('passes any other lock error through unchanged', async () => {
+        prisma.refreshToken.findUnique.mockResolvedValue({ familyId: 'fam-1' });
+        const other = new Prisma.PrismaClientKnownRequestError('Raw query failed. Code: `40P01`.', {
+          code: 'P2010',
+          clientVersion: 'test',
+          meta: { code: '40P01' },
+        });
+        failLock(other);
+
+        await expect(service.logout('tok')).rejects.toBe(other);
+      });
     });
 
     it('succeeds without locking or deleting anything when the token is unknown (no existence oracle)', async () => {
@@ -878,6 +1041,8 @@ describe('AuthService', () => {
       });
       prisma.$executeRaw.mockImplementation(async (strings: string[], ...values: unknown[]) => {
         const sql = strings.join('?');
+        // Session settings for the transaction: no table effect.
+        if (sql.includes('SET LOCAL')) return 0;
         if (sql.includes('pg_advisory_xact_lock')) {
           table.order.push(`lock:${String(values[0])}`);
           table.onLock?.();
@@ -895,7 +1060,10 @@ describe('AuthService', () => {
         }
         throw new Error(`unexpected raw SQL: ${sql}`);
       });
-      prisma.$transaction.mockImplementation(async (fn: (tx: unknown) => Promise<unknown>) => {
+      prisma.$transaction.mockImplementation(async (fn: ((tx: unknown) => Promise<unknown>) | Promise<unknown>[]) => {
+        // A statement batch (the purge) is not an interactive transaction and
+        // is not counted as a commit of a refresh or logout.
+        if (Array.isArray(fn)) return Promise.all(fn);
         const snapshot = table.rows.map((r) => ({ ...r }));
         try {
           const result = await fn(prisma);
@@ -1199,8 +1367,8 @@ describe('AuthService', () => {
       expect(idsLeft()).toContain('just-expired');
       expect(idsLeft()).not.toContain('expired-other-user');
       expect(table.order).toEqual(['create', 'purge']);
-      // Login has no transaction, and the purge is not part of one.
-      expect(prisma.$transaction).not.toHaveBeenCalled();
+      // Login has no interactive transaction, and the purge is not part of one.
+      expect(interactiveTransactions()).toHaveLength(0);
     });
 
     it('a refresh purges every expired row after its transaction committed', async () => {

@@ -1,4 +1,4 @@
-import { Logger, UnauthorizedException } from '@nestjs/common';
+import { Logger, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { PrismaClient } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
@@ -32,10 +32,13 @@ const PASSWORD = 'correct-horse-battery-staple';
 /** Thrown inside a transaction to roll it back on purpose. */
 class Rollback extends Error {}
 
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
 suite('AuthService against a real PostgreSQL', () => {
   jest.setTimeout(30_000);
 
   let prisma: PrismaClient;
+  let jwt: JwtService;
   let service: AuthService;
   const userIds: string[] = [];
 
@@ -55,12 +58,48 @@ suite('AuthService against a real PostgreSQL', () => {
   };
   const rowsOf = (userId: string) => prisma.refreshToken.findMany({ where: { userId } });
   const rowFor = (token: string) => prisma.refreshToken.findUnique({ where: { token: sha(token) } });
+  const familyOf = async (token: string) => (await rowFor(token))?.familyId as string;
+
+  /**
+   * Takes the advisory lock of a family in a transaction of its own and keeps
+   * it until `release` is called (the transaction then commits and the lock
+   * goes). It stands in for another request that is in the middle of a
+   * rotation or revocation of that family. Resolves once the lock is held.
+   */
+  const holdFamilyLock = async (familyId: string) => {
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    let taken!: () => void;
+    const lockTaken = new Promise<void>((resolve) => (taken = resolve));
+    const done = prisma.$transaction(
+      async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${familyId}))`;
+        taken();
+        await released;
+      },
+      // Generous: the default 5 s would cancel a holder that waits for the test.
+      { timeout: 15_000 },
+    );
+    // If the holder fails before it has the lock, surface that instead of hanging.
+    await Promise.race([lockTaken, done]);
+    return { release, done };
+  };
+
+  /** Starts `call` and reports whether it has settled, without being awaited. */
+  const track = <T>(call: Promise<T>) => {
+    const state = { settled: false };
+    const mark = () => {
+      state.settled = true;
+    };
+    call.then(mark, mark);
+    return state;
+  };
 
   beforeAll(async () => {
     prisma = new PrismaClient({ datasources: { db: { url: databaseUrl as string } } });
     await prisma.$connect();
     // The same signing setup as AuthModule.
-    const jwt = new JwtService({
+    jwt = new JwtService({
       secret: getJwtSecret(),
       verifyOptions: { algorithms: ['HS256'] },
       signOptions: { algorithm: 'HS256', expiresIn: '15m' },
@@ -154,6 +193,138 @@ suite('AuthService against a real PostgreSQL', () => {
     expect(await prisma.refreshToken.count({ where: { familyId } })).toBe(0);
   });
 
+  describe('the per-family advisory lock', () => {
+    it('refresh waits while another transaction holds the family lock, and finishes after it is released', async () => {
+      const { id, email } = await makeUser();
+      const first = await login(email);
+      const holder = await holdFamilyLock(await familyOf(first.refreshToken));
+      let call: Promise<{ refreshToken: string }> | undefined;
+      try {
+        call = service.refreshTokens(first.refreshToken);
+        const state = track(call);
+
+        await sleep(300);
+
+        expect(state.settled).toBe(false);
+        // Nothing was changed while it waited.
+        expect((await rowFor(first.refreshToken))?.rotatedAt).toBeNull();
+        expect(await rowsOf(id)).toHaveLength(1);
+      } finally {
+        holder.release();
+        await holder.done;
+      }
+
+      const second = await (call as Promise<{ refreshToken: string }>);
+      await service['purgeInFlight'];
+      expect((await rowFor(first.refreshToken))?.rotatedAt).toBeInstanceOf(Date);
+      expect((await rowFor(second.refreshToken))?.rotatedAt).toBeNull();
+      expect(await rowsOf(id)).toHaveLength(2);
+    });
+
+    it('logout waits while another transaction holds the family lock, and deletes the family after it is released', async () => {
+      const { id, email } = await makeUser();
+      const first = await login(email);
+      const holder = await holdFamilyLock(await familyOf(first.refreshToken));
+      let call: Promise<{ message: string }> | undefined;
+      try {
+        call = service.logout(first.refreshToken);
+        const state = track(call);
+
+        await sleep(300);
+
+        expect(state.settled).toBe(false);
+        expect(await rowsOf(id)).toHaveLength(1);
+      } finally {
+        holder.release();
+        await holder.done;
+      }
+
+      await expect(call).resolves.toEqual({ message: 'Logout successful' });
+      expect(await rowsOf(id)).toHaveLength(0);
+    });
+
+    it('reuse of a rotated token racing a refresh of its successor leaves no row of the family and no usable token', async () => {
+      // The two calls can take the lock in either order, so run several rounds.
+      for (let round = 0; round < 6; round++) {
+        const { email } = await makeUser();
+        const r1 = await login(email);
+        const r2 = await service.refreshTokens(r1.refreshToken);
+        await service['purgeInFlight'];
+        const familyId = await familyOf(r1.refreshToken);
+
+        const results = await Promise.allSettled([
+          service.refreshTokens(r1.refreshToken),
+          service.refreshTokens(r2.refreshToken),
+        ]);
+        await service['purgeInFlight'];
+
+        // R1 is already rotated, so presenting it is always reuse.
+        expect(results[0].status).toBe('rejected');
+        expect((results[0] as PromiseRejectedResult).reason).toBeInstanceOf(UnauthorizedException);
+        // R2 either lost (the family was gone) or won and its successor was
+        // revoked by the reuse that followed.
+        if (results[1].status === 'rejected') {
+          expect(results[1].reason).toBeInstanceOf(UnauthorizedException);
+        }
+        expect(await prisma.refreshToken.count({ where: { familyId } })).toBe(0);
+        for (const result of results) {
+          if (result.status === 'fulfilled') {
+            // A call that succeeded must not hand out a token that still works.
+            expect(await rowFor(result.value.refreshToken)).toBeNull();
+          }
+        }
+      }
+    });
+
+    it('a refresh that cannot get the lock within lock_timeout answers 503 and leaves the token row unchanged', async () => {
+      const { email } = await makeUser();
+      const first = await login(email);
+      const holder = await holdFamilyLock(await familyOf(first.refreshToken));
+      // The holder keeps the lock for 3 s, longer than the 2 s lock_timeout.
+      const timer = setTimeout(holder.release, 3_000);
+      try {
+        const startedAt = Date.now();
+        const error = await service.refreshTokens(first.refreshToken).catch((err) => err);
+        const waited = Date.now() - startedAt;
+
+        expect(error).toBeInstanceOf(ServiceUnavailableException);
+        expect(error.getStatus()).toBe(503);
+        // It gave up at lock_timeout, while the holder still had the lock.
+        expect(waited).toBeGreaterThanOrEqual(1_800);
+        expect(waited).toBeLessThan(3_000);
+        const row = await rowFor(first.refreshToken);
+        expect(row?.rotatedAt).toBeNull();
+        expect(await prisma.refreshToken.count({ where: { familyId: row?.familyId } })).toBe(1);
+      } finally {
+        clearTimeout(timer);
+        holder.release();
+        await holder.done;
+      }
+
+      // Nothing was consumed: the same token refreshes once the lock is free.
+      await expect(service.refreshTokens(first.refreshToken)).resolves.toMatchObject({
+        message: 'Token refreshed successfully',
+      });
+    });
+
+    it('a logout that cannot get the lock within lock_timeout answers 503 and deletes nothing', async () => {
+      const { id, email } = await makeUser();
+      const first = await login(email);
+      const holder = await holdFamilyLock(await familyOf(first.refreshToken));
+      const timer = setTimeout(holder.release, 3_000);
+      try {
+        const error = await service.logout(first.refreshToken).catch((err) => err);
+
+        expect(error).toBeInstanceOf(ServiceUnavailableException);
+        expect(await rowsOf(id)).toHaveLength(1);
+      } finally {
+        clearTimeout(timer);
+        holder.release();
+        await holder.done;
+      }
+    });
+  });
+
   it('logout deletes the family, rotated rows included', async () => {
     const { id, email } = await makeUser();
     const first = await login(email);
@@ -186,6 +357,41 @@ suite('AuthService against a real PostgreSQL', () => {
     expect(left).not.toContain(longExpired.id);
   });
 
+  it('the purge compares in UTC when the session time zone is not UTC', async () => {
+    const { id } = await makeUser();
+    const now = Date.now();
+    const add = (name: string, expiresAt: Date) =>
+      prisma.refreshToken.create({
+        data: { userId: id, token: `${name}-${randomBytes(8).toString('hex')}`, expiresAt },
+      });
+    const longExpired = await add('tz-long-expired', new Date(now - 2 * 60_000));
+    const justExpired = await add('tz-just-expired', new Date(now - 30_000));
+    const live = await add('tz-live', new Date(now + 60 * 60_000));
+
+    // One connection, so the SET below applies to every statement the purge runs.
+    const url = new URL(databaseUrl as string);
+    url.searchParams.set('connection_limit', '1');
+    const zoned = new PrismaClient({ datasources: { db: { url: url.toString() } } });
+    try {
+      await zoned.$connect();
+      await zoned.$executeRaw`SET TIME ZONE 'Asia/Kuala_Lumpur'`;
+      const [setting] = await zoned.$queryRaw<{ zone: string }[]>`
+        SELECT current_setting('TimeZone') AS zone`;
+      expect(setting.zone).toBe('Asia/Kuala_Lumpur');
+      const zonedService = new AuthService(zoned as unknown as PrismaService, jwt);
+
+      await zonedService['purgeExpired']();
+    } finally {
+      await zoned.$disconnect();
+    }
+
+    // A session that is 8 hours ahead of UTC must not move the cutoff: the row
+    // that expires in an hour stays, and so does the one inside the margin.
+    const left = (await rowsOf(id)).map((row) => row.id).sort();
+    expect(left).toEqual([justExpired.id, live.id].sort());
+    expect(left).not.toContain(longExpired.id);
+  });
+
   describe('the migration that hashes existing plaintext tokens', () => {
     it('the SQL expression gives the same hex as the application hash, for non-ASCII input too', async () => {
       const samples = [
@@ -200,7 +406,7 @@ suite('AuthService against a real PostgreSQL', () => {
       }
     });
 
-    it('the UPDATE statement in migration.sql turns a plaintext row into the application hash', async () => {
+    it('the UPDATE statement in migration.sql hashes a plaintext row, and running it again leaves a hashed row unchanged', async () => {
       const migration = readFileSync(
         join(
           __dirname,
@@ -212,18 +418,25 @@ suite('AuthService against a real PostgreSQL', () => {
       expect(update).toBeDefined();
       const { id } = await makeUser();
       const plaintext = `plaintext-${randomUUID()}`;
+      const alreadyHashed = sha(`already-hashed-${randomUUID()}`);
 
-      // Run the file's own statement, then roll everything back: it rewrites
-      // every row of the table, and this test must not change other rows.
+      // Run the file's own statement twice, then roll everything back: it
+      // rewrites every row of the table, and this test must not change other
+      // rows. The second run must leave the hashed rows as they are.
       await expect(
         prisma.$transaction(async (tx) => {
-          await tx.refreshToken.create({
-            data: { userId: id, token: plaintext, expiresAt: new Date(Date.now() + 60_000) },
-          });
+          const expiresAt = new Date(Date.now() + 60_000);
+          await tx.refreshToken.create({ data: { userId: id, token: plaintext, expiresAt } });
+          await tx.refreshToken.create({ data: { userId: id, token: alreadyHashed, expiresAt } });
+          const tokens = async () =>
+            (await tx.refreshToken.findMany({ where: { userId: id } })).map((row) => row.token).sort();
+
           // A static statement read from this repository, with no input.
           await tx.$executeRawUnsafe(update as string);
-          const row = await tx.refreshToken.findFirst({ where: { userId: id } });
-          expect(row?.token).toBe(sha(plaintext));
+          expect(await tokens()).toEqual([sha(plaintext), alreadyHashed].sort());
+
+          await tx.$executeRawUnsafe(update as string);
+          expect(await tokens()).toEqual([sha(plaintext), alreadyHashed].sort());
           throw new Rollback();
         }),
       ).rejects.toBeInstanceOf(Rollback);

@@ -49,8 +49,11 @@ function createFakePrisma() {
     // only (status codes, bodies, what is left in the table). The isolation
     // behaviour (advisory lock, call order, rollback) is pinned by the
     // in-memory table in auth.service.spec.ts, not here.
-    $transaction: async <T>(fn: (tx: any) => Promise<T>) => fn(fake),
-    // The advisory lock is a no-op here; the purge deletes rows that expired
+    // The purge runs its statements as a batch (an array); a callback is a
+    // refresh or logout transaction.
+    $transaction: async <T>(fn: ((tx: any) => Promise<T>) | Promise<unknown>[]) =>
+      Array.isArray(fn) ? Promise.all(fn) : fn(fake),
+    // The lock settings and the advisory lock are no-ops here; the purge deletes rows that expired
     // more than a minute ago, like the real statement.
     $executeRaw: async (strings: TemplateStringsArray) => {
       const sql = strings.join('?');
@@ -404,7 +407,7 @@ describe('Auth endpoints over HTTP', () => {
     expect(message).toContain('Refresh token reuse');
     // The request came from the loopback address; Express may report it as
     // an IPv4-mapped IPv6 address.
-    expect(message).toMatch(/ip (::ffff:)?127\.0\.0\.1,/);
+    expect(message).toMatch(/ip "(::ffff:)?127\.0\.0\.1",/);
     expect(message).toContain('demo-client/3.1');
     expect(message).not.toContain(first);
     expect(message).not.toContain(sha(first));
