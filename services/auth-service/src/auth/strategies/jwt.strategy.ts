@@ -34,6 +34,11 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     if (payload.typ !== undefined) {
       throw new UnauthorizedException('Not a user access token');
     }
+    // A token without a usable subject would reach queries as `userId: undefined`,
+    // which Prisma and the search filter treat as no filter at all.
+    if (typeof payload.sub !== 'string' || payload.sub.length === 0) {
+      throw new UnauthorizedException('Token has no subject');
+    }
 
     // Verify user still exists
     const user = await this.prisma.user.findUnique({
