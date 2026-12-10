@@ -24,7 +24,7 @@ describe('withJobSpan', () => {
     await expect(withJobSpan(makeJob({}), async () => 'done')).resolves.toBe('done');
   });
 
-  it('rethrows errors so BullMQ marks the job failed', async () => {
+  it('rethrows errors so BullMQ can retry or fail the job', async () => {
     await expect(
       withJobSpan(makeJob({}), async () => {
         throw new Error('notification service down');
