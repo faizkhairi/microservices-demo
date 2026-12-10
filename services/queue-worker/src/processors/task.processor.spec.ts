@@ -296,6 +296,65 @@ describe('TaskProcessor', () => {
       expect(err.message).not.toContain('r'.repeat(250));
     });
 
+    it.each(['ERR_INVALID_URL', 'ERR_BAD_OPTION', 'ERR_BAD_OPTION_VALUE'])(
+      'fails at once on the request-building error %s, which no retry can fix',
+      async (code) => {
+        const failure = Object.assign(new Error('Invalid URL'), { isAxiosError: true, code });
+        mockedAxios.post.mockRejectedValue(failure);
+
+        const err = await run('task.created').catch((e) => e);
+
+        expect(err).toBeInstanceOf(UnrecoverableError);
+        expect(err.message).toContain(code);
+      },
+    );
+
+    it.each([
+      ['an empty message', { message: '', error: 'Bad Request' }],
+      ['an object message', { message: { field: 'userId' }, error: 'Bad Request' }],
+    ])('falls back to the JSON body when the 4xx response has %s', async (_label, body) => {
+      mockedAxios.post.mockRejectedValue(httpError(400, body));
+
+      const err = await run('task.created').catch((e) => e);
+
+      expect(err.message).toContain('Bad Request');
+      expect(err.message).not.toContain('[object Object]');
+    });
+
+    it('joins an array of object messages as JSON, not [object Object]', async () => {
+      mockedAxios.post.mockRejectedValue(httpError(400, { message: [{ field: 'userId' }] }));
+
+      const err = await run('task.created').catch((e) => e);
+
+      expect(err.message).toContain('{"field":"userId"}');
+      expect(err.message).not.toContain('[object Object]');
+    });
+
+    it('keeps the cause non-enumerable, like a native cause', async () => {
+      mockedAxios.post.mockRejectedValue(new TypeError('x is not a function'));
+
+      const err = await run('task.created').catch((e) => e);
+
+      expect(Object.keys(err)).not.toContain('cause');
+      expect(err.cause).toBeInstanceOf(TypeError);
+    });
+
+    it('logs only the message of an HTTP failure, not its stack', async () => {
+      const failure = httpError(503);
+      mockedAxios.post.mockRejectedValue(failure);
+      const logged = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+
+      try {
+        await run('task.created').catch((e) => e);
+
+        const text = logged.mock.calls.map((args) => args.map(String).join(' ')).join('\n');
+        expect(text).toContain('Request failed with status code 503');
+        expect(text).not.toContain(String(failure.stack));
+      } finally {
+        logged.mockRestore();
+      }
+    });
+
     it('still builds a message when the 4xx response has no body', async () => {
       mockedAxios.post.mockRejectedValue(httpError(403));
 
@@ -372,11 +431,14 @@ describe('TaskProcessor', () => {
       mockedAxios.post.mockRejectedValue(original);
       const logged = jest.spyOn(console, 'error').mockImplementation(() => undefined);
 
-      await run('task.created').catch((e) => e);
+      try {
+        await run('task.created').catch((e) => e);
 
-      const text = logged.mock.calls.map((args) => args.map(String).join(' ')).join('\n');
-      expect(text).toContain(String(original.stack));
-      logged.mockRestore();
+        const text = logged.mock.calls.map((args) => args.map(String).join(' ')).join('\n');
+        expect(text).toContain(String(original.stack));
+      } finally {
+        logged.mockRestore();
+      }
     });
   });
 });

@@ -19,6 +19,19 @@ const shortTitle = (title: unknown): string => {
   return text.length > MAX_TITLE_LENGTH ? text.slice(0, MAX_TITLE_LENGTH) + '...' : text;
 };
 
+/** axios codes raised while building a request, before anything is sent. */
+const CONFIG_ERROR_CODES = new Set(['ERR_INVALID_URL', 'ERR_BAD_OPTION', 'ERR_BAD_OPTION_VALUE']);
+
+/**
+ * What to log for a failed send. An HTTP failure logs its message only (status
+ * and host), since its stack is axios internals and a retried job would log it
+ * on every attempt. Anything else is a bug or misconfiguration, so its stack.
+ */
+function logDetail(error: any): unknown {
+  if (error?.isAxiosError) return error.message;
+  return error?.stack ?? error?.message ?? error;
+}
+
 @Processor('task')
 export class TaskProcessor extends WorkerHost {
   async process(job: Job<any, any, string>): Promise<any> {
@@ -65,15 +78,23 @@ export class TaskProcessor extends WorkerHost {
    *   403 on purpose: the token is signed fresh on every attempt, so a 401 means
    *   a secret or audience mismatch that a retry cannot fix and an operator
    *   must. The message carries a capped slice of the server's reason.
+   * - An axios error raised before any request is sent (an invalid URL such as
+   *   an unset NOTIFICATION_SERVICE_URL, or a bad option) is configuration, so
+   *   it fails at once too.
    * - No response (network error, timeout), a 5xx, 408 and 429 are rethrown
    *   unchanged so BullMQ retries them with backoff.
    */
   private classify(error: any): Error {
     if (!error?.isAxiosError) {
       const wrapped = new UnrecoverableError(`non-HTTP error: ${error?.message ?? error}`);
-      // The bullmq constructor takes only a message, so the cause is set afterwards.
-      Object.assign(wrapped, { cause: error });
+      // The bullmq constructor takes only a message, so the cause is set
+      // afterwards, non-enumerable like a native cause so a logger that
+      // serialises the error does not dump the original as well.
+      Object.defineProperty(wrapped, 'cause', { value: error, enumerable: false, configurable: true, writable: true });
       return wrapped;
+    }
+    if (!error.response && CONFIG_ERROR_CODES.has(error.code)) {
+      return new UnrecoverableError(`Notification request is misconfigured (${error.code}): ${error.message}`);
     }
     const status = error.response?.status;
     if (typeof status === 'number' && status >= 400 && status < 500 && status !== 408 && status !== 429) {
@@ -94,8 +115,9 @@ export class TaskProcessor extends WorkerHost {
     let text: string | undefined;
     try {
       const message = (data as { message?: unknown } | null | undefined)?.message;
-      if (Array.isArray(message)) text = message.map(String).join('; ');
-      else if (message !== undefined && message !== null) text = String(message);
+      const part = (m: unknown) => (typeof m === 'string' ? m : JSON.stringify(m));
+      if (Array.isArray(message) && message.length > 0) text = message.map(part).join('; ');
+      else if (typeof message === 'string' && message.trim()) text = message;
       else text = typeof data === 'string' ? data : JSON.stringify(data);
     } catch {
       text = undefined;
@@ -135,7 +157,7 @@ export class TaskProcessor extends WorkerHost {
 
       console.log(`✅ Sent notification for task ${taskId}`);
     } catch (error) {
-      console.error(`❌ Failed to send notification for task ${job.data?.taskId}:`, error?.stack ?? error?.message ?? error);
+      console.error(`❌ Failed to send notification for task ${job.data?.taskId}:`, logDetail(error));
       throw this.classify(error); // BullMQ retries it with backoff, unless it is an UnrecoverableError
     }
   }
@@ -163,7 +185,7 @@ export class TaskProcessor extends WorkerHost {
 
       console.log(`✅ Sent completion notification for task ${taskId}`);
     } catch (error) {
-      console.error(`❌ Failed to send completion notification for task ${job.data?.taskId}:`, error?.stack ?? error?.message ?? error);
+      console.error(`❌ Failed to send completion notification for task ${job.data?.taskId}:`, logDetail(error));
       throw this.classify(error); // BullMQ retries it with backoff, unless it is an UnrecoverableError
     }
   }
